@@ -309,6 +309,9 @@ def request_sha256(body: dict) -> str:
 
 
 def _default_pin_path() -> str:
+    lr = _compat.locked_root()
+    if lr:                                         # r0368: locked: the root-owned pin only (copied by `deus-witness lock`)
+        return os.path.join(lr, "witness.json")
     base = os.environ.get("DEUS_WITNESS_HOME") or os.path.join(_compat.home(), ".config", "deus-witness")
     return os.path.join(base, "witness.json")
 
@@ -508,6 +511,9 @@ class Witness:
     def _pin_candidates(self) -> list:
         """Primary pin path, then fallbacks: DEUS_WITNESS_HOME, XDG_CONFIG_HOME, ~/.deus-witness, a temp dir."""
         c = [self.pin_path]
+        lr = _compat.locked_root()
+        if lr:                                     # r0368: locked: nothing from the agent's home or the temp directory
+            return [os.path.join(lr, "witness.json")]
         home = _compat.home()
         for base in (os.environ.get("DEUS_WITNESS_HOME"),
                      os.path.join(os.environ["XDG_CONFIG_HOME"], "deus-witness") if os.environ.get("XDG_CONFIG_HOME") else None,
@@ -524,6 +530,13 @@ class Witness:
         the shared temp directory additionally needs a private (0700) directory."""
         if not hasattr(os, "getuid"):
             return True
+        lr = _compat.locked_root()
+        if lr:                                     # r0368: locked: the root-owned pin, nothing else
+            try:
+                from .lock import path_safe
+                return p == os.path.join(lr, "witness.json") and path_safe(p) is None
+            except Exception:      # noqa: BLE001
+                return False
         try:
             d = os.path.dirname(p)
             sf, sd = os.stat(p), os.stat(d)
@@ -549,6 +562,9 @@ class Witness:
         return {}
 
     def _write_pins(self, d: dict):
+        if _compat.locked_root():                  # r0368: locked: the pin is the person's (root), never written by the agent's process
+            raise WitnessNotPinned("the witness pin is locked (deus-witness lock): %s is not pinned in %s; the person runs "
+                                   "`deus-witness lock --plan` again" % (self.url, os.path.join(_compat.locked_root(), "witness.json")))
         last = None
         for i, p in enumerate(self._pin_candidates()):
             try:

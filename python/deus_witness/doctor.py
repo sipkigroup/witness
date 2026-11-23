@@ -298,20 +298,27 @@ def render(r: dict) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("doctor", "try", "run", "audit", "lock")
+SUBCOMMANDS = ("doctor", "try", "run", "audit", "lock", "jail")
 USAGE = ("deus-witness audit [--json] [--project DIR]\n"
+         "       deus-witness audit start | stop [--delete] | status | report [--days N] [--json] [--share FILE]\n"
          "       deus-witness try [--project DIR] [--no-browser] [--force]\n"
          "       deus-witness run [--] claude <args...>\n"
          "       deus-witness lock --print | --plan | --check\n"
+         "       deus-witness jail --plan | --check | run -- <agent command>\n"
          "       deus-witness doctor [--json] [--no-network] [--project DIR]\n"
          "       deus-witness [--url U] [--no-verify-aar] -- <upstream MCP server command...>")
 EPILOG_TEMPLATE = """commands:
   audit     how open is your Claude Code to the agent: grade A-F, what it can do without asking, how to close each (read only, no
             network, no account; --json for machines; exit code 0 always)
+  audit start|stop|status|report
+            audit-only mode: records what Claude Code's agent does (blocks nothing), and `report` shows, on this computer, where
+            Deus Witness would have asked or stopped it (a local estimate; nothing is sent; see: deus-witness audit report --help)
   try       a trial account in one command: agent key saved locally, two passkey touches in the browser when the agent first needs you;
             run again, it replaces the previous trial while that has no passkey; --force: replace any saved key (see: deus-witness try --help)
   lock      pin the Witness hook with Claude Code managed settings (root copy of the hook; bypassPermissions off): --print the
             settings file, --plan the steps and ONE sudo command for you to run, --check LOCKED / NOT LOCKED (see: deus-witness lock --help)
+  jail      run the agent under its own OS account (no rights on your home and the Witness folders; the project is shared):
+            --plan the steps and ONE root script, --check JAILED / NOT JAILED, run -- <agent> as root (see: deus-witness jail --help)
   doctor    where can the agent go around the witness (reads client configs, changes nothing)
   run       run Claude Code (CI, cron) and fail when the Witness hook did not run in it: refuses --bare / CLAUDE_CODE_SIMPLE
             before the run, exit 3 after it when no Witness hook ran (see: deus-witness run --help)
@@ -348,12 +355,18 @@ def cli() -> None:
     if argv[:1] == ["run"]:                   # 0.2.41: deus_witness/run.py (before the `--` proxy form: `run -- claude ...`)
         from .run import run as run_run
         sys.exit(run_run(argv[1:]))
+    if argv[:1] == ["audit"] and argv[1:2] and argv[1] in ("start", "stop", "status", "report"):   # r0373: audit-only recording
+        from .auditlog import main as auditlog_main
+        sys.exit(auditlog_main(argv[1:]))
     if argv[:1] == ["audit"]:                 # 0.2.64: deus_witness/audit.py (read only, no network, rc 0 always)
         from .audit import main as audit_main
         sys.exit(audit_main(argv[1:]))
     if argv[:1] == ["lock"]:                  # r0315: deus_witness/lock.py (prints; never runs sudo, never writes system folders)
         from .lock import main as lock_main
         sys.exit(lock_main(argv[1:]))
+    if argv[:1] == ["jail"]:                  # r0369: deus_witness/jail.py (--plan prints; run needs root, drops to the agent account)
+        from .jail import main as jail_main
+        sys.exit(jail_main(argv[1:]))
     if argv[:1] == ["try"]:                   # 0.2.28: deus_witness/trial.py
         from .trial import run as trial_run
         sys.exit(trial_run(argv[1:]))

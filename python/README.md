@@ -22,6 +22,22 @@ each with the one setting that closes it (or `deus-witness-hook --setup-strict`)
 run time can close. Values of secrets are never shown, only names and paths; what the settings do not decide is printed as "not
 determined". Exit code 0 always: a report, not a gate.
 
+## What did your agent do this week? Audit-only mode (0.2.89, no account)
+```
+deus-witness audit start      # adds one recording hook to Claude Code's user settings; it blocks nothing
+deus-witness audit report     # after a few days: built on your computer, nothing is sent
+deus-witness audit stop       # removes the hook (--delete also removes the journal)
+```
+`start` adds one PreToolUse hook (matcher `*`) to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), backs the old file up and prints
+the change. The hook writes one masked line per tool call to `~/.local/share/deus-witness/audit/` (no file contents, no MCP argument
+values, token shapes and e-mail addresses masked; kept 30 days) and always lets the call run. `report` counts the calls and sorts them into
+plain classes (a credential file read, a credential sent to the network, a change of shell start files or git hooks, a forced push, a
+publish, a network command, an MCP tool ...) with what Deus Witness would most likely have done: stopped, asked, depends on your mandate,
+quiet. It is a local estimate made with this package's own lists, not the witness's verdict (the witness's rules run on its server);
+the report says so. `report --share FILE` writes and prints a summary of counts only; nothing is uploaded by the client.
+Limits: only Claude Code is recorded; an agent can turn the recording off like any other setting (audit-only is a record, not a guard);
+`allowManagedHooksOnly` in managed settings turns it off.
+
 ## Install
 ```
 pip install deus-witness

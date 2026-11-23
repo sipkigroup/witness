@@ -98,6 +98,9 @@ def home_dir(env=None) -> str:
 
 def key_path(env=None) -> str:
     e = os.environ if env is None else env
+    lr = _compat.locked_root(e)
+    if lr:                                         # r0368: locked: the root-owned copy only
+        return os.path.join(lr, KEY_FILE)
     return e.get("DEUS_WITNESS_KEY_FILE") or _found(e) or os.path.join(key_dirs(e)[0], KEY_FILE)
 
 

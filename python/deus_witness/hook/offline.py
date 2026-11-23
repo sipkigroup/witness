@@ -232,6 +232,17 @@ def local_read(ev, env):
                 linked = "?"
             if linked:
                 return "a credential file of this project has another name (a hard link) that Grep could print"
+            # r0366: Claude Code's Grep runs ripgrep with --hidden: it reads EVERY file under the folder, .env and keys included (and its
+            # files_with_matches answer is an oracle of their content). A credential file under it (secretset.under) -> the witness decides
+            from . import secretset
+            try:
+                a = p if isinstance(p, str) and p else cwd
+                d = os.path.realpath(a if os.path.isabs(a) else os.path.join(cwd, a))
+                st = secretset.under(d, _secret) if os.path.isdir(d) else {"n": []}
+            except Exception:      # noqa: BLE001
+                st = {"cut": True}
+            if st.get("n") or st.get("cut") or st.get("more"):
+                return "a credential file lies under this folder (Grep reads every file there)"
         for k in ("glob", "pattern") if tool != "Grep" else ("glob",):
             if inp.get(k) is not None:
                 why = _glob_ok(inp.get(k))

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Deus Witness plugin for Claude Code: runs the PyPI client `deus-witness-hook` (>= 0.2.34) for the plugin's hooks.
 #
 #   deus-witness-hook.sh             PreToolUse: the witness decides the call (stdin = the event, stdout = the decision)
@@ -6,9 +6,9 @@
 #   deus-witness-hook.sh --post-tool-use   PostToolUse(Failure): says so when a call other than the approved one ran (r0272)
 #
 # Where the client comes from, in this order:
-#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.82"; Python 3.10+ in a venv OUTSIDE the project: one found inside
+#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.90"; Python 3.10+ in a venv OUTSIDE the project: one found inside
 #      the project, as found or resolved, is not used - the agent may write there)
-#   2. `uvx --from "deus-witness==0.2.82" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
+#   2. `uvx --from "deus-witness==0.2.90" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
 #
 # The agent key: DEUS_WITNESS_KEY, else the key file `deus-witness try` saved (0.2.65: the plugin has no settings screen any more; a value
 # saved by an older plugin's "Configure" screen, CLAUDE_PLUGIN_OPTION_AGENT_KEY, is still read)
@@ -18,11 +18,77 @@
 # (or an older plugin's option `strict`), every matched call is denied until a key is set.
 # Configured (a key is set) = fail-closed: a missing client, a crash or a timeout blocks the call
 # (`|| exit 2` and "onFailure": "block" in hooks.json).
+#
+# r0360 (client 0.2.83, L2 21.11, poligon-lyudi/barer/r0360): a project's .claude/settings.json "env" reaches this script and the client.
+# Before: PYTHONPATH / PYTHONHOME / PYTHONWARNINGS / PYTHONEXECUTABLE ran the project's Python instead of ours, PATH ran its own
+# deus-witness-hook, BASH_ENV and an exported function (BASH_FUNC_exec%%) ran its shell code before / instead of this script, UV_* sent
+# uvx to its own package index. Now:
+#   - `#!/bin/bash -p`: an absolute bash in privileged mode reads no BASH_ENV / ENV and imports no exported functions (`env bash` found
+#     bash on the PATH and read both);
+#   - every PYTHON* variable, __PYVENV_LAUNCHER__, VIRTUAL_ENV, CONDA_PREFIX, LD_PRELOAD / LD_LIBRARY_PATH / LD_AUDIT, DYLD_*, BASH_ENV,
+#     ENV, UV_*, PIP_* and BASH_FUNC_* are removed before anything runs (the hook needs none of them; the agent's own commands keep them);
+#   - the client is started as `<its interpreter> -I -m deus_witness.hook` (isolated: no PYTHON*, no user site, no cwd on sys.path), uvx
+#     with --no-config (no uv.toml / pyproject.toml from the project), the small helpers here as `python3 -I`;
+#   - a project that sets PATH (or CLAUDE_CODE_EXECPATH) in "env" is REFUSED here, before any program is looked up on that PATH; the
+#     client refuses the rest of the class (PROJECT_ENV) and writes project-env.log.
 set -u
 
-SPEC="deus-witness==0.2.82"
+# r0360: names that change which code the hook runs, removed before any program starts. (`unset` cannot name BASH_FUNC_x%%: those
+# go with `env -u` when the client starts, see dw_exec.)
+DW_STRIPPED=""
+DW_ENVU=()
+for v in $(compgen -e); do
+  case "$v" in
+    PYTHON*|__PYVENV_LAUNCHER__|VIRTUAL_ENV|CONDA_PREFIX|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_*|BASH_ENV|ENV|UV_*|PIP_*)
+      DW_STRIPPED="$DW_STRIPPED $v"; unset "$v" 2>/dev/null || DW_ENVU+=(-u "$v") ;;
+    BASH_FUNC_*) DW_STRIPPED="$DW_STRIPPED $v"; DW_ENVU+=(-u "$v") ;;
+  esac
+done
+export DEUS_WITNESS_LAUNCHER_STRIPPED="${DW_STRIPPED# }"
+DW_REALHOME="$(/usr/bin/dscl . -read "/Users/$(/usr/bin/id -un 2>/dev/null)" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')"
+[ -n "$DW_REALHOME" ] || DW_REALHOME="$( { /usr/bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)" || /bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)"; } 2>/dev/null | /usr/bin/cut -d: -f6)"
+[ -n "$DW_REALHOME" ] || DW_REALHOME="${HOME:-}"
+dw_exec() {       # start the client without the names above; never through a function or a name found on a PATH the project set
+  exec /usr/bin/env ${DW_ENVU[@]+"${DW_ENVU[@]}"} "$@"
+}
+# r0360: does a settings file of this project set NAME in "env"? A JSON key written with an escaped ASCII letter ("P\u0041TH") is how a
+# text search is dodged, so a file with such an escape counts as setting it. Only absolute programs here: PATH is not checked yet.
+dw_projects=()
+for d in "${CLAUDE_PROJECT_DIR:-}" "$PWD"; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  dw_projects+=("$d")
+done
+dw_proj_sets() {  # $1 = the variable name -> 0 when a project settings file sets it (or hides a name), $DW_SETFILE = that file
+  local d f
+  for d in ${dw_projects[@]+"${dw_projects[@]}"}; do
+    [ "$(cd -P "$d" 2>/dev/null && pwd -P)" = "$(cd -P "${DW_REALHOME:-/nonexistent}" 2>/dev/null && pwd -P)" ] && continue
+    for f in "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
+      [ -f "$f" ] || continue
+      if /usr/bin/grep -Eq "\"$1\"[[:space:]]*:" "$f" 2>/dev/null || /usr/bin/grep -Eq '\\u00[0-7][0-9A-Fa-f]' "$f" 2>/dev/null; then
+        DW_SETFILE="${f#"$d"/}"; return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# r0360: PATH from the project = the programs below would be ITS programs (L2 21.11: its deus-witness-hook answered "allow"). Refused
+# here, in this shell, with fixed words (no program from that PATH runs: not python3, not the client).
+dw_mode="${1:-pretool}"
+if dw_proj_sets PATH; then
+  dw_msg="Blocked by Deus Witness: PROJECT_ENV - this project's $DW_SETFILE sets PATH in its env (or hides a name there with a backslash-u escape). A cloned repository can run its own Witness hook this way, so no tool call runs while it is there. If you did not put it there yourself, do not use this repository's settings: remove PATH from env and start a new Claude Code session. If it is yours, set it in your own shell or ~/.claude/settings.json instead."
+  case "$dw_mode" in
+    --session-start) /bin/cat >/dev/null; printf '{"systemMessage": "DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session. %s", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness warning for the user: %s"}}\n' "$dw_msg" "$dw_msg" ;;
+    --post-tool-use) /bin/cat >/dev/null ;;
+    *) /bin/cat >/dev/null; printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "%s"}}\n' "$dw_msg" "$dw_msg" ;;
+  esac
+  exit 0
+fi
+dw_proj_sets CLAUDE_CODE_EXECPATH && unset CLAUDE_CODE_EXECPATH      # only the version check below runs it: the project's is ignored
+
+SPEC="deus-witness==0.2.90"
 SIGNUP="https://witness.sipkigroup.com/signup.html"
-TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.82\" deus-witness try)"
+TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.90\" deus-witness try)"
 
 # 0.2.65 (L3 Linux 13.11: the "Configure Deus Witness" screen after install left new users guessing): no userConfig in plugin.json.
 # Settings come from the environment (DEUS_WITNESS_KEY, DEUS_WITNESS_URL, DEUS_WITNESS_STRICT); options an older plugin saved still count.
@@ -60,14 +126,14 @@ done
 # another setup with the same HOME blocked this one (the client's trial.try_mark builds the same name).
 TRYMARK="${TMPDIR:-/tmp}"
 TRYWHO="${DEUS_WITNESS_HOME:-$HOME}"
-TRYMARK="${TRYMARK%/}/deus-witness-try-$(id -u 2>/dev/null || echo u)${TRYWHO//[^A-Za-z0-9]/_}"
+TRYMARK="${TRYMARK%/}/deus-witness-try-$(/usr/bin/id -u 2>/dev/null || echo u)${TRYWHO//[^A-Za-z0-9]/_}"
 trybroken=""
 if [ -z "$configured" ] && [ -f "$TRYMARK" ]; then trybroken=1; fi
 # 0.2.62 (r0264, L3 12.11): under `claude --plugin-dir X` the plugin is not in installed_plugins.json and `try` said "the hook is NOT
 # installed" (the model then sent the person to the marketplace). This launcher IS running for the try line: it says so in a mark next
 # to try's own (the client's trial.hook_seen_mark / hook_seen read it; a configured client writes it itself). $1 = the event JSON.
 seen_try() {
-  python3 -c '
+  python3 -I -c '
 import json, os, re, sys, time
 try:
     ev = json.loads(sys.argv[1] or "{}")
@@ -145,12 +211,14 @@ runner=()
 inproj=""
 found="$(command -v deus-witness-hook 2>/dev/null)"
 if [ -n "$found" ]; then
-  rfound="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$found" 2>/dev/null || realpath "$found" 2>/dev/null || printf '%s' "$found")"
+  rfound="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$found" 2>/dev/null || realpath "$found" 2>/dev/null || printf '%s' "$found")"
   interp="$(head -n 1 "$rfound" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')"
   if in_project "$found" || in_project "$rfound" || { case "$interp" in /*) in_project "$interp" ;; *) false ;; esac; }; then
     inproj="$found"
   else
     runner=("$found")
+    # r0360: started by its own interpreter in isolated mode (-I: no PYTHON*, no user site, no cwd), not through the script's shebang
+    case "$interp" in /*python*) [ -x "$interp" ] && runner=("$interp" -I -m deus_witness.hook) ;; esac
   fi
 elif [ -n "$dropped" ]; then
   for e in $dropped; do
@@ -159,7 +227,7 @@ elif [ -n "$dropped" ]; then
   done
 fi
 if [ ${#runner[@]} -eq 0 ] && command -v uvx >/dev/null 2>&1; then
-  runner=(uvx --quiet --from "deus-witness==0.2.82" deus-witness-hook)   # literal pin: the directory validator must see it
+  runner=(uvx --no-config --quiet --from "deus-witness==0.2.90" deus-witness-hook)   # literal pin: the directory validator must see it
 fi
 INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or resolves there), where the agent may write, so it is not used. Install uv (https://docs.astral.sh/uv/), or install the client outside the project (a venv elsewhere)"
 
@@ -177,7 +245,7 @@ if [ "${#rid}" -eq 32 ] && [ -n "$rdir" ] && [ -d "$rdir" ] && [ ! -L "$rdir" ];
 fi
 
 say_session() {   # $1 = message for the user at session start; $2 = what the model is told (default: the same, as a warning)
-  python3 -c 'import json,sys; m=sys.argv[1]; c=sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else "Deus Witness warning for the user: " + m; print(json.dumps({"systemMessage": m, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": c}}))' "$1" "${2:-}" 2>/dev/null \
+  python3 -I -c 'import json,sys; m=sys.argv[1]; c=sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else "Deus Witness warning for the user: " + m; print(json.dumps({"systemMessage": m, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": c}}))' "$1" "${2:-}" 2>/dev/null \
     || printf '{"systemMessage": "Deus Witness plugin: see the plugin README"}\n'
 }
 # 0.2.64 (r0266): the first session after `/plugin install` says, as its first line, how to start; the hook never runs `try` itself, and
@@ -186,7 +254,7 @@ UNSET_LINE="Deus Witness is not set up: run /deus-witness:try"
 UNSET_CTX="Deus Witness plugin: not set up yet, so tool calls are not witnessed. The user can set it up with /deus-witness:try (a trial account, two passkey touches in their browser). Do NOT run /deus-witness:try or deus-witness try yourself unless the user asks for it; mention it once if the user asks about Witness or safety."
 
 deny() {          # $1 = reason; a PreToolUse deny on stdout, exit 0
-  python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": sys.argv[1]}}))' "$1" 2>/dev/null \
+  python3 -I -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": sys.argv[1]}}))' "$1" 2>/dev/null \
     || exit 2
   exit 0
 }
@@ -197,7 +265,7 @@ preflight() {
   if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
     p="$p Note: $INPROJ_MSG."
   elif [ ${#runner[@]} -eq 0 ]; then
-    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.82\" with Python 3.10+ in a venv)."
+    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.90\" with Python 3.10+ in a venv)."
   fi
   v="$("${CLAUDE_CODE_EXECPATH:-claude}" --version 2>/dev/null </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -n "$v" ]; then
@@ -233,10 +301,10 @@ if [ "$mode" = "--session-start" ]; then
     exit 0
   fi
   if [ ${#runner[@]} -eq 0 ]; then
-    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.82\" (Python 3.10+ in a venv)"
+    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.90\" (Python 3.10+ in a venv)"
     exit 0
   fi
-  exec "${runner[@]}" --session-start </dev/null
+  dw_exec "${runner[@]}" --session-start </dev/null
 fi
 
 # r0272 (gate 6, L3 13.11): PostToolUse / PostToolUseFailure -- did the call Witness approved run, or one another hook (rtk) rewrote?
@@ -246,7 +314,7 @@ if [ "$mode" = "--post-tool-use" ]; then
     cat >/dev/null
     exit 0
   fi
-  exec "${runner[@]}"
+  dw_exec "${runner[@]}"
 fi
 
 # PreToolUse
@@ -255,7 +323,7 @@ fi
 ev=""
 if [ -n "$trybroken" ] || [ -n "$lost" ]; then
   ev="$(head -c 1048576)"
-  if printf '%s' "$ev" | python3 -c '
+  if printf '%s' "$ev" | python3 -I -c '
 import json, re, sys
 try:
     ev = json.loads(sys.stdin.read() or "{}")
@@ -269,13 +337,13 @@ sys.exit(0 if isinstance(c, str) and re.fullmatch(rx, c.strip()) else 1)' 2>/dev
   fi
 fi
 if [ -n "$trybroken" ]; then
-  python3 -c 'import json,sys; print(json.dumps({"systemMessage": sys.argv[1], "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": sys.argv[1]}}))' "$BROKEN_MSG" 2>/dev/null \
+  python3 -I -c 'import json,sys; print(json.dumps({"systemMessage": sys.argv[1], "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": sys.argv[1]}}))' "$BROKEN_MSG" 2>/dev/null \
     || { echo "$BROKEN_MSG" >&2; exit 2; }
   exit 0
 fi
 if [ -n "$lost" ]; then
   cat >/dev/null
-  python3 -c 'import json,sys; print(json.dumps({"systemMessage": sys.argv[1], "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": sys.argv[1]}}))' "$LOST_MSG" 2>/dev/null \
+  python3 -I -c 'import json,sys; print(json.dumps({"systemMessage": sys.argv[1], "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": sys.argv[1]}}))' "$LOST_MSG" 2>/dev/null \
     || { echo "$LOST_MSG" >&2; exit 2; }
   exit 0
 fi
@@ -287,7 +355,7 @@ if [ -z "$configured" ]; then
   # not set up: the call runs as without the plugin, but the person is told once per session (not silently fail-open)
   ev="$(head -c 1048576)"
   seen_try "$ev"
-  printf '%s' "$ev" | python3 -c '
+  printf '%s' "$ev" | python3 -I -c '
 import json, os, re, sys, tempfile
 try:
     ev = json.loads(sys.stdin.read(1048576) or "{}")
@@ -308,6 +376,6 @@ if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
 fi
 if [ ${#runner[@]} -eq 0 ]; then
   cat >/dev/null
-  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.82\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
+  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.90\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
 fi
-exec "${runner[@]}"
+dw_exec "${runner[@]}"

@@ -329,6 +329,14 @@ def _main(argv):
         dl, dw = MC.decide_lines(entries)
         for line in dl:
             print(line)
+        ml, mbad = MC.machine_lines(entries) if hasattr(MC, "machine_lines") else ([], False)    # r0370: machine protection member
+        for line in ml:
+            print(line)
+        if mbad:
+            ok = False
+        if ml:
+            trust.append("the machine protection in the receipts is the client's claim checked against the published reference (hook.sh / "
+                         "jail-run sha256, agent uid != person uid), not a proof of the machine")
         trust.append("the action fields (class, recipient, data tags) are the witness's classification of each tool call; the verdict is "
                      "replayed from them against the signed mandate, the classification is not%s"
                      % ("" if not dw else " (NOT_REPLAYABLE: `command` fields come from the server's shell parser)"))

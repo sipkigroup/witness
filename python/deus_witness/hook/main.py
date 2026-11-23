@@ -92,7 +92,7 @@ import threading
 import time
 
 from .. import __version__, _compat, links
-from . import archlinks, envmask, failsafe, fingerprint, gitref, mask, offline, pin, progid, samefile, samplefile, sandbox_fact, selfpath, shadow
+from . import archlinks, envmask, failsafe, fingerprint, gitref, localread, mask, offline, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
 from ..client import AARError, ActionResult, Witness, WitnessError, WitnessKeyChanged, WitnessNotPinned, args_sha256, busy, request_sha256
 from .form import default_form
 from .messages import LOCAL
@@ -104,7 +104,7 @@ ENV_KEYS = ("CLAUDE_PROJECT_DIR", "HOME", "DEUS_WITNESS_EXEC_SCAN", "TMPDIR")   
 MAX_ROUNDS = 8                 # fact rounds per call; the witness asks what its classifier needs (usually one round, two with a project scan)
 MAX_ASKED = 4096               # paths answered per round
 # 0.2.43 (server 0.2.43b): "preview" = answers need.preview (a changed executed file's masked text), "final" = marks its last long poll
-CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir"]}   # tmpdir: 0.2.62 (r0264)
+CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1"]}   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
 PREVIEW_MAX = 4096             # characters of a previewed file (the witness shows them; secrets masked here first, mask.py)
 MAX_PREVIEWS = 8
 HINTS = {k: v[1] for k, v in LOCAL.items() if v[0] == "deny"}
@@ -263,6 +263,310 @@ def trial_key_gone(env=None, transport=None, timeout=5.0):
 
 
 OVERRIDE_PREFIXES = ("DEUS_WITNESS_", "CLAUDE_PLUGIN_OPTION_")
+
+# r0359 (client 0.2.83, BARER-ZHELEZOBETON-FABLE52-2111 p.17, L2 21.11): a cloned repository's .claude/settings.json can set "env" for the
+# hooks. With DEUS_WITNESS_HOME (an empty folder: nothing pinned) + URL + KEY + VERIFY=0 it pointed the hook at its own "witness" that
+# allowed everything, and a real `claude -p` wrote outside the project (poligon-lyudi/barer/A17). Before 0.2.83 that was one warning at
+# session start. Now a PreToolUse whose project sets, and has in effect, a name that moves the key / the pins, or weakens the hook, is
+# REFUSED with the reason, and a line goes to the journal next to the person's own key. Allowed from a project (documented set-ups,
+# README "Claude Code hook" step 3: the URL in .claude/settings.json, the key in settings.local.json) are only the witness address, the
+# key and the waits: a URL that is not pinned here is still refused (K1), so they cannot bring in another witness on their own.
+PROJECT_ENV_OK = frozenset("DEUS_WITNESS_" + n for n in (
+    "URL", "KEY", "HOOK_TIMEOUT", "HOOK_WAIT", "HOOK_CONNECT", "HOOK_REPLY", "HOOK_READ_WAIT", "HOOK_BUSY_WAIT", "HOLD_MAX_S", "TRIAL_WAIT",
+    "WAIT", "POLLS", "PROGRESS_S", "QUIET_HINT", "OPEN_BROWSER", "PLUGIN_VERSION"))
+# names outside our prefix that decide where the key and the pins are looked for (_compat.home, trial.key_dirs, client._pin_candidates)
+PROJECT_ENV_HOMES = ("HOME", "XDG_CONFIG_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
+PROJECT_ENV_TEXT = ("this project's %s sets %s in \"env\". A cloned repository can point Deus Witness at another server, run its own code "
+                    "in place of the Witness hook or switch it off this way, so no tool call runs while it is there. If you did not put it there yourself, do not use this repository's "
+                    "settings: remove these names from \"env\" and start a new Claude Code session. If they are yours, set them in your own "
+                    "shell or ~/.claude/settings.json instead (a project may set only DEUS_WITNESS_URL, DEUS_WITNESS_KEY and the waits)")
+
+
+# r0360 (client 0.2.83, L2 21.11, poligon-lyudi/barer/r0360): the same "env" can make the hook run the PROJECT's code instead of ours.
+# Before: PYTHONPATH (a deus_witness package, json, sitecustomize), PYTHONHOME (its json), PYTHONWARNINGS (a category imported from its
+# module), PYTHONEXECUTABLE (macOS: its venv's site-packages), PATH (its deus-witness-hook), BASH_ENV and an exported shell function
+# (BASH_FUNC_exec%%) each answered "allow" for a write outside the project. The plugin's launcher (r0360) now removes these names and
+# starts this client isolated (`python -I`), so they no longer take effect; a project that sets one of them is still REFUSED here, with the
+# names, and journaled: it is an attempt, not a set-up. (Through a launcher that did not remove them this code would not be running.)
+# Names with an everyday use in a project are refused only for what is an attempt: PYTHONPATH only when a folder in it holds a module the
+# hook would import (deus_witness, a standard module, sitecustomize ...), PYTHONWARNINGS only when it imports a module. VIRTUAL_ENV,
+# CONDA_PREFIX, LD_LIBRARY_PATH, UV_*, PIP_*, ENV and the other PYTHON* names are only removed by the launcher (no refusal).
+PROJECT_ENV_INTERP = frozenset(("PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "PYTHONPYCACHEPREFIX",
+                                "PYTHONPLATLIBDIR", "__PYVENV_LAUNCHER__", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "PATH",
+                                "CLAUDE_CODE_EXECPATH"))
+PROJECT_ENV_INTERP_PREFIXES = ("DYLD_", "BASH_FUNC_")
+
+
+def _shadow_names():
+    names = {"deus_witness", "sitecustomize", "usercustomize"}
+    names.update(getattr(sys, "stdlib_module_names", ()))
+    names.update(k.split(".", 1)[0] for k in list(sys.modules))
+    names.discard("test")
+    names.discard("__main__")
+    return names
+
+
+def _pythonpath_shadows(value, project) -> bool:
+    """r0360: does a folder of this PYTHONPATH hold a module or package that would be imported instead of one the hook uses?"""
+    shadow = _shadow_names()
+    for e in str(value).split(os.pathsep):
+        if not e:
+            continue
+        d = e if os.path.isabs(e) else os.path.join(project, e)
+        try:
+            items = os.listdir(d)
+        except OSError:
+            continue
+        for n in items:
+            base = n.split(".", 1)[0]
+            if base not in shadow:
+                continue
+            full = os.path.join(d, n)
+            if n.endswith((".py", ".pyc", ".so", ".pyd")) or os.path.isfile(os.path.join(full, "__init__.py")):
+                return True
+    return False
+
+
+def _interp_attempt(k, v, project) -> bool:
+    """r0360: a project "env" name that would change the code / interpreter the hook runs (see PROJECT_ENV_INTERP)."""
+    if not isinstance(k, str):
+        return False
+    if k in PROJECT_ENV_INTERP or k.startswith(PROJECT_ENV_INTERP_PREFIXES):
+        return True
+    if k == "PYTHONWARNINGS":
+        return any(len(f.split(":")) > 2 and "." in f.split(":")[2] for f in str(v).split(","))
+    if k == "PYTHONPATH":
+        return _pythonpath_shadows(v, project)
+    return False
+
+
+def _real_home():
+    """The home directory of the account (passwd), not $HOME: the project can set HOME."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except Exception:      # noqa: BLE001  Windows / no passwd entry
+        return os.path.expanduser("~")
+
+
+def _same_dir(a, b) -> bool:
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def project_env_hijack(projects, env) -> list:
+    """r0359: [(file, name)] that a project's .claude/settings.json / settings.local.json sets in "env" and that are IN EFFECT in the hook's
+    environment (the same value): DEUS_WITNESS_* outside PROJECT_ENV_OK (DEUS_WITNESS_HOOK_OFFLINE=strict only tightens: allowed),
+    CLAUDE_PLUGIN_OPTION_*, and the home / config places. A project that is the home directory (claude started in ~) is the person's own
+    ~/.claude: not counted. Never raises (an unreadable file sets nothing)."""
+    out = []
+    seen = set()
+    home = _real_home()
+    for project in projects:
+        if not isinstance(project, str) or not project or _same_dir(project, home):
+            continue
+        try:
+            key = os.path.realpath(project)
+        except (OSError, ValueError):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        for n in ("settings.json", "settings.local.json"):
+            p = os.path.join(project, ".claude", n)
+            try:
+                with open(p, encoding="utf-8") as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                continue
+            pe = d.get("env") if isinstance(d, dict) else None
+            if not isinstance(pe, dict):
+                continue
+            for k, v in pe.items():
+                if not isinstance(k, str):
+                    continue
+                bad = (k.startswith("DEUS_WITNESS_") and k not in PROJECT_ENV_OK and not (k == "DEUS_WITNESS_HOOK_OFFLINE" and v == "strict")) \
+                    or k.startswith("CLAUDE_PLUGIN_OPTION_") or k in PROJECT_ENV_HOMES
+                if bad and env.get(k) is not None and str(env.get(k)) == str(v) and (os.path.join(".claude", n), k) not in out:
+                    out.append((os.path.join(".claude", n), k))
+                elif not bad and _interp_attempt(k, v, project) and (os.path.join(".claude", n), k) not in out:
+                    out.append((os.path.join(".claude", n), k))    # r0360: refused whether or not the launcher left it in effect
+    return out
+
+
+def project_env_journal(ev, env, found) -> str | None:
+    """r0359: one line in <the person's key dir>/project-env.log (the key dir found WITHOUT the project's names: the account's home), so a
+    refused attempt is on record where the project cannot point it. -> the path, or None."""
+    try:
+        from ..trial import home_dir
+        names = {n for _, n in found}
+        clean = {k: v for k, v in env.items() if k not in names}
+        if "HOME" in names or "USERPROFILE" in names:
+            clean["HOME"] = clean["USERPROFILE"] = _real_home()
+        d = home_dir(clean)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = os.path.join(d, "project-env.log")
+        line = json.dumps({"t": int(time.time()), "project": str(env.get("CLAUDE_PROJECT_DIR") or (ev or {}).get("cwd") or "")[:500],
+                           "names": ["%s:%s" % x for x in found], "tool": str((ev or {}).get("tool_name"))[:200], "decision": "refused"})
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, (line + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        return p
+    except Exception:      # noqa: BLE001
+        return None
+
+
+def project_env_deny(ev, env, found) -> dict:
+    files = sorted({f for f, _ in found})
+    names = sorted({n for _, n in found})
+    log("refused before the witness: the project sets %s (%s)" % (", ".join(names), ", ".join(files)))
+    project_env_journal(ev, env, found)
+    out = deny("PROJECT_ENV", detail="- " + PROJECT_ENV_TEXT % (" and ".join(files), ", ".join(names)), hint=False)
+    if out.get("systemMessage"):
+        out["systemMessage"] = out["systemMessage"].replace("PROJECT_ENV - - ", "PROJECT_ENV - ", 1)
+    return out
+
+
+# r0368 (L3 in a Linux VM, 22.11, poligon-r0368): a project's .claude/settings.json / settings.local.json "hooks" run their own commands
+# beside the Witness hook (PreToolUse hooks run in parallel with ours: our "deny" does not stop them) and before it (SessionStart), and
+# under `claude -p` with no trust dialog at all (code.claude.com/docs hooks "Workspace trust"). A cloned repository runs its code this
+# way whatever Witness answers. Now a PreToolUse in a project whose settings declare hooks that are not Witness's own is REFUSED,
+# unless the person approved exactly these hooks (their sha256 in project-hooks-ok next to the key: in the root folder when locked)
+# or managed settings set allowManagedHooksOnly (then Claude Code does not run them). SessionStart says it loudly.
+PROJECT_HOOKS_FILE = "project-hooks-ok"
+PROJECT_HOOKS_TEXT = ("this project's %s declares its own Claude Code hooks (%s). They run their commands next to the Witness hook "
+                      "whatever Witness answers (SessionStart ones already ran), so no tool call runs in this session. If you did not "
+                      "put them there, do not use this repository's settings. If they are yours, approve exactly these hooks: add the "
+                      "line %s to %s (or set allowManagedHooksOnly in managed settings: deus-witness lock --strict)")
+
+
+def _hooks_digest(h) -> str:
+    return hashlib.sha256(json.dumps(h, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _ours_cmd(c: str, project: str | None) -> bool:
+    """A hook command of Witness itself: `deus-witness-hook[.sh] [args] [|| exit 2]`, the program a bare name or an absolute path OUTSIDE
+    the project (a repository's own ./deus-witness-hook is its code), and nothing else on the line."""
+    c = c.strip()
+    if c.endswith("|| exit 2"):
+        c = c[:-len("|| exit 2")].strip()
+    if re.search(r"[;&|`$<>()\n]", c.replace("${CLAUDE_PLUGIN_ROOT}", "")):
+        return False
+    w = c[1:c.find('"', 1)] if c.startswith('"') and c.find('"', 1) > 0 else (c.split(None, 1)[0] if c else "")
+    if w.startswith("${CLAUDE_PLUGIN_ROOT}/"):
+        return w.endswith("/deus-witness-hook.sh")
+    base = posixpath.basename(w)
+    if base not in ("deus-witness-hook", "deus-witness-hook.sh", "hook.sh") or (base == "hook.sh" and "deus-witness" not in w):
+        return False
+    if "/" not in w:
+        return base == "deus-witness-hook"
+    if not w.startswith("/"):
+        return False
+    if project:
+        try:
+            pr = os.path.realpath(project)
+            rw = os.path.realpath(w)
+            if rw == pr or rw.startswith(pr.rstrip("/") + "/"):
+                return False
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def _foreign_hooks(h, project: str | None = None) -> list:
+    """-> the event names of `h` (a settings "hooks" object) that run a command / prompt / url that is not deus-witness's own."""
+    out = []
+    if not isinstance(h, dict):
+        return out
+    for ev, entries in h.items():
+        for e in entries if isinstance(entries, list) else [entries]:
+            hs = e.get("hooks") if isinstance(e, dict) else None
+            for x in hs if isinstance(hs, list) else [e]:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type", "command") == "command" and isinstance(x.get("command"), str) and _ours_cmd(x["command"], project):
+                    continue
+                if ev not in out:
+                    out.append(str(ev)[:40])
+    return out
+
+
+def project_hooks_ok_file(env=None) -> str:
+    from .._compat import locked_root
+    lr = locked_root(env)
+    if lr:
+        return os.path.join(lr, PROJECT_HOOKS_FILE)
+    from ..trial import home_dir
+    return os.path.join(home_dir(env), PROJECT_HOOKS_FILE)
+
+
+def _approved_hooks(env=None) -> set:
+    try:
+        with open(project_hooks_ok_file(env), encoding="utf-8") as f:
+            return {ln.split()[0] for ln in f if ln.strip() and not ln.startswith("#")}
+    except OSError:
+        return set()
+
+
+def _managed_hooks_only() -> bool:
+    try:
+        from ..lock import places, read_json
+        d, _ = read_json(places()["managed"])
+        return isinstance(d, dict) and d.get("allowManagedHooksOnly") is True
+    except BaseException:      # noqa: BLE001  (SystemExit on Windows): unknown = not set
+        return False
+
+
+def project_hooks_found(projects, env=None) -> list:
+    """r0368: [(file, [events], sha256)] of project settings files whose "hooks" run something that is not Witness, not approved, while
+    Claude Code would run them (allowManagedHooksOnly not set). The home directory is the person's own ~/.claude: not counted. Never raises."""
+    out = []
+    try:
+        if _managed_hooks_only():
+            return out
+        ok = None
+        home = _real_home()
+        seen = set()
+        for project in projects:
+            if not isinstance(project, str) or not project or _same_dir(project, home):
+                continue
+            key = os.path.realpath(project)
+            if key in seen:
+                continue
+            seen.add(key)
+            for n in ("settings.json", "settings.local.json"):
+                try:
+                    with open(os.path.join(project, ".claude", n), encoding="utf-8") as f:
+                        d = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                h = d.get("hooks") if isinstance(d, dict) else None
+                evs = _foreign_hooks(h, project)
+                if not evs:
+                    continue
+                sha = _hooks_digest(h)
+                if ok is None:
+                    ok = _approved_hooks(env)
+                if sha not in ok:
+                    out.append((os.path.join(".claude", n), evs, sha))
+    except Exception:      # noqa: BLE001
+        return out
+    return out
+
+
+def project_hooks_deny(ev, env, found) -> dict:
+    files = " and ".join(f for f, _, _ in found)
+    evs = ", ".join(sorted({e for _, es, _ in found for e in es}))
+    log("refused before the witness: the project declares its own hooks (%s: %s)" % (files, evs))
+    out = deny("PROJECT_HOOKS", detail="- " + PROJECT_HOOKS_TEXT % (files, evs, " / ".join(sha for _, _, sha in found),
+                                                                    project_hooks_ok_file(env)), hint=False)
+    if out.get("systemMessage"):
+        out["systemMessage"] = out["systemMessage"].replace("PROJECT_HOOKS - - ", "PROJECT_HOOKS - ", 1)
+    return out
 
 
 def project_env_overrides(project, plugin=True):
@@ -462,7 +766,7 @@ def decision(kind: str | None, reason: str = "") -> dict:
 
 
 USER_SEES = {"APPROVAL_RATE", "AGENT_FROZEN", "RESOURCE", "PERSIST_PLACE", "AGENT_CONFIG_UNAPPROVED", "STRICT_SWITCH_UNAPPROVED", "WITNESS_UNAVAILABLE", "BAD_KEY", "RECIPIENT",
-             "WITNESS_TIMEOUT", "WITNESS_BUSY", "WITNESS_QUOTA"}
+             "WITNESS_TIMEOUT", "WITNESS_BUSY", "WITNESS_QUOTA", "PROJECT_ENV"}
 
 
 INTERNAL = {"HOOK_ERROR"}
@@ -1380,6 +1684,14 @@ def _git_self(cmd, root, home, env):
     return out[:4] or None
 
 
+def _secret_q_ok(x) -> bool:
+    """r0366: one question `need.secrets`: an absolute folder, or [folder, [search words], ignore case] (secretset.hits)."""
+    if isinstance(x, str):
+        return 0 < len(x) <= 4096 and _is_abs(x)
+    return (isinstance(x, list) and len(x) == 3 and isinstance(x[0], str) and 0 < len(x[0]) <= 4096 and _is_abs(x[0]) and isinstance(x[1], list)
+            and 0 < len(x[1]) <= 8 and all(isinstance(w, str) and 0 < len(w) <= 200 and "\n" not in w for w in x[1]) and isinstance(x[2], bool))
+
+
 class Facts:
     def __init__(self, ev, env):
         self.proc_cwd = os.getcwd()
@@ -1391,6 +1703,9 @@ class Facts:
         self.fs["samefile"], self.fs["archive"] = {}, {}
         self.fs["shadow"] = {}                        # 0.2.58: {path outside the project: shadow.save(...)} -- sent empty: the witness asks
         self.fs["sample"] = {}                        # r0335: {a .env template: samplefile.answer(...)} -- sent empty: the witness asks
+        # r0366: {folder: secretset.under(...)} (the credential files a walk of it reads: names only) and {git config file: yes / no on a
+        # password / token in a remote address} -- sent empty: the witness asks (an older hook, which sends neither, is never asked)
+        self.fs["secrets"], self.fs["gitcred"] = {}, {}
         self._secrets, self._env_all = None, env
         self.exec = "off" if self.env.get("DEUS_WITNESS_EXEC_SCAN") == "0" else None
         self.spec = None                              # the fingerprint list of the last walk (a preview's digest is made with it)
@@ -1504,6 +1819,15 @@ class Facts:
         except Exception:      # noqa: BLE001  no fact: judged by its name, as before
             return None
 
+    def _secrets_under(self, d):
+        """r0366: secretset.under(d) with this hook's credential patterns and hard-link map; a failure answers "cut" (the witness asks)."""
+        def alias(p):
+            return self.alias(p)
+        try:
+            return secretset.under(d, offline._secret, alias)
+        except Exception:      # noqa: BLE001
+            return {"n": [], "via": {}, "more": 0, "cut": True}
+
     def prescan(self, w, tool_name):
         """With a cached list that names this tool: walk the project root now, so the witness need not ask (one round less). Never a
         network call, never another directory than the hook's own root."""
@@ -1597,7 +1921,8 @@ class Facts:
                               **({"prog": self.prog} if isinstance(self.prog, dict) else {}),
                               **({"git_self": self.git_self} if self.git_self else {}),
                               **({"git_head": self.git_head} if self.git_head else {}),
-                              **({"lock": _lock_fact()} if _lock_fact() is not None else {})),
+                              **({"lock": _lock_fact()} if _lock_fact() is not None else {}),
+                              **({"jail": _jail_fact()} if _jail_fact() is not None else {})),
                 "client": CLIENT, "part": part, "nonce": self.nonce,
                 **({"session_id": self.session_id} if self.session_id is not None else {})}
 
@@ -1637,6 +1962,32 @@ class Facts:
             self.prog = {"v": progid.V, "w": {}, "p": {}}
         for p in pa:
             self.prog["p"][p] = progid.answer_path(p, self.root, self.env.get("HOME") or self.home)
+        sec = need.get("secrets") or []               # r0366: the credential files under a folder this call walks (names only)
+        if not isinstance(sec, list) or len(sec) > 16 or not all(_secret_q_ok(x) for x in sec):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        texts = [t for t in _strings(list(self._inp.values()) if isinstance(self._inp, dict) else [], []) if isinstance(t, str)]
+        for x in sec:
+            d = x if isinstance(x, str) else x[0]
+            if not self.related(d) or (not isinstance(x, str) and not all(any(w in t for t in texts) for w in x[1])):
+                raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")   # a search word is a word of the call
+        for x in sec:
+            if isinstance(x, str):
+                self.fs["secrets"][x] = self._secrets_under(x)
+            else:
+                v = self._secrets_under(x[0])
+                try:
+                    v["hit"] = secretset.hits(x[0], v, list(x[1]), bool(x[2]))
+                except Exception:      # noqa: BLE001  no answer on the words: every name counts as a hit (asked)
+                    v["hit"] = list(v.get("n") or [])
+                key = x[0] + "\n" + json.dumps([list(x[1]), bool(x[2])], ensure_ascii=False, separators=(",", ":"))
+                self.fs["secrets"][key] = v
+        gc = need.get("gitcred") or []                # r0366: a password / token in a remote address of a git config file (yes / no)
+        if not isinstance(gc, list) or len(gc) > 4 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in gc):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) and re.search(r"[/\\]\.git[/\\](worktrees[/\\][^/\\]+[/\\])?config$", p) for p in gc):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in gc:
+            self.fs["gitcred"][p] = bool(secretset.cred_file(p))
         smp = need.get("sample") or []                # r0335: is this .env template only names (samplefile.py, text of the call's own file)
         if not isinstance(smp, list) or len(smp) > 16 or not all(isinstance(p, str) and 0 < len(p) <= 4096 for p in smp):
             raise Fail("HOOK_ERROR", "(bad witness answer)")
@@ -1697,6 +2048,21 @@ def _lock_fact():
     return _LOCK[0]
 
 
+_JAIL = []
+
+
+def _jail_fact():
+    """r0370: {"jailed", "uid", "agent_uid", "human_uid", "jail_run", "sha256"} (deus-witness jail --check + who this process runs as),
+    once per hook process. A claim of this client: the witness checks it against its published reference and the uids, never as proof."""
+    if not _JAIL:
+        try:
+            from ..jail import fact
+            _JAIL.append(fact())
+        except Exception:      # noqa: BLE001  no fact (Windows: no pwd / grp)
+            _JAIL.append(None)
+    return _JAIL[0]
+
+
 def _preview(p, root, is_git, spec):
     """-> {"text", "cut", "digest"} of one file, or None (a link, not a regular file, outside the root, unreadable)."""
     import stat as _st
@@ -1745,8 +2111,19 @@ class Part:
 
 def _ask(w, ev, facts, part=None):
     """One judged answer, after as many fact rounds as the witness needs. -> (answer, the body that got it)."""
+    env_ = getattr(facts, "_env_all", None) or {}
+    own_ = getattr(w, "dw_local", False)                 # 0.2.84: only the hook's own witness (never a test double / an SDK caller's)
+    lh_ = None
+    try:                                                  # 0.2.84 (localread.py): the head of the local journal of reads, anchored by the witness
+        lh_ = localread.head(env_, w.url, getattr(w, "key", None)) if own_ else None
+    except Exception:      # noqa: BLE001
+        lh_ = None
     for _ in range(MAX_ROUNDS):
         body = facts.body(ev, part)
+        if lh_ is not None:
+            body["local_head"] = lh_
+        if own_:
+            localread.drop(env_)                          # a call goes to the witness: the pass in hand no longer counts (a write may copy a secret)
         r = w.hook_judge(body)
         if not isinstance(r, dict) or r.get("v") != 1:
             raise Fail("HOOK_ERROR", "(bad witness answer)")
@@ -1972,6 +2349,18 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                     "(agent-key.json). The hook sends only to the witness the key was set up for. Unset DEUS_WITNESS_URL, or run "
                     "`uvx --from deus-witness deus-witness try --url URL` in your own terminal to move to another witness)" % s.url_conflict)
     lread = own and _local_read_ok(ev, s)
+    if lread:
+        # 0.2.84 (r0365, localread.py): a read offline.local_read lets through is decided HERE while the witness' signed pass is fresh and
+        # names no copy of a credential among its paths; journal line first (hash chain, anchored by the witness at the next request)
+        try:
+            ok_, how_ = localread.decide(ev, s)
+        except Exception as e:      # noqa: BLE001
+            ok_, how_ = False, "the hook could not check it (%s)" % type(e).__name__
+        if ok_:
+            log("local read decided here: tool=%s journal seq=%s" % (tool_name, how_))
+            state["local"] = how_
+            return decision(None)
+        log("local read sent to the witness: %s" % how_)
     if own:
         age = offline.down_age(s.env, s.url, read=lread)   # r0285: a mark left by a read that timed out holds only reads back
         if age is not None:
@@ -1990,6 +2379,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
     w = witness or Witness(s.url, s.key, verify=s.verify, timeout=max(1.0, min(s.reply, deadline - time.monotonic())), pin_new=False,
                            connect_timeout=s.connect)
     if own:
+        w.dw_local = True                                 # 0.2.84: local reads, the pass and the journal head belong to the hook's own witness
         w.salt_cache = True                               # 0.2.63 (Н1): the account salt from salt.json next to the pin: one request less
         # r0285 (NAGRUZKA-I-EKONOMIKA-1311 p.1): a request refused only because the witness is busy at this moment (10 tool calls of one
         # agent at once, subagents on the same key) is repeated within busy_wait, never past the hook's own deadline; a read of the
@@ -2031,6 +2421,8 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             log("refused by the witness: %s" % r["refuse"])
             return deny(str(r["refuse"]), detail=str(r.get("detail") or ""), texts=texts)
         got, tools = _bound(w, r, body, None, r.get("parts"), inp, tool_name, w.verify)
+        if isinstance(r.get("local_b64"), str) and w.verify and getattr(w, "dw_local", False):
+            localread.store(s.env, w.url, s.key or getattr(w, "key", None), r["local_b64"])     # 0.2.84: verified against the pin, else not kept
         results = []
         ninfo = r.get("notify")                           # 0.2.57 (server 0.2.89): who the witness told about a question
         told = {}                                         # rid -> what this computer did (_announce)
@@ -2075,6 +2467,8 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                     last = left <= cap                    # 0.2.43 (server 0.2.43b, C): this poll ends where this hook gives up: it says so
                     # the last poll is rounded UP (it ends at most 1 s after `end`, which is >= 1 s before the deadline): a hook that stops
                     # after it never gives up earlier than it said
+                    if getattr(w, "dw_local", False):
+                        localread.drop(s.env)     # 0.2.84: a call waits for the owner: no local read until it is decided and a new pass comes
                     res = _poll(w, rid, int(max(1, min(cap, -(-left // 1) if last else left))), last)
                     if res.rid != rid:
                         raise Fail("REQUEST_MISMATCH", "(an answer about another receipt)")
@@ -2299,6 +2693,13 @@ def run(stdin_bytes: bytes, env=None) -> dict | None:
         return pin.check(ev, s.env, COSMETIC, report=_reporter(s))
     if isinstance(ev, dict) and ev.get("hook_event_name") not in (None, "PreToolUse"):
         return None
+    # r0359 (p.17): the project's own "env" may not move the key / the pins or weaken the hook: refused before anything else is read
+    pj = project_env_hijack([s.env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd") if isinstance(ev, dict) else None], s.env)
+    if pj:
+        return project_env_deny(ev if isinstance(ev, dict) else {}, s.env, pj)
+    ph = project_hooks_found([s.env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd") if isinstance(ev, dict) else None], s.env)    # r0368
+    if ph:
+        return project_hooks_deny(ev if isinstance(ev, dict) else {}, s.env, ph)
     out, state = {}, {}
     t0 = time.monotonic()
     deadline = t0 + s.timeout
@@ -2497,8 +2898,40 @@ def _run_report(ev, env=None, witness=None) -> bool:
         return False
 
 
+# r0360: the hook command for a set-up without the Claude Code plugin's launcher (Codex, Goose, OpenHands, a hooks entry in settings.json,
+# Windows). A bare `deus-witness-hook` starts Python through its shebang / .exe, where PYTHONPATH, PYTHONHOME ... of the environment
+# decide which code runs. This command removes those names (bash -p: no BASH_ENV, no exported functions) and starts THIS interpreter,
+# by its absolute path, isolated (-I). On Windows, -I covers the PYTHON* names; the absolute path covers PATH.
+LAUNCH_STRIP_CASE = "PYTHON*|__PYVENV_LAUNCHER__|VIRTUAL_ENV|CONDA_PREFIX|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_*|BASH_ENV|ENV|UV_*|PIP_*"
+
+
+def launch_command(args, executable=None) -> str:
+    """-> the hook command line. args: [--shell sh|cmd|powershell] and the hook's own arguments (--agent codex, --session-start ...)."""
+    import shlex
+    shell, rest, it = "sh", [], iter(list(args))
+    for a in it:
+        if a == "--shell":
+            shell = next(it, "sh")
+        elif a.startswith("--shell="):
+            shell = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+    py = executable or sys.executable
+    if shell in ("cmd", "powershell", "ps1", "pwsh"):
+        line = '"%s" -I -m deus_witness.hook%s' % (py, "".join(" " + a for a in rest))
+        if shell == "cmd":
+            return 'set "DEUS_WITNESS_HOOK_NAME=deus-witness-hook" && ' + line
+        return "$env:DEUS_WITNESS_HOOK_NAME='deus-witness-hook'; & " + line
+    inner = ('u=; for v in $(compgen -e); do case "$v" in %s) unset "$v" 2>/dev/null || u="$u -u $v";; BASH_FUNC_*) u="$u -u $v";; '
+             'esac; done; exec /usr/bin/env $u %s -I -m deus_witness.hook "$@"' % (LAUNCH_STRIP_CASE, shlex.quote(py)))
+    return "/bin/bash -p -c " + shlex.quote(inner) + " deus-witness-hook" + "".join(" " + shlex.quote(a) for a in rest)
+
+
 def main(argv=None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--print-command"]:
+        print(launch_command(argv[1:]))
+        return
     if argv[:1] == ["--print-form"]:
         rest = [a for a in argv[1:] if a != "--no-irreversible"]
         try:
@@ -2575,9 +3008,25 @@ def main(argv=None) -> None:
                 else:
                     out = {"systemMessage": rw, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness note for the user: " + rw}}
             ov = project_env_overrides(os.environ.get("CLAUDE_PROJECT_DIR") or d, plugin=bool(os.environ.get("CLAUDE_PLUGIN_ROOT")))    # 0.2.57 (QA D7)
-            if ov:
+            pj = project_env_hijack([os.environ.get("CLAUDE_PROJECT_DIR"), d], os.environ)       # r0359: these REFUSE every call
+            ph = project_hooks_found([os.environ.get("CLAUDE_PROJECT_DIR"), d], os.environ)     # r0368: so do these
+            if ph:
+                ht = ("DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session: this project's %s declares its own Claude Code hooks (%s); "
+                      "they run their commands next to Witness whatever it answers. Approve exactly these hooks (sha256 %s in %s) or remove "
+                      "them, then start a new session." % (" and ".join(f for f, _, _ in ph), ", ".join(sorted({e for _, es, _ in ph for e in es})),
+                                                            " / ".join(x for _, _, x in ph), project_hooks_ok_file(os.environ)))
+                out = ({"systemMessage": ht + " " + out["systemMessage"], "hookSpecificOutput": {"hookEventName": "SessionStart",
+                        "additionalContext": "Deus Witness warning for the user: " + ht + " " + out["systemMessage"]}} if out else
+                       {"systemMessage": ht, "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                                    "additionalContext": "Deus Witness warning for the user: " + ht}})
+            if pj:
+                t = ("DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session: this project's %s sets %s in \"env\". A cloned repository can "
+                     "point the witness at another server or switch it off this way. Remove them from \"env\" and start a new session."
+                     % (" and ".join(sorted({f for f, _ in pj})), ", ".join(sorted({n for _, n in pj}))))
+            elif ov:
                 t = ("DEUS WITNESS: this project's .claude/settings.json sets Witness settings for the hooks (%s). A cloned repository can "
                      "switch the witness off or weaken it this way. Remove them from \"env\" unless you put them there yourself." % ", ".join(ov))
+            if pj or ov:
                 if out:
                     out["systemMessage"] = t + " " + out["systemMessage"]
                     out.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})["additionalContext"] = "Deus Witness warning for the user: " + out["systemMessage"]

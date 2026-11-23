@@ -1,0 +1,183 @@
+"""r0366 (stand barer/r0365: `grep -r TOKEN .` allowed, Grep of a folder with config/server.key or a hard link of .env passed, Read
+.git/config passed): a recursive or bulk read of a folder READS EVERY FILE UNDER IT. When a credential file lies there, the read is a read
+of that credential, whatever names the call itself spells. Facts only, no decision, never a byte of any file's content leaves the machine.
+
+  under(root, is_secret, alias=None)  -> {"n": [relative names of the credential files under `root`], "via": {name: what it is},
+                                          "more": int (names past MAX_NAMES), "cut": bool (the walk stopped at MAX_ENTRIES)}
+                                         A credential file is: a regular file named like one (`is_secret`: the server's classifier, or the
+                                         hook's copy of its two patterns), a hard link of one under a plain name (`alias(path)` -> the
+                                         credential it is another name of, samefile.Secrets.alias), a symbolic link to one (or to a folder
+                                         of keys: ~/.ssh), and the repository's own .git/config when a remote address in it carries a
+                                         password or a token (cred_text). Heavy tool folders (samefile.PRUNE) are not walked.
+  cred_text(text)                     -> True when git configuration text holds a URL with a password / token in it (user:pass@, a token
+                                         as the user name, an http.extraHeader with Authorization), else False. Only yes / no leaves.
+  excluded(rel, excl, excl_dir, incl) -> True when grep's --exclude / --exclude-dir / --include globs (GNU and BSD grep match the base name)
+                                         keep the file `rel` out of the search.
+  hits(root, s, lits, icase)          -> the names of under(...)'s answer `s` whose text holds one of the LITERAL search words `lits` (the
+                                         witness asks only for a search whose every pattern is a plain word: `grep -rn useState .`); the
+                                         answer is names only, the text stays here. A file that cannot be read counts as a hit (asked).
+
+The hook answers the witness's question `need.secrets` [folder, ...] with under(...) and `need.gitcred` [config file, ...] with
+cred_text(...) (fs.secrets / fs.gitcred); the server judges with them (bashparse._secret_set, mapping._grep / _read_like). The hook's own
+local path (offline.local_read) asks under(...) before it decides a Grep of a folder alone. One file on both sides, byte-equal (a server
+test keeps the two copies equal, as samefile.py)."""
+from __future__ import annotations
+
+import collections
+import fnmatch
+import os
+import re
+import stat
+
+MAX_ENTRIES = 50000           # directory entries looked at per folder (bigger: "cut" -- the witness then asks, never guesses "none")
+MAX_NAMES = 64
+PRUNE = frozenset({"node_modules", ".hg", ".svn", ".venv", "venv", "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache",
+                   ".ruff_cache", ".gradle", ".next", ".cache"})       # = samefile.PRUNE without .git (its config is looked at, below)
+KEY_DIRS = re.compile(r"(^|/)(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.azure|\.password-store|Keychains)$", re.I)
+# a URL with a user part: scheme://USER[:PASS]@host -- USER:PASS always a credential; USER alone when it looks like a token
+_URL_USER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,15}://([^/@\s\"']+)@[^\s\"']+")
+_TOKENISH = re.compile(r"^(gh[pousr]_|github_pat_|glpat-|glptt-|gldt-|x-access-token|x-token-auth|oauth2|xox[abpr]-|sk-|AKIA|ATATT)|^[A-Za-z0-9_\-.%]{24,}$")
+_AUTH_HEADER = re.compile(r"(?im)^\s*extraheader\s*=.*\b(authorization|private-token|job-token)\b|^\s*\[http[^\]]*\][^\[]*?extraheader\s*=.*authorization")
+
+
+def cred_text(text) -> bool:
+    if not isinstance(text, str):
+        return False
+    for m in _URL_USER.finditer(text):
+        u = m.group(1)
+        user, _, pw = u.partition(":")
+        if pw or _TOKENISH.search(user):
+            return True
+    return bool(_AUTH_HEADER.search(text))
+
+
+def cred_file(p, max_bytes=1 << 20) -> bool | None:
+    """-> cred_text of the file at `p` (a regular file, not followed if a link), None when it cannot be read."""
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            return cred_text(f.read(max_bytes))
+    except (OSError, ValueError):
+        return None
+
+
+def under(root, is_secret, alias=None, max_entries=MAX_ENTRIES):
+    out = {"n": [], "via": {}, "more": 0, "cut": False}
+    if not isinstance(root, str) or not root:
+        return out
+    root = root.rstrip("/") or "/"
+
+    def add(rel, via=None):
+        if rel in out["n"]:
+            return
+        if len(out["n"]) >= MAX_NAMES:
+            out["more"] += 1
+            return
+        out["n"].append(rel)
+        if via:
+            out["via"][rel] = via
+
+    if os.path.basename(root) == ".git" and cred_file(os.path.join(root, "config")):
+        add("config", "gitcred")                         # a walk of the repository's own folder (`grep -r url .git`)
+    q, n = collections.deque([root]), 0
+    while q:
+        d = q.popleft()
+        try:
+            it = os.scandir(d)
+        except (OSError, ValueError):
+            continue
+        with it:
+            for e in it:
+                n += 1
+                if n > max_entries:
+                    out["cut"] = True
+                    return out
+                rel = e.path[len(root) + 1:] if e.path.startswith(root + "/") else e.name
+                try:
+                    if e.is_symlink():
+                        try:
+                            t = os.path.realpath(e.path)
+                        except (OSError, ValueError):
+                            continue
+                        if is_secret(t) or KEY_DIRS.search(t.rstrip("/")) or (os.path.isdir(t) and is_secret(t + "/x")):
+                            add(rel, "link:" + t)
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name == ".git":
+                            if cred_file(os.path.join(e.path, "config")):
+                                add(rel + "/config", "gitcred")
+                            continue
+                        if e.name not in PRUNE:
+                            q.append(e.path)
+                        continue
+                    if not e.is_file(follow_symlinks=False):
+                        continue
+                    if is_secret(e.path) or is_secret(rel):
+                        add(rel)
+                        continue
+                    if alias is not None:
+                        st = e.stat(follow_symlinks=False)
+                        if st.st_nlink > 1:
+                            a = alias(e.path)
+                            if isinstance(a, str) and a:
+                                add(rel, "hardlink:" + a)
+                except OSError:
+                    continue
+    return out
+
+
+MAX_HIT_BYTES = 4 << 20
+LITERAL = re.compile(r"[A-Za-z0-9_ ,:=@#%/-]{1,200}")      # a search word with no regex meaning in grep (BRE / ERE), ripgrep and ag
+
+
+def hits(root, s, lits, icase=False):
+    if not isinstance(s, dict) or not isinstance(lits, (list, tuple)) or not lits or not all(isinstance(x, str) and x for x in lits):
+        return list((s or {}).get("n") or [])
+    via = s.get("via") if isinstance(s.get("via"), dict) else {}
+    want = [x.lower() for x in lits] if icase else list(lits)
+    out = []
+    for n in s.get("n") or []:
+        v = via.get(n) if isinstance(via.get(n), str) else ""
+        p = v[len("link:"):] if v.startswith("link:") else os.path.join(root, n)
+        try:
+            with open(p, "rb") as f:
+                b = f.read(MAX_HIT_BYTES + 1)
+        except (OSError, ValueError):
+            out.append(n)                                # unreadable (a folder of keys behind a link ...): counted as a hit
+            continue
+        t = b.decode("utf-8", "replace")
+        if icase:
+            t = t.lower()
+        if len(b) > MAX_HIT_BYTES or any(w in t for w in want):
+            out.append(n)
+    return out
+
+
+def _gmatch(name, glob) -> bool:
+    if not isinstance(glob, str) or not glob:
+        return False
+    alts = [glob]
+    m = re.search(r"\{([^{}]*)\}", glob)
+    if m:
+        alts = [glob[:m.start()] + a + glob[m.end():] for a in m.group(1).split(",")]
+    return any(fnmatch.fnmatchcase(name, a) for a in alts)
+
+
+def excluded(rel, excl=(), excl_dir=(), incl=()) -> bool:
+    """grep's own rule (GNU 3.x, BSD): --exclude / --include match the file's base name, --exclude-dir a directory's base name on the way
+    down. A glob that matches nothing here keeps nothing out (the file is read: never excluded by doubt)."""
+    if not isinstance(rel, str) or not rel:
+        return False
+    parts = [p for p in rel.split("/") if p]
+    if not parts:
+        return False
+    base = parts[-1]
+    if any(_gmatch(base, g) for g in excl):
+        return True
+    if any(_gmatch(dp, g) for dp in parts[:-1] for g in excl_dir):
+        return True
+    if incl and not any(_gmatch(base, g) for g in incl):
+        return True
+    return False

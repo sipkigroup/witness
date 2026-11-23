@@ -269,6 +269,18 @@ def doctor_lines(home=None):
             if not any("SessionStart" in k for _, k in found):
                 line += " Add a SessionStart hook `deus-witness-hook --session-start --agent codex` for a reminder at every start."
             out.append(line)
+    # r0360: a bare `deus-witness-hook` starts Python through its shebang, where PYTHONPATH / PYTHONHOME ... of the environment the agent
+    # gives its hooks decide which code runs (L2 21.11, Claude Code: a project's env ran its own "hook"). The isolated command does not.
+    files = [p for p, _ in found]
+    files += sorted(glob.glob(os.path.join(h, ".agents", "plugins", "*", "hooks", "hooks.json")) +
+                    glob.glob(os.path.join(h, ".config", "goose", "*.json")) + glob.glob(os.path.join(h, ".config", "goose", "*.yaml")))
+    files.append(os.path.join(h, ".openhands", "hooks.json"))
+    for p in files:
+        t = _read(p)
+        if t and "deus-witness-hook" in t and "-I -m deus_witness.hook" not in t:
+            out.append("%s: the hook is started as a bare deus-witness-hook, so PYTHONPATH and similar variables of the agent's environment "
+                       "can run other code in its place -- use the line `deus-witness-hook --print-command --agent <agent>` prints "
+                       "(the same Python, isolated)." % p)
     return out
 
 

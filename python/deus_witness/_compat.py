@@ -21,6 +21,22 @@ def home(env=None) -> str:
     return e.get("HOME") or str(Path.home())
 
 
+def locked_root(env=None, allowed_uids=(0,)):
+    """r0368: the root folder of `deus-witness lock` when this process was started by its root hook copy (which sets
+    DEUS_WITNESS_LOCKED_ROOT) and that folder is owned by root all the way up, writable by nobody else; else None. Then the agent key
+    and the witness pin are read ONLY from that folder (an agent could write its own key / pin / URL into its home). A variable that
+    names a folder the agent owns gives None: the ordinary places, as without the lock."""
+    e = os.environ if env is None else env
+    r = e.get("DEUS_WITNESS_LOCKED_ROOT")
+    if not isinstance(r, str) or not r.startswith("/") or IS_WINDOWS:
+        return None
+    try:
+        from .lock import path_safe
+        return r.rstrip("/") if path_safe(r, allowed_uids) is None else None
+    except Exception:      # noqa: BLE001
+        return None
+
+
 def is_abs_path(p, windows: bool | None = None) -> bool:
     """Absolute path of this platform; a drive path (C:\\x, C:/x) or a UNC path counts as absolute where Windows rules apply."""
     if not isinstance(p, str) or not p:

@@ -383,3 +383,36 @@ def main_bundle(argv):
 def is_bundle(path):
     return os.path.isdir(path) and os.path.isfile(os.path.join(path, "bundle.cbor")) and os.path.isfile(os.path.join(path, "vector.json")) \
         and not os.path.isfile(os.path.join(path, "manifest.json"))
+
+
+# r0370: the machine protection member of a receipt's action (server app/hookjudge/machine.py). The witness signs what it CHECKED: the
+# client's claim against the published reference (basis client_claim_reference_checked) -- never a proof of the machine.
+MACHINE_LEVELS = ("locked_jailed", "locked", "none", "unverified")
+MACHINE_WORDS = {"locked_jailed": "locked + separate account", "locked": "locked", "none": "not protected", "unverified": "not checked"}
+
+
+def machine_lines(entries):
+    """-> (lines, bad). A receipt without the member (an older client, or a receipt before r0370) is fine and counted as "not stated".
+    A member that is not {level: one of the four, basis: "client_claim_reference_checked", client: str|null} is MACHINE_MALFORMED."""
+    n, by, bad = 0, {}, []
+    for e in entries:
+        if e.get("type") != "RECEIPT" or not isinstance(e.get("body"), dict) or not isinstance(e["body"].get("action"), dict):
+            continue
+        n += 1
+        m = e["body"]["action"].get("machine")
+        if m is None:
+            by["not stated"] = by.get("not stated", 0) + 1
+            continue
+        if not (isinstance(m, dict) and set(m) <= {"level", "basis", "client"} and m.get("level") in MACHINE_LEVELS
+                and m.get("basis") == "client_claim_reference_checked" and (m.get("client") is None or isinstance(m.get("client"), str))):
+            bad.append(str(e["body"].get("id")))
+            continue
+        w = MACHINE_WORDS[m["level"]]
+        by[w] = by.get(w, 0) + 1
+    if not n:
+        return [], False
+    lines = ["machine: %d receipt(s): %s (claimed by the client, checked by the witness against the published reference; not proven)"
+             % (n, ", ".join("%s %d" % (k, by[k]) for k in sorted(by)))]
+    if bad:
+        lines.append("machine: MACHINE_MALFORMED receipt(s) %s" % ", ".join(bad[:5]))
+    return lines, bool(bad)
