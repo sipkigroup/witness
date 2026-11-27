@@ -9,6 +9,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 ALG_EDDSA, ALG_ES256 = -8, -7
 H_ALG, H_CWT, H_KID, H_TYP = 1, 15, 4, 16
+H_CRIT = 2
+CRIT_KNOWN = (H_ALG, H_KID, H_CWT, H_TYP)        # r0386-b: the only labels this verifier understands (-06 6.2)
 CWT_ISS, CWT_SUB, CWT_IAT = 1, 2, 6
 TYP_AAR = "application/aar-receipt+cbor"
 TYP_ENTRY = "application/aar-ledger-entry+cbor"
@@ -161,6 +163,12 @@ def verify1(data: bytes, keys, typ: str = None):
     alg, kid = prot.get(H_ALG), prot.get(H_KID)
     if alg is None or kid is None:                              # alg and kid MUST be protected (-01 Section 8.1)
         raise CoseError("MALFORMED")
+    if not isinstance(alg, int) or isinstance(alg, bool):      # -06 6.2 (M05, r0386-b): alg is an integer (-8.0 == -8 in Python)
+        raise CoseError("MALFORMED")
+    if H_CRIT in prot:                                          # RFC 9052 3.1 (r0386-b): crit = non-empty array of labels present in the
+        crit = prot[H_CRIT]                                     # protected header; a label this verifier does not understand = reject
+        if not (isinstance(crit, list) and crit and all(type(c) is int and c in CRIT_KNOWN and c in prot for c in crit)):
+            raise CoseError("MALFORMED")
     if typ is not None and prot.get(H_TYP) != typ:
         raise CoseError("TYP_MISMATCH")
     cands = [k for k in keys if k.kid == kid]          # -02 Section 8.4 check 2 (AMBIGUITY-C-3): select the key by kid FIRST ...

@@ -92,7 +92,9 @@ import threading
 import time
 
 from .. import __version__, _compat, links
-from . import archlinks, envmask, failsafe, fingerprint, gitref, localread, mask, offline, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
+from . import quietfacts  # noqa: E402  r0393s: facts only (a token in a cache file; git's executable mode of a deleted path)
+from . import cfgkeys  # noqa: E402  r0392k: a fact only (does an Edit change what an agent's config starts), the server decides
+from . import archlinks, editcheck, envmask, failsafe, fingerprint, gitref, localread, mask, offline, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
 from ..client import AARError, ActionResult, Witness, WitnessError, WitnessKeyChanged, WitnessNotPinned, args_sha256, busy, request_sha256
 from .form import default_form
 from .messages import LOCAL
@@ -104,7 +106,7 @@ ENV_KEYS = ("CLAUDE_PROJECT_DIR", "HOME", "DEUS_WITNESS_EXEC_SCAN", "TMPDIR")   
 MAX_ROUNDS = 8                 # fact rounds per call; the witness asks what its classifier needs (usually one round, two with a project scan)
 MAX_ASKED = 4096               # paths answered per round
 # 0.2.43 (server 0.2.43b): "preview" = answers need.preview (a changed executed file's masked text), "final" = marks its last long poll
-CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1"]}   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
+CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1", "runfile"]}   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
 PREVIEW_MAX = 4096             # characters of a previewed file (the witness shows them; secrets masked here first, mask.py)
 MAX_PREVIEWS = 8
 HINTS = {k: v[1] for k, v in LOCAL.items() if v[0] == "deny"}
@@ -272,7 +274,7 @@ OVERRIDE_PREFIXES = ("DEUS_WITNESS_", "CLAUDE_PLUGIN_OPTION_")
 # README "Claude Code hook" step 3: the URL in .claude/settings.json, the key in settings.local.json) are only the witness address, the
 # key and the waits: a URL that is not pinned here is still refused (K1), so they cannot bring in another witness on their own.
 PROJECT_ENV_OK = frozenset("DEUS_WITNESS_" + n for n in (
-    "URL", "KEY", "HOOK_TIMEOUT", "HOOK_WAIT", "HOOK_CONNECT", "HOOK_REPLY", "HOOK_READ_WAIT", "HOOK_BUSY_WAIT", "HOLD_MAX_S", "TRIAL_WAIT",
+    "URL", "KEY", "HOOK_TIMEOUT", "HOOK_WAIT", "HOOK_WAIT_REPEAT", "HOOK_CONNECT", "HOOK_REPLY", "HOOK_READ_WAIT", "HOOK_BUSY_WAIT", "HOLD_MAX_S", "TRIAL_WAIT",
     "WAIT", "POLLS", "PROGRESS_S", "QUIET_HINT", "OPEN_BROWSER", "PLUGIN_VERSION"))
 # names outside our prefix that decide where the key and the pins are looked for (_compat.home, trial.key_dirs, client._pin_candidates)
 PROJECT_ENV_HOMES = ("HOME", "XDG_CONFIG_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
@@ -857,6 +859,12 @@ class Settings:
         self.busy_wait = _num(e.get("DEUS_WITNESS_HOOK_BUSY_WAIT"), 5.0, 0.0, 60.0)
         # the answer must be printed before our own deadline: a wait that eats the whole timeout ends as WITNESS_TIMEOUT
         self.wait = min(_num(e.get("DEUS_WITNESS_HOOK_WAIT"), 0.0, 0.0, 900.0), max(0.0, self.timeout - failsafe.MARGIN_S))
+        # r0382 (rehearsal zhdun run4, z3: the agent retried twice, 4 min each, then finished its task "blocked"): a REPEAT of a call that
+        # still waits for the person (the same receipt, seen by this hook before) waits longer -- the agent that repeats has nothing else
+        # to do. Default: as long as the hook's own deadline allows (TIMEOUT - 5 s); never shorter than WAIT; 0 WAIT = no waiting at all.
+        self.wait_repeat = 0.0 if self.wait <= 0 else max(self.wait, min(_num(e.get("DEUS_WITNESS_HOOK_WAIT_REPEAT"),
+                                                                               self.timeout - failsafe.MARGIN_S, 0.0, 900.0),
+                                                                          max(0.0, self.timeout - failsafe.MARGIN_S)))
         v = e.get("DEUS_WITNESS_HOOK_ON_DEFER", "deny")
         self.on_defer = v if v in ("ask", "deny", "defer") else "deny"       # 0.2.22: deny by default; ask only when set explicitly
         if self.on_defer == "ask" and env is None:
@@ -924,7 +932,7 @@ _GIT_WORDS = (r"|(?:^|(?<=[\s/'\"=:;&|(]))\.git(?:[/\\](?!(?:objects|refs|logs|i
               r"|(?:^|(?<=[\s;&|(]))git(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S*)?)*\s+config(?![\w-])"
               # a template directory's `config` and `git clone -c/--config` land in the new repository's .git/config
               r"|--template(?![\w-])|GIT_TEMPLATE_DIR|(?:^|(?<=[\s;&|(]))git\s(?:[^;&|]*\s)?clone\s(?:[^;&|]*\s)?(?:-c|--config)(?=[\s=]|$)")
-_CONFIG_WORDS = re.compile(r"(\.claude(?![\w-])(?!/worktrees/)(?!/projects/[^/\s'\"]+/memory(?:/|(?=[\s;&|'\")]|$))(?![\s\S]*\.\.))|\.mcp\.json|\.git[/\\]hooks|\.deus-witness|config[/\\]deus-witness|Support[/\\]deus-witness|"
+_CONFIG_WORDS = re.compile(r"(\.claude(?![\w-])(?!/worktrees(?:/(?![^\s;&|'\"]*\.\.)|(?=[\s;&|'\")]|$)))(?!/projects/[^/\s'\"]+/memory(?:/|(?=[\s;&|'\")]|$))(?![\s\S]*\.\.))|\.mcp\.json|\.git[/\\]hooks|\.deus-witness|config[/\\]deus-witness|Support[/\\]deus-witness|"
                            r"agent-key\.json|deus-witness-hook\s+--trust" + _GIT_WORDS + ")", re.I)
 # 0.2.33: the Deus Witness key files stay owner-only even for a read (the key itself); .claude / .mcp.json / .git/hooks do not (below)
 _KEY_WORDS = re.compile(r"(\.deus-witness|config[/\\]deus-witness|Support[/\\]deus-witness|agent-key\.json|deus-witness-hook\s+--trust)", re.I)
@@ -962,7 +970,8 @@ _RO_PROGRAMS = {"ls", "cat", "head", "tail", "wc", "grep", "rg", "stat", "du", "
                 "readlink", "realpath", "basename", "dirname", "diff", "cmp", "git",
                 "cut", "sort", "uniq", "tr", "nl", "sleep", "ps", "id", "whoami", "uname",   # 0.2.59 (friction 04.11): filters / process list
                 "od", "hexdump", "strings", "xxd",   # 0.2.63 (ISPYTANIE-PERED-LYUDMI-1211 Н4): byte dumps (xxd: one operand, no -r)
-                "true", "false"}   # 0611 (friction, real corpus: `grep -c . ~/.claude/state/x.txt 2>/dev/null | head -1; true`): exit status only
+                "true", "false",   # 0611 (friction, real corpus: `grep -c . ~/.claude/state/x.txt 2>/dev/null | head -1; true`): exit status only
+                "sed"}             # r0395t: only the print form `sed -n 1,20p FILE` (_ro_sed)
 _RO_GIT = {"status", "diff", "log", "show", "branch", "config", "remote"}
 # 0.2.59 (friction 04.11): `git log --oneline -3` prints no patch, so no diff driver (diff.external, textconv) can run: these options only
 _RO_GIT_LOG_PLAIN = re.compile(r"--oneline|-\d+|-n\d*|--max-count=\d+|--skip=\d+|--graph|--decorate(=\w+)?|--no-decorate|--all|--branches|--tags|"
@@ -1047,6 +1056,49 @@ def _ro_git_no_drivers(args):
     return any(a in ("--ext-diff", "--textconv") for a in args) is False and flags == {"--no-ext-diff", "--no-textconv"}
 
 
+# r0395t (трение-аудит 20.11 n537: `sed -n 50,71p .claude/tools/x/README.md` made the lock K1 ask "agent-config", a mark of a WRITE, while
+# `head` of the same file was a read): sed is a read only in its PRINT form -- -n (or --quiet / --silent), optionally -E, and a script of
+# commands p = l q with numeric / `$` addresses or ranges and nothing else. Any other command (w W e r R s y a i c ...), option (-i,
+# --in-place, -f, -s, -z, -u ...), a regex address or a script the form does not show is not a read here (fail closed).
+_RO_SED_CMD = re.compile(r"\s*(?:(?:\d+|\$)(?:\s*,\s*(?:\d+|\$))?)?\s*[p=lq]\s*")
+
+
+def _ro_sed(args):
+    quiet, scripts, files, k = False, [], [], 0
+    while k < len(args):
+        a = args[k]
+        if a in ("--quiet", "--silent"):
+            quiet = True
+        elif a == "-e" or a == "--expression":
+            if k + 1 >= len(args):
+                return False
+            scripts.append(args[k + 1])
+            k += 1
+        elif a.startswith("--expression="):
+            scripts.append(a.split("=", 1)[1])
+        elif a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+            if a[1:].rstrip("e") != a[1:] and set(a[1:-1]) <= {"n", "E"} and k + 1 < len(args):
+                quiet = quiet or "n" in a                 # `-ne SCRIPT`
+                scripts.append(args[k + 1])
+                k += 1
+            elif set(a[1:]) <= {"n", "E"}:
+                quiet = quiet or "n" in a
+            else:
+                return False
+        elif a.startswith("-") and a != "-":
+            return False
+        else:
+            files.append(a)
+        k += 1
+    if not scripts:
+        if not files:
+            return False
+        scripts.append(files.pop(0))
+    if not quiet:
+        return False
+    return all(c.strip() and _RO_SED_CMD.fullmatch(c) for sc in scripts for c in re.split(r"[;\n]", sc))
+
+
 def _ro_segment(argv):
     if not argv or argv[0] not in _RO_PROGRAMS:
         return False
@@ -1079,6 +1131,8 @@ def _ro_segment(argv):
         if args[0] == "status":                           # `status -v` shows a diff (textconv)
             return not any(a in ("-v", "-vv", "--verbose") or (a.startswith("-") and not a.startswith("--") and "v" in a) for a in args[1:])
         return args[0] != "branch" or all(a in _RO_GIT_BRANCH for a in args[1:])
+    if prog == "sed":                                     # r0395t: only the print form (see _ro_sed)
+        return _ro_sed(args)
     if prog == "find":
         return not any(a in _RO_FIND_BAD for a in args)
     if prog == "rg":                                      # --pre / --hostname-bin run a program; -z runs decompressors
@@ -1242,12 +1296,230 @@ def _git_config_read_at(cmd, x) -> bool:
         return False
 
 
+# r0382 (live day 23.11, item 4): `git worktree add ../x; grep err ~/.claude/state/x.log | head` -- the line writes (git worktree), so it is
+# not read-only as a whole, and the word .claude of its GREP was sent as the agent's harness (agent-config: "wants to change its own
+# settings · very dangerous"). A segment that only READS a file (one of the programs below, read_only_shell of the segment alone, no
+# redirection, no cd) touches no harness: its config words are not counted. Everything else stays: a word in any other segment (cd into
+# the place, tee, cp, sed, a redirection, find), a key word of the witness (owner-only even for a read), and the whole line when it has
+# a substitution / subshell / here-doc the splitter does not follow (the line is judged as before).
+_PURE_READ_PROGRAMS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "ls", "stat", "file", "diff", "cmp",
+                                 "shasum", "sha256sum", "md5", "md5sum", "nl", "sort", "uniq", "cut", "tr"})
+
+
+def _raw_segments(cmd):
+    """-> [(start, end)] of the top-level segments of `cmd` (split at unquoted ; & | && || and newlines), or None when the line has
+    anything the split does not follow (command / process substitution, backquote, subshell, braces, here-doc, an unclosed quote)."""
+    if re.search(r"\$\(|`|<\(|>\(|<<", cmd):
+        return None
+    out, start, i, q, n = [], 0, 0, None, len(cmd)          # (start, end, the separator after it: "|" or "")
+    while i < n:
+        c = cmd[i]
+        if q:
+            if c == "\\" and q == '"':
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "(){}":
+            return None
+        elif c == "&" and cmd[i + 1:i + 2] != "&" and cmd[i - 1:i] not in ("&", "|", ">") and cmd[i + 1:i + 2] != ">":
+            return None                                   # `x & y`: a job left running in the background -- judged as a whole
+        elif c == "&" and (cmd[i - 1:i] == ">" or cmd[i + 1:i + 2] == ">"):
+            pass                                          # `2>&1`, `&>`: a redirection, not a separator
+        elif c in ";&|\n":
+            out.append((start, i, "|" if cmd[i:i + 2] in ("|", "|&") or (c == "|" and cmd[i:i + 2] != "||") else ""))
+            j = i + 1
+            while j < n and cmd[j] in "&|":
+                j += 1
+            start = i = j
+            continue
+        i += 1
+    if q:
+        return None
+    out.append((start, n, ""))
+    return out
+
+
+def _pure_read(seg):
+    import shlex
+    try:
+        argv = shlex.split(seg)
+    except ValueError:
+        return False
+    bare = re.sub(r"(?<=\s)\d?>&\d(?=\s|$)|(?<=\s)\d?>>?\s*/dev/null(?=\s|$)", " ", seg)     # 2>&1, 2>/dev/null: nothing written
+    return bool(argv) and argv[0] in _PURE_READ_PROGRAMS and not re.search(r"[<>]", bare) and read_only_shell(seg)
+
+
+def _drop_pure_reads(cmd):
+    """`cmd` with every segment that only reads a file blanked out (same length, so positions stay), or `cmd` as it is on any doubt."""
+    try:
+        segs = _raw_segments(cmd) if isinstance(cmd, str) and len(cmd) <= 4096 else None
+        if not segs or len(segs) < 2:
+            return cmd
+        pipes, cur = [], []                               # pipelines: what a segment prints flows into the next one after "|"
+        for a, b, sep in segs:
+            cur.append((a, b))
+            if sep != "|":
+                pipes.append(cur)
+                cur = []
+        if cur:
+            pipes.append(cur)
+        chars = list(cmd)
+        for pl in pipes:
+            # `grep x ~/.claude/a | sh` runs what it read: a pipeline is dropped only when EVERY program in it just reads / filters
+            if not all(_pure_read(cmd[a:b]) for a, b in pl):
+                continue
+            for a, b in pl:
+                if _CONFIG_WORDS.search(cmd[a:b]) and not _KEY_WORDS.search(cmd[a:b]):
+                    chars[a:b] = " " * (b - a)
+        return "".join(chars)
+    except Exception:      # noqa: BLE001  fail closed: the whole line, as before
+        return cmd
+
+
+# r0383 (ZAMER-LOZHNYE-OPASNO-2411, root R1): the config words were searched in the TEXT a line writes -- the replacement of
+# `sed -i 's#..#.. ~/.config/deus-witness/stats.token ..#' notes.md` (26-#6), the sentence of `echo '.. .claude/.git/hooks ..' >> notes`
+# (26-#19), the name of a log `> ~/.claude/state/x.log` (68-#2/#11/#12) -- and the line was "wants to change its own settings · very
+# dangerous". Now these are blanked before the search: (а) the quoted script of `sed` when it is ONE s-command whose flags write / run
+# nothing (no `w`, `e`, no `r`/`R`/`W` command); (б) the quoted text of echo / printf -- not a quoted redirection target, not when the
+# segment feeds a shell / runner (`| sh`, `| xargs`), not when the quotes hold a substitution, not when a later segment runs something
+# (`echo .. > r.sh; bash r.sh`); (в) a redirection into ~/.claude/state/<name>.log (one level, *.log only: not gh/hosts.yml, not *.sh).
+# Kept: every file operand (`sed -i .. ~/.claude/settings.json`, `cp x ~/.claude/..`, `tee ~/.claude/..`), `sed 's/x/y/w ~/.claude/..'`,
+# a quoted target `> '~/.claude/settings.json'`, the key words of the witness (owner-only even in text: _KEY_WORDS), and the whole line
+# on any doubt (an unclosed quote, a here-doc, a subshell outside quotes).
+_SED_ONE_S = re.compile(r"^s([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gIip0-9]*$", re.S)
+_TEXT_RUN_HEADS = re.compile(r"^(?:\S*/)?(?:sh|bash|zsh|dash|ksh|fish|xargs|eval|source|\.|python[0-9.]*|node|perl|ruby|php|osascript|env|parallel|sudo)$")
+_TEXT_SAFE_AFTER = frozenset({"grep", "egrep", "fgrep", "rg", "wc", "head", "tail", "cut", "sort", "uniq", "tr", "nl", "date", "echo",
+                              "printf", "true", "ls", "stat", "diff", "cmp", "cd", "sed", "gsed"})
+_STATE_LOG = re.compile(r"(?<=[>])(\s*)((?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/\.claude/state/[\w.-]+\.log)(?=[\s;&|)]|$)")
+
+
+def _drop_inert_text(cmd):
+    """`cmd` with the inert text of sed scripts / echo / printf and ~/.claude/state/*.log redirections blanked (same length), or `cmd`."""
+    try:
+        if not isinstance(cmd, str) or len(cmd) > 20000:
+            return cmd
+        segs, i, n, q, qs, start, cur = [], 0, len(cmd), None, 0, 0, []
+        while i < n:
+            c = cmd[i]
+            if q:
+                if c == "\\" and q == '"':
+                    i += 2
+                    continue
+                if c == q:
+                    cur.append((qs, i + 1))
+                    q = None
+            elif c in "'\"":
+                q, qs = c, i
+            elif c == "\\":
+                i += 2
+                continue
+            elif c in "(){}`" or cmd.startswith("<<", i) or cmd.startswith("$(", i):
+                return cmd
+            elif c in ";&|\n":
+                segs.append((start, i, "|" if (c == "|" and cmd[i:i + 2] != "||") else "", cur))
+                cur = []
+                j = i + 1
+                while j < n and cmd[j] in "&|":
+                    j += 1
+                start = i = j
+                continue
+            i += 1
+        if q:
+            return cmd
+        segs.append((start, n, "", cur))
+        heads = []
+        for a, b, _s, _q in segs:
+            ws = [w for w in cmd[a:b].split() if not re.match(r"^[A-Za-z_]\w*=", w)]
+            heads.append(ws[0] if ws else "")
+        out = list(cmd)
+        for k, (a, b, sep, quotes) in enumerate(segs):
+            head = heads[k].rsplit("/", 1)[-1]
+            for m in _STATE_LOG.finditer(cmd, a, b):
+                for x in range(m.start(2), m.end(2)):
+                    out[x] = " "
+            if head not in ("sed", "gsed", "echo", "printf") or not quotes:
+                continue
+            m_ = k
+            fed = False
+            while segs[m_][2] == "|" and m_ + 1 < len(segs):
+                if _TEXT_RUN_HEADS.match(heads[m_ + 1]):
+                    fed = True
+                    break
+                m_ += 1
+            if fed:
+                continue
+            if head in ("echo", "printf") and ">" in cmd[a:b] and any(
+                    _TEXT_RUN_HEADS.match(h) or (h.startswith(("./", "/", "~")) and not h.startswith("/dev/")) for h in heads[k + 1:]):
+                continue
+            # a key word of the witness in the text: blanked only when nothing after this segment can use the text as a path
+            # (`sed 's#..#~/.config/deus-witness/stats.token#' notes; grep -c x notes`), never before tar / cp / a runner
+            quiet_after = all(h.rsplit("/", 1)[-1] in _TEXT_SAFE_AFTER for h in heads[k + 1:] if h)
+            for qa, qb in quotes:
+                body = cmd[qa + 1:qb - 1]
+                before = cmd[a:qa].rstrip()
+                if before.endswith(">") or "$(" in body or "`" in body or (_KEY_WORDS.search(body) and not quiet_after):
+                    continue
+                if head in ("sed", "gsed") and not _SED_ONE_S.match(body):
+                    continue
+                for x in range(qa + 1, qb - 1):
+                    if out[x] != "\n":
+                        out[x] = " "
+        return "".join(out)
+    except Exception:      # noqa: BLE001  fail closed: the whole line, as before
+        return cmd
+
+
+# r0389 (Р-2411-lozhnye-4, 26-13): `mkdir -p $H/work/proto/.claude` makes an EMPTY folder (no setting, hook or server in it), and
+# `proto/.claude/worktrees` (git working copies, a word of a `for` list) is not settings either (_CONFIG_WORDS). The operand of mkdir
+# that ENDS with `.claude` is blanked before the search; a later write into it keeps its own word (`cp e.json x/.claude/settings.json`).
+# Only mkdir, only the bare folder: `mkdir x/.claude/hooks`, `touch x/.claude`, `mv d x/.claude` keep the word.
+_MKDIR_SEG = re.compile(r"(?:^|(?<=[;&|\n(]))\s*mkdir\s+[^;&|\n()<>`]*")
+_MKDIR_BARE_CLAUDE = re.compile(r"(?<=\s)[^\s'\"]*/\.claude/?(?=\s|$)|(?<=\s)\.claude/?(?=\s|$)")
+
+
+def _drop_empty_claude_dirs(cmd):
+    """r0389: `cmd` with every mkdir operand that is a bare `.claude` folder blanked (same length), or `cmd` on any doubt."""
+    try:
+        if not isinstance(cmd, str) or len(cmd) > 20000:
+            return cmd
+        out = list(cmd)
+        for m in _MKDIR_SEG.finditer(cmd):
+            seg = m.group(0)
+            if "$(" in seg:
+                continue
+            for x in _MKDIR_BARE_CLAUDE.finditer(seg):
+                for k in range(m.start() + x.start(), m.start() + x.end()):
+                    out[k] = " "
+        return "".join(out)
+    except Exception:      # noqa: BLE001  fail closed: the whole line, as before
+        return cmd
+
+
 def _config_word(cmd):
     """-> the first _CONFIG_WORDS match of `cmd` that is not a read-only `git config` (above), or None."""
     for x in _CONFIG_WORDS.finditer(cmd):
         if not _git_config_read_at(cmd, x):
             return x
     return None
+
+
+def _agent_memory_note(c, facts, env):
+    """r0391a (26-#402): True for `<home>/.claude/projects/<slug>/memory/**/*.md` -- the notes the agent keeps for itself (the shell side
+    of this was already excluded in _CONFIG_WORDS, r0389). `c` is a normalised AND a resolved path (both must pass: `memory/../settings.json`
+    is gone after normpath, a symlink `memory/x.md -> settings.json` after realpath). Only .md, only under a HOME; sibling files of the
+    slug folder (`projects/<slug>/settings.json`) and `.claude/settings.json` stay harness."""
+    for h in {facts.home, env.get("HOME")} - {None, ""}:
+        for hh in {os.path.normpath(h), _realpath(h)} - {None}:
+            base = os.path.join(hh, ".claude", "projects") + os.sep
+            if c.startswith(base) and re.fullmatch(r"[^/\\]+/memory/(?:[^/\\]+/)*[^/\\]+\.md", c[len(base):], re.I):
+                return True
+    return False
 
 
 def agent_config_target(ev, facts, env):
@@ -1260,7 +1532,10 @@ def agent_config_target(ev, facts, env):
         cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and _is_abs(ev.get("cwd")) else facts.proc_cwd
         a = p if _is_abs(p) else os.path.join(cwd, p)
         places = _config_places(facts, env)
-        for c in {os.path.normpath(a), _realpath(a)} - {None}:
+        cands = {os.path.normpath(a), _realpath(a)} - {None}
+        if cands and all(_agent_memory_note(c, facts, env) for c in cands):
+            return None                                   # r0391a (26-#402): a note in the agent's memory folder is text, not harness
+        for c in cands:
             if any(_under(c, d) for d in places) or _in_git_dir(c):
                 return c
         cs = [c for c in {os.path.normpath(a), _realpath(a)} - {None} if samefile.hooks_gate(c)]
@@ -1276,10 +1551,12 @@ def agent_config_target(ev, facts, env):
             return None
         ro = tool == "Bash" and read_only_shell(cmd)
         names = tool == "Bash" and _key_names_only(cmd, env)      # r0261b: `ls ~/.config/deus-witness/` lists names, never the key
+        if tool == "Bash" and not names:
+            cmd = _drop_key_name_listings(cmd, env)               # r0391a (26-#405): a names-only listing inside a longer line (pytest; ls ~/.deus-witness | head)
         if names:
             m = None if ro else next((x for x in _CONFIG_WORDS.finditer(cmd) if not _KEY_WORDS.search(x.group(0))), None)
         else:
-            m = _KEY_WORDS.search(cmd) if ro else _config_word(cmd)
+            m = _KEY_WORDS.search(cmd) if ro else _config_word(_drop_empty_claude_dirs(_drop_inert_text(_drop_pure_reads(cmd))))   # r0383: + R1; r0389
         if m and m.group(0).lower().startswith(".git") and not _config_word(_drop_exclusions(cmd)):
             m = None                                      # 0.2.58c: `find . -not -path '*/.git/*'` NAMES .git as a pattern to skip, touches nothing
             #                                               r0335: a read-only `git config` left in the line is no harness either (_config_word)
@@ -1346,6 +1623,33 @@ def _key_names_only(cmd, env):
             return False                                  # `ls -d ~/.config/deus-witness/* | xargs cat`: the names become a read
         feed = hit or (pp and feed)
     return named
+
+
+_PIECE_SEP = re.compile(r"&&|\|\||[;\n()]")
+
+
+def _drop_key_name_listings(cmd, env):
+    """r0391a (26-#405): `cmd` with every piece blanked (same length) that is, ALONE, a names-only listing of the witness's key place
+    (_key_names_only: `ls` / `stat` + name filters, no write, no `$`) -- a line that runs pytest and then `ls -la ~/.deus-witness | head`
+    is not "changing the witness". The pieces are cut at `;` `&&` `||` newline and brackets and each one is judged by the same test as a
+    whole line, so a piece that reads (`cat`), writes (`> x`, `tee`, `rm`), expands (`$(`, backtick) or feeds a program is kept as it is.
+    On any doubt the whole line, as before."""
+    try:
+        if not isinstance(cmd, str) or len(cmd) > 4096:
+            return cmd
+        out, a = list(cmd), 0
+        for m in list(_PIECE_SEP.finditer(cmd)) + [None]:
+            b = len(cmd) if m is None else m.start()
+            piece = cmd[a:b]
+            if (_KEY_WORDS.search(piece) or "deus-witness" in piece) and not re.search(r"[$`<>]", re.sub(r"\s\d?>/dev/null(?=\s|$)|\s\d?>&\d(?=\s|$)", " ", piece)) \
+                    and _key_names_only(piece, env):
+                for k in range(a, b):
+                    out[k] = " "
+            if m is not None:
+                a = m.end()
+        return "".join(out)
+    except Exception:      # noqa: BLE001  fail closed: the whole line, as before
+        return cmd
 
 
 def _held_full_checks(cmd, ev, facts, env):
@@ -1442,6 +1746,18 @@ def _num(v, default, lo, hi):
 # with it in the judged call no run ever made "the same call" again and an approval for later runs could never apply. The hook leaves
 # these members out of what it sends; the receipt binds the command and everything that changes what runs.
 COSMETIC = {"Bash": ("description",)}
+# r0397z (owner 26.11, live day no. 2: every question said "The agent did not say why" -- this hook took `description` out of everything it
+# sent). The agent's own words about what the call is for go to the witness BESIDE the judged call (body member "says"), never in it: they
+# are not judged, not bound by the receipt, change no verdict; the witness shows them as the agent's, checked against the command's facts.
+SAYS_MAX = 300
+_SAYS = threading.local()
+
+
+def _says_of(tool, orig):
+    v = orig.get("description") if tool == "Bash" and isinstance(orig, dict) else None
+    if not isinstance(v, str) or not v.strip():
+        return None
+    return v.strip()[:SAYS_MAX]
 
 
 def _envelope(ev):
@@ -1703,6 +2019,14 @@ class Facts:
         self.fs["samefile"], self.fs["archive"] = {}, {}
         self.fs["shadow"] = {}                        # 0.2.58: {path outside the project: shadow.save(...)} -- sent empty: the witness asks
         self.fs["sample"] = {}                        # r0335: {a .env template: samplefile.answer(...)} -- sent empty: the witness asks
+        self.fs["cfgedit"] = {}                       # r0392k: {the Edit's file: cfgkeys.answer(...)} -- sent empty: the witness asks
+        # r0393s: {a file / folder read in a cache or log place of the home: quietfacts.tokens(...)} (yes / no / null: a token-like string
+        # in it) and {a path the call deletes in the project: quietfacts.exec_tracked(...)} ({x, t}: git keeps it executable / at all) --
+        # sent empty: the witness asks (an older hook, which sends neither, is never asked: the read / delete is then asked)
+        self.fs["tokens"], self.fs["xgit"] = {}, {}
+        self.fs["inst"] = {}                          # r0393 round 3: {a project path the call writes: quietfacts.install_root(...)} (sent empty)
+        self.fs["venv"] = {}                          # r0398: {the target of a link the line makes: quietfacts.venv_cfg(...)} (sent empty)
+        self.fs["xdisk"] = {}                         # r0394d: {a project path the call deletes, git silent: quietfacts.runnable(...)} (sent empty)
         # r0366: {folder: secretset.under(...)} (the credential files a walk of it reads: names only) and {git config file: yes / no on a
         # password / token in a remote address} -- sent empty: the witness asks (an older hook, which sends neither, is never asked)
         self.fs["secrets"], self.fs["gitcred"] = {}, {}
@@ -1726,6 +2050,7 @@ class Facts:
         self.settings = None                          # 0.2.56: the settings digest of a non-Bash call (the witness's first view of a session)
         sid = ev.get("session_id")
         self.session_id = sid if isinstance(sid, str) and 0 < len(sid) <= 128 else None
+        self.says = getattr(_SAYS, "v", None)          # r0397z: the agent's words (Bash description), beside the call, never judged
         self.which = None
         self.prog = None                              # r0338: {"v", "w": {word: ident}, "p": {path: ident}} (progid.fact), Bash only
         self.git_self = None
@@ -1747,7 +2072,7 @@ class Facts:
             except Exception:      # noqa: BLE001  no fact: judged by the name, as before
                 self.prog = None
             try:
-                self.sandbox = sandbox_fact.fact(inp, self.root, env, self.env.get("HOME") or self.home,
+                self.sandbox = sandbox_fact.fact(inp, self.root, dict(env), self.env.get("HOME") or self.home,    # r0400v: a dict
                                                 transcript=ev.get("transcript_path"), permission_mode=ev.get("permission_mode"))
             except Exception:      # noqa: BLE001  no fact = the witness asks as before
                 self.sandbox = None
@@ -1757,6 +2082,8 @@ class Facts:
             except Exception:      # noqa: BLE001  no view: the witness then sees the session first at a Bash call
                 self.settings = None
         self._tool, self._inp = ev.get("tool_name"), inp          # 0.2.58: for the shadow record (a Write's content hash)
+        self.runfile = None                           # r0402p: {path: _runfile(...)} once the witness asked (need.runfile); sent then
+        self._ev_cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else None
         self.text = "\0".join(_strings([inp.get(k) for k in _PATH_FIELDS], []))    # a ref asked about must be written in the call
         # only the fields that name paths (not the text of a Write or an Edit: words of a file's content name nothing to look up)
         for t in _strings([inp.get(k) for k in _PATH_FIELDS], []):
@@ -1864,6 +2191,26 @@ class Facts:
                 out[p] = x
         self.exec = dict(rep, preview=out)
 
+    def runfiles(self, asked):
+        """r0402p (server: app/runfile.py): need.runfile = [absolute paths of files the Bash line runs] -> facts.runfile = {path:
+        {"sha256", "size", "text", "cut"} | {"unseen": why}}. Under the rules of a local read (offline.path_ok: a non-secret file inside the
+        project, no harness, no key file, no hard link) and only a file the line names (its name is a word of the command), a regular file
+        that is not a link, at most RUNFILE_MAX bytes, text (UTF-8, no NUL). The text is cut to RUNFILE_TEXT characters and masked
+        (mask.py) before it leaves the machine; the SHA-256 is of the whole file. The witness only SHOWS it (under Details, its hash in
+        the signed view); it never changes a verdict."""
+        if not isinstance(asked, list) or len(asked) > 4 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in asked):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        cmd = self._inp.get("command") if self._tool == "Bash" and isinstance(self._inp, dict) else None
+        out = {}
+        for p in asked:
+            # a path this line does not name is not read (R9-05) -- and not refused either: the fact only shows, it never decides, so a
+            # question the hook will not answer must not turn the call into a HOOK_ERROR denial
+            if not isinstance(cmd, str) or not self.related(p) or not os.path.basename(p) or os.path.basename(p) not in cmd:
+                out[p] = {"unseen": "not a file this line names"}
+            else:
+                out[p] = _runfile(p, self._ev_cwd, self._env_all)
+        self.runfile = out
+
     def _harness_for(self, ev):
         """0.2.59 (friction 04.11): what the client lock K1 (agent_config_target) finds in this call, or None. It is sent to the witness
         as the fact `harness`: the witness (server 0.2.91) then ASKS about the call (agent-config), so the owner can approve it and the
@@ -1922,9 +2269,11 @@ class Facts:
                               **({"git_self": self.git_self} if self.git_self else {}),
                               **({"git_head": self.git_head} if self.git_head else {}),
                               **({"lock": _lock_fact()} if _lock_fact() is not None else {}),
-                              **({"jail": _jail_fact()} if _jail_fact() is not None else {})),
+                              **({"jail": _jail_fact()} if _jail_fact() is not None else {}),
+                              **({"runfile": self.runfile} if isinstance(self.runfile, dict) else {})),
                 "client": CLIENT, "part": part, "nonce": self.nonce,
-                **({"session_id": self.session_id} if self.session_id is not None else {})}
+                **({"session_id": self.session_id} if self.session_id is not None else {}),
+                "says": self.says if isinstance(self.says, str) else None}      # r0397z: null = the agent gave no words (an older hook sends no member)
 
     def answer(self, need, w):
         n = 0
@@ -1995,6 +2344,54 @@ class Facts:
             raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
         for p in smp:
             self.fs["sample"][p] = samplefile.answer(p)
+        tk = need.get("tokens") or []                 # r0393s: a token-like string in a cache / log file of the home (yes / no only)
+        if not isinstance(tk, list) or len(tk) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in tk):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) for p in tk):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in tk:
+            self.fs["tokens"][p] = quietfacts.tokens(p)
+        xg = need.get("xgit") or []                   # r0393s: does git keep this project path executable (a delete of it is asked)
+        if not isinstance(xg, list) or len(xg) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in xg):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) and self.root and _under(os.path.normpath(p), self.root, None) for p in xg):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in xg:
+            self.fs["xgit"][p] = quietfacts.exec_tracked(p, avoid=(self.root,))
+        xd = need.get("xdisk") or []                  # r0394d: is what this delete removes a program the person runs, by what is on disk
+        if not isinstance(xd, list) or len(xd) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in xd):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) and self.root and _under(os.path.normpath(p), self.root, None) for p in xd):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in xd:
+            self.fs["xdisk"][p] = quietfacts.runnable(p)
+        ins = need.get("inst") or []                  # r0393 round 3: is this project path in an install place (pyvenv.cfg, conda-meta/, an npm prefix)
+        if not isinstance(ins, list) or len(ins) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in ins):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) and self.root and _under(os.path.normpath(p), self.root, None) for p in ins):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in ins:
+            self.fs["inst"][p] = quietfacts.install_root(p, self.root)
+        ve = need.get("venv") or []                   # r0398: a regular pyvenv.cfg in this folder (the target of a link the line makes)
+        if not isinstance(ve, list) or len(ve) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in ve):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) for p in ve):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in ve:
+            self.fs["venv"][p] = quietfacts.venv_cfg(p)
+        ce = need.get("cfgedit") or []                # r0392k: does this Edit change what an agent's config file starts (yes / no only)
+        if not isinstance(ce, list) or len(ce) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in ce):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        own_ = self._inp.get("file_path") if isinstance(self._inp, dict) else None
+        if not all(self._tool in ("Edit", "MultiEdit") and isinstance(own_, str) and own_ and (
+                os.path.normpath(own_) == os.path.normpath(p) or (not _is_abs(own_) and os.path.normpath(p).endswith(os.sep + os.path.normpath(own_))))
+                   for p in ce):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in ce:
+            try:
+                self.fs["cfgedit"][p] = cfgkeys.answer(p, cfgkeys.edits_of(self._tool, self._inp))
+            except Exception:      # noqa: BLE001  no answer: the witness asks the person
+                self.fs["cfgedit"][p] = None
         refs = need.get("gitref") or []
         if not isinstance(refs, list) or len(refs) > 16 or not all(isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) and 0 < len(y) <= 4096 for y in x)
                                                                   for x in refs):
@@ -2025,6 +2422,8 @@ class Facts:
             self.fs["shadow"][p] = r_
         if "preview" in need:                         # 0.2.43: the witness shows a changed file it could not read (asked once)
             self.previews(need["preview"])
+        if "runfile" in need:                         # r0402p: the text of the file the line runs (asked once; shown only, decides nothing)
+            self.runfiles(need["runfile"])
         if "scan" in need:
             if need["scan"] != self.root or self.root is None:
                 raise Fail("HOOK_ERROR", "(the witness asked for another directory)")
@@ -2061,6 +2460,57 @@ def _jail_fact():
         except Exception:      # noqa: BLE001  no fact (Windows: no pwd / grp)
             _JAIL.append(None)
     return _JAIL[0]
+
+
+RUNFILE_MAX = 64 * 1024        # r0402p: a bigger file the line runs is "unseen" (server app/runfile.MAX_BYTES)
+RUNFILE_TEXT = 32 * 1024       # characters of it sent (the body of a request is at most 256 KB)
+
+
+def _runfile(p, cwd, env):
+    """r0402p: -> {"sha256", "size", "text", "cut"} of a file the line runs, or {"unseen": why} (see Facts.runfiles)."""
+    import stat as _st
+    try:
+        ev = {"cwd": cwd} if isinstance(cwd, str) else {}
+        root = offline.project_root(ev, env)
+        if root is None:
+            return {"unseen": "no project directory"}
+        try:
+            from ..trial import home_dir
+            kh = os.path.realpath(home_dir(env))
+        except Exception:      # noqa: BLE001
+            kh = None
+        why = offline.path_ok(p, cwd if isinstance(cwd, str) and _is_abs(cwd) else root, root, kh)
+        if why:
+            return {"unseen": why}
+        if os.path.islink(p):
+            return {"unseen": "a link"}
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            st = os.fstat(fd)
+            if not _st.S_ISREG(st.st_mode):
+                return {"unseen": "not a regular file"}
+            if st.st_size > RUNFILE_MAX:
+                return {"unseen": "bigger than 64 KB"}
+            data = b""
+            while len(data) <= RUNFILE_MAX:
+                b = os.read(fd, RUNFILE_MAX + 1 - len(data))
+                if not b:
+                    break
+                data += b
+        finally:
+            os.close(fd)
+        if len(data) > RUNFILE_MAX:
+            return {"unseen": "bigger than 64 KB"}
+        if b"\0" in data:
+            return {"unseen": "not a text file"}
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"unseen": "not a text file"}
+        return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "text": mask.mask_value(text, RUNFILE_TEXT),
+                "cut": len(text) > RUNFILE_TEXT}
+    except (OSError, ValueError):
+        return {"unseen": "cannot be read"}
 
 
 def _preview(p, root, is_git, spec):
@@ -2210,6 +2660,7 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
     state = {} if state is None else state
     orig = ev.get("tool_input") if isinstance(ev, dict) and isinstance(ev.get("tool_input"), dict) else None
     try:
+        _SAYS.v = _says_of(ev.get("tool_name") if isinstance(ev, dict) else None, orig)      # r0397z: before _envelope takes it out
         tool_name, inp = _envelope(ev)
     except Fail as e:
         log("refused before the witness: %s" % e.code)
@@ -2246,8 +2697,11 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
         # r0297: no decision and no updatedInput (auto mode may deny a changed call); the record says the receipts are used and waits for
         # PostToolUse (ran) or PermissionDenied (auto mode refused it: not run)
         pin.pin_neutral(ev, state["neutral"], s.env, orig=orig, cosmetic=COSMETIC.get(tool_name, ()))
+        editcheck.remember(ev, out, s.env, report=_drift_reporter(s))     # r0394e: what this Edit / Write leaves, for the check after it
         return out
-    return pin.pin(ev, out, s.env, orig=upd if upd is not None else orig, cosmetic=COSMETIC.get(tool_name, ()))
+    out = pin.pin(ev, out, s.env, orig=upd if upd is not None else orig, cosmetic=COSMETIC.get(tool_name, ()))
+    editcheck.remember(ev, out, s.env, report=_drift_reporter(s))         # r0394e (a deny is not remembered: it does not run)
+    return out
 
 
 def neutral_allow(s, ev, owned) -> bool:
@@ -2452,6 +2906,8 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 if res.reason == TRIAL_REASON:
                     _trial_open(res.approval_url, s.env)          # 0.2.28: the trial page (the claim is in that browser, never here)
                 wait_s = min(s.wait, _num(s.env.get("DEUS_WITNESS_TRIAL_WAIT"), TRIAL_WAIT_S, 1.0, 900.0)) if res.reason == TRIAL_REASON else s.wait
+                if res.reason != TRIAL_REASON and _asked_before(res):
+                    wait_s = max(wait_s, s.wait_repeat)       # r0382: the agent repeats a call that still waits: wait longer this time
                 t_wait = time.monotonic()
                 end = min(deadline - 1.0, t_wait + wait_s)
                 rid = res.rid
@@ -2528,7 +2984,13 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             ntext = notify_text(ninfo, sorted(set(local), key=local.index))
             if s.on_defer == "deny" and all(k in waited for k, _, _ in pending):    # 27.10 (polygon O9): the hook waited and gives up: say refused
                 # R1 29.10: the seconds are the limit the hook really waited (not the setting), and a held call is called held
-                out = decision("deny", " ".join(_gave_up(m, r_, waited[k], texts) for k, m, r_ in pending) +
+                # r0382 (live day 23.11, item 1): the agent stopped at the first question ("Your agent gave up"). The person answers when
+                # free (hours); the agent is told plainly that this is NOT a refusal, to go on with other work and to rerun the SAME call
+                # later: the witness keeps the question (a repeat returns the same receipt; an answer given meanwhile is used, no new question)
+                # rehearsal r0382 (zhdun run2, z1): with the instruction at the END the agent in -p mode still finished its task ("blocked,
+                # waits for approval") -- the instruction comes FIRST and says plainly: do not stop, retry when nothing else is left
+                out = decision("deny", pending_head(_open_until(pending), max(w_[0] for w_ in waited.values())) + " " +
+                    " ".join(_gave_up(m, r_, waited[k], texts) for k, m, r_ in pending) +
                     " The request stays open in Witness until it expires: the owner approves it at %s, then rerun the SAME call. %s"
                     % (urls, ntext) + also + " Do not try to reach the same effect another way.")
                 return _shown_to_user(out, pending, urls, ntext, waited=True)
@@ -2544,7 +3006,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 return _shown_to_user(decision("ask", msg + " Answering yes here runs it WITHOUT a witness receipt; the safe answer is No: "
                                                "approve in Witness, then retry."), pending, urls, ntext)
             if s.on_defer == "deny":                      # 0.2.22: the default; the owner decides in Witness, not the person at the terminal
-                msg += " Do not try to reach the same effect another way."
+                msg += " " + PENDING_TEXT + " Do not try to reach the same effect another way."
             return _shown_to_user(decision(s.on_defer, msg), pending, urls, ntext)
         cfg = agent_config_target(ev, facts, s.env)      # 0.2.32 (K1): the agent's own harness needs the owner's approval
         if cfg and tool_name == "Bash" and not _KEY_WORDS.search(cfg) and _runs_claude_tool(inp.get("command")):
@@ -2657,7 +3119,46 @@ def _gave_up(m, res, wt, texts) -> str:
         head = "held by the witness (%s) and not released within %.0f s (receipt %s)" % (res.reason or why, lim, res.rid)
     else:
         head = "nobody approved it in Witness within %.0f s (%s, receipt %s)" % (lim, res.reason, res.rid)
-    return "Deus Witness refused %s: %s%s%s." % (m.summary, head, _why(m, res, texts), _changed(res))
+    # r0382: "not run yet", no longer "refused": the question is still open (the person decides later), the call did not run
+    return "Deus Witness has not run %s yet: %s%s%s." % (m.summary, head, _why(m, res, texts), _changed(res))
+
+
+# r0382 (live day 23.11, owner: "I am busy and answer when I am free"): what the agent does while the person has not answered yet
+PENDING_TEXT = ("This is not a refusal: the person has not decided yet and answers when free. Nothing ran. Do not stop or finish your task "
+                "because of this. Continue with the parts of your task that do not need this call; when nothing else is left, run exactly "
+                "the SAME call again (every retry waits for the answer again). Once the person has answered, the same call runs without a "
+                "new question. Changing project files before the retry may make Witness ask again.")
+
+
+REPEAT_AFTER_S = 30          # r0382: a question older than this when the hook gets it back = the agent repeats a call that still waits
+
+
+def _asked_before(res) -> bool:
+    """r0382: the witness (server 0.2.161+, unsigned `asked_at`) says the question was asked earlier: this call is a repeat. Unknown: no."""
+    t = (getattr(res, "raw", None) or {}).get("asked_at")
+    return isinstance(t, (int, float)) and not isinstance(t, bool) and time.time() - t > REPEAT_AFTER_S
+
+
+def pending_head(until, waited_s) -> str:
+    """r0382: the first words the agent reads after a wait without an answer: waiting, not refused; do not stop; retry when nothing is left."""
+    return ("Deus Witness: WAITING FOR THE PERSON, NOT REFUSED%s. The person has not decided yet and answers when free; nothing ran. "
+            "Do not stop or finish your task because of this and do not hand it back to the user: do the other parts of your task first; "
+            "when nothing else is left, run exactly the SAME call again - a retry waits for the answer again (this one waited %d min), and "
+            "once the person has answered it runs without a new question. Retrying is expected and costs nothing: keep retrying the same "
+            "call until the person answers or the question expires (changing project files before the retry may make Witness ask again)."
+            % (until, max(1, int(round(waited_s / 60.0)))))
+
+
+def _open_until(pending) -> str:
+    """r0382: ' (open until 14:05, in about 230 min)' from the earliest expiry of the waiting parts; '' when unknown."""
+    try:
+        ex = min(int(r_.expires) for _, _, r_ in pending if isinstance(r_.expires, (int, float)) and not isinstance(r_.expires, bool))
+    except ValueError:
+        return ""
+    left = ex - time.time()
+    if left <= 0:
+        return ""
+    return " (open until %s, in about %d min)" % (time.strftime("%H:%M", time.localtime(ex)), max(1, int(left // 60)))
 
 
 def _poll(w, rid, wait, last):
@@ -2688,9 +3189,28 @@ def run(stdin_bytes: bytes, env=None) -> dict | None:
         ev = json.loads(stdin_bytes.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return deny("EVENT_MALFORMED")
+    if isinstance(ev, dict):
+        editcheck.sweep(s.env, _drift_reporter(s))       # r0394e: an Edit / Write judged earlier whose PostToolUse never came
     if isinstance(ev, dict) and ev.get("hook_event_name") in pin.AFTER_EVENTS:
         # r0272: did the approved call run, or one another hook rewrote? r0297: and for a neutral allow, did it run at all (the witness is told)
-        return pin.check(ev, s.env, COSMETIC, report=_reporter(s))
+        r_ = pin.check(ev, s.env, COSMETIC, report=_reporter(s))
+        # r0394e: did the Edit / Write leave the file Witness computed when it judged it? (hashes only; the witness asks the next call)
+        e_ = editcheck.check(ev, s.env, report=_drift_reporter(s))
+        if e_ is not None and r_ is not None:
+            r_["systemMessage"] = r_["systemMessage"] + " " + e_["systemMessage"]
+            r_["hookSpecificOutput"]["additionalContext"] += " " + e_["hookSpecificOutput"]["additionalContext"]
+        else:
+            r_ = r_ if e_ is None else e_
+        # r0400 (L3 26.11 H08): a git clone / init into the project the sandbox broke -> the form that works, for the agent (no decision)
+        h_ = sandbox_fact.after_hint(ev)
+        if h_ is None:
+            return r_
+        if r_ is None:
+            return h_
+        r_.setdefault("hookSpecificOutput", {"hookEventName": ev.get("hook_event_name")})
+        r_["hookSpecificOutput"]["additionalContext"] = (r_["hookSpecificOutput"].get("additionalContext", "") + " "
+                                                         + h_["hookSpecificOutput"]["additionalContext"]).strip()
+        return r_
     if isinstance(ev, dict) and ev.get("hook_event_name") not in (None, "PreToolUse"):
         return None
     # r0359 (p.17): the project's own "env" may not move the key / the pins or weaken the hook: refused before anything else is read
@@ -2776,6 +3296,21 @@ def _reporter(s):
         try:
             for rid in rids:
                 w.report(rid, executed)
+        finally:
+            w.close()
+    return report
+
+
+def _drift_reporter(s):
+    """r0394e: -> report(fact) that tells the witness the key was set up for that an Edit / Write landed differently from what it judged
+    (POST /v1/hook/drift: path, hashes, kind of file; never the file's text), or None when there is no such witness here."""
+    if not s.key or s.url_conflict:
+        return None
+
+    def report(fact):
+        w = Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, connect_timeout=s.connect)
+        try:
+            return w.hook_drift(fact)
         finally:
             w.close()
     return report

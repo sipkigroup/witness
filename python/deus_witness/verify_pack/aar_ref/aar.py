@@ -19,6 +19,8 @@ def check_inclusion(aar_bytes, witness_keys, proof):
     try:
         aar = cose.loads(cose.verify1(aar_bytes, witness_keys, cose.TYP_AAR)[0])          # an AAR that does not verify: INCLUSION_INVALID (-04, C3-6)
         prot = cose.parse1(aar_bytes)[0]
+        if prot[cose.H_CWT][cose.CWT_ISS] != "witness:" + prot[cose.H_KID].hex():   # -06 12.1 (r0386, U-20 item 3): iss names the pinned key
+            return "INCLUSION_INVALID", None                                          # else one entry backs two replay keys (iss, ledger, sub)
         rid = prot[cose.H_CWT][cose.CWT_SUB]
         ch = aar["chain"]
         approved = aar["mandate"].get("approved_by")
@@ -43,6 +45,9 @@ def check_inclusion(aar_bytes, witness_keys, proof):
                 and sha256(proof["entry"]) == ch["entry"]
                 and request_hash(e["body"]["action"]) == aar["action"]["binding_request_hash"]):
             return "MISMATCH", None
+        ttl = e["body"]["ttl"]                                             # -06 4.8/4.14 (r0386-b): expires = t of the RECEIPT entry + ttl
+        if not (type(ttl) is int and ttl >= 0 and aar["expires"] == e["t"] + ttl):   # (an approval does not extend it); a receipt whose
+            return "MISMATCH", None                                        # expires was moved names another record (step 6 used it)
         if approved is not None and not (ea["type"] == "APPROVAL" and ea["body"].get("receipt") == rid and sha256(ap["entry"]) == approved["digest"] and ea["seq"] > e["seq"]):
             return "MISMATCH", None
         # (d) the RECEIPT entry records allow (no approval needed: an approval proof for it is ignored, C3-5), or defer + the approving APPROVAL entry named by the AAR

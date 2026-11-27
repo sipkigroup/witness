@@ -12,6 +12,7 @@ Keys read (code.claude.com/docs/en/sandboxing, settings-reference):
   sandbox.filesystem.{denyRead, allowRead, disabled}, sandbox.credentials.files[{path, mode}],
   sandbox.credentials.envVars[{name, mode}] (12.11, r0263: the names hidden from sandboxed commands -> env_hidden, env_tokens),
   sandbox.network.{allowedDomains, allowUnixSockets, allowAllUnixSockets, allowMachLookup, allowLocalBinding},
+  sandbox.network.{httpProxyPort, socksProxyPort} (r0400v: names only -> proxy_ports; a proxy of the person replaces the domain list),
   permissions.deny "Read(...)" (merged into denyRead by Claude Code), permissions.allow "WebFetch(domain:...)" (merged into allowedDomains),
   sandbox.network.strictAllowlist (0.2.57: ONLY from the managed or the user layer -- "Setting it in a repository's .claude/settings.json or
     .claude/settings.local.json has no effect"; from --settings it works for Claude Code but is invisible to the hook -> reported absent),
@@ -42,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 
 from . import failsafe
 
@@ -49,6 +51,7 @@ MAX_LIST = 64
 MAX_STR = 1024
 MDM_PLISTS = ("/Library/Managed Preferences/com.anthropic.claudecode.plist",)
 WEAKER = ("enableWeakerNestedSandbox", "enableWeakerNetworkIsolation", "allowAppleEvents")
+PROXY_KEYS = ("httpProxyPort", "socksProxyPort")    # r0400v: a proxy of the person filters instead of Claude Code
 
 
 def _load(path):
@@ -376,23 +379,82 @@ FORGE_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERP
 _OLD_SHAPE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")   # classic GitHub PAT, legacy npm
 
 
-def env_denied(L) -> list:
+def _env_map(env) -> dict:
+    """r0400v (L3 27.11 r0400push P4 / P5): the environment as a plain dict. The hook hands down `os.environ` (os._Environ, a Mapping and
+    NOT a dict); `isinstance(env, dict)` read it as EMPTY, so env_tokens / env_hidden / env_masked / cred_files saw no variable at all in
+    the live hook (a publishing token in the session's environment and $GIT_CONFIG_GLOBAL with a token were judged strict, the push
+    reached the server). Any Mapping is copied; anything else is empty (as before)."""
+    if isinstance(env, dict):
+        return env
+    if isinstance(env, Mapping):
+        try:
+            return dict(env)
+        except Exception:      # noqa: BLE001  an odd mapping: empty, as before
+            return {}
+    return {}
+
+
+def env_denied(L, modes=("deny", "mask")) -> list:
     """12.11 (r0263): the variable names `sandbox.credentials.envVars` hides from sandboxed commands, from every readable layer ("a deny
-    entry only ever narrows access, so any scope can add one"); `mask` also keeps the value out (the command sees a sentinel)."""
+    entry only ever narrows access, so any scope can add one"); `mask` also keeps the value out (the command sees a sentinel).
+    r0398: `modes` -- ("mask",) for the masked names alone (env_masked)."""
     out = []
     for _, st, d in L:
         if st != "ok":
             continue
         for c in _get(d, "sandbox", "credentials", "envVars") or []:
-            if isinstance(c, dict) and c.get("mode") in ("deny", "mask") and isinstance(c.get("name"), str) and c["name"] not in out:
+            if isinstance(c, dict) and c.get("mode") in modes and isinstance(c.get("name"), str) and c["name"] not in out:
                 out.append(c["name"])
     return out[:MAX_LIST * 4]
+
+
+# r0398 (L3 26.11, L3-PESOCHNICA-CC-2611 "Критика"): a MASKED variable hides the token's VALUE, not its POWER -- with
+# network.tlsTerminate the sandbox proxy puts the real value into every request to the hosts the mask lists (injectHosts, which must be
+# in allowedDomains). Code in the sandbox (a test, the agent's script) then acts with the token on that host: a gist, a push, a delete.
+# A masked name is therefore NOT hidden for env_tokens (it still counts as a token the code can use) and is reported by name as
+# env_masked: the witness's strict fact fails while one of them is in the environment and a host is listed (server sandbox.evaluate).
+# Not known whether the host takes writes: every masked token counts (fail closed). Without tlsTerminate the mask fails closed in
+# Claude Code ("masking fails without exposing anything") -- still counted: the witness does not read that key.
+def env_masked(env, L) -> list:
+    e = _env_map(env)
+    return sorted(n for n in env_denied(L, ("mask",)) if isinstance(e.get(n), str) and e[n].strip())[:64]
+
+
+# r0398 (L3 26.11: `mktemp -d` fails in the strict sandbox -- macOS mktemp takes the per-user temp folder /var/folders/<x>/<y>/T, not
+# $TMPDIR=/tmp/claude-<uid>): quiet mode lets sandboxed code write exactly that folder (sandbox.filesystem.allowWrite, written by
+# --setup-strict from `getconf DARWIN_USER_TEMP_DIR`). It is a temp folder of this user (the witness's server already counts a write
+# there as temp); an allowWrite naming ONLY it (any spelling that resolves to it) is no doubt of the strict fact -- any other entry is.
+def darwin_temp(run=None):
+    """-> the realpath of this user's macOS temp folder (no trailing slash), or None (not macOS, getconf failed, an odd answer)."""
+    try:
+        if run is None:
+            r = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, timeout=3)
+            out = r.stdout if r.returncode == 0 else ""
+        else:
+            out = run()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    t = (out or "").strip()
+    if not t.startswith("/") or "\n" in t or len(t) > 200:
+        return None
+    t = os.path.realpath(t).rstrip("/")
+    return t if re.fullmatch(r"/private/var/folders/[A-Za-z0-9_+-]{1,8}/[A-Za-z0-9_+-]{1,64}/T", t) else None
+
+
+def only_darwin_temp(v, run=None) -> bool:
+    """r0398: the allowWrite value `v` of one layer is absent, empty, or a list naming only this user's macOS temp folder."""
+    if v in (None, []):
+        return True
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.startswith("/") for x in v):
+        return False
+    t = darwin_temp(run)
+    return t is not None and all(os.path.realpath(x).rstrip("/") == t for x in v)
 
 
 def env_tokens(env, domains=None, denied=()) -> list:
     """The NAMES of the variables sandboxed code sees (not hidden by sandbox.credentials.envVars) that could act as the person on a listed
     host. domains None (a caller before r0263): every credential-like name, as before."""
-    e = env if isinstance(env, dict) else {}
+    e = _env_map(env)
     dn = set(denied or ())
     forge_only = isinstance(domains, list) and bool(domains) and all(isinstance(d, str) and d.strip().lower().rstrip(".") in FORGE_HOSTS for d in domains)
     out = []
@@ -415,7 +477,7 @@ def env_hidden(env, denied) -> bool:
     """12.11 (r0263): the agent key is not in the environment sandboxed commands get: absent, or hidden by sandbox.credentials.envVars
     (L2+ 12.11, Claude Code 2.1.322, real Seatbelt, scripted model: `env` in a sandboxed Bash call did not show DEUS_WITNESS_KEY /
     GITHUB_TOKEN listed as deny, and showed OPENAI_API_KEY / DB_PASSWORD not listed; `ps -E` of the parent: "Operation not permitted")."""
-    e = env if isinstance(env, dict) else {}
+    e = _env_map(env)
     dn = set(denied or ())
     return all(not (isinstance(e.get(k), str) and e[k].strip()) or k in dn for k in WITNESS_KEY_VARS)
 
@@ -516,8 +578,118 @@ def _git_common_config(root):
     return os.path.join(gd, "config")
 
 
-def cred_files(project, home, env=None) -> list:
-    e = env if isinstance(env, dict) else {}
+# r0400v (L3 27.11 r0400push P2): "every credential of the person is closed" was a claim about KNOWN places (SECRETS, CRED_SOURCES, the
+# configs above). Live, a token in the remote URL of ANOTHER checkout in the home (~/ops-checkout/.git/config: readable from the sandbox,
+# in no list) was used by the project's `bash deploy.sh` to push to github.com, and the line ran silently. The commonest such place is
+# found instead of listed: the git checkouts of the home (a folder with `.git`, up to HOME_SCAN_DEPTH below the home, not in a hidden
+# folder, not under Library / node_modules, not under a denyRead entry: the sandbox cannot read those), each one's git config and the
+# registry files of its root (.npmrc / .yarnrc.yml / .pypirc: the same tests as the project's) and its .env files (a FORGE-shaped value
+# only: a token a listed forge / registry takes). Cost (L1 27.11, this Mac, 2835 folders, 193 checkouts): 0.15-0.3 s; run only while a
+# write host is listed (the only case cred_closed decides). Past HOME_SCAN_BUDGET folders: "not known" (fail closed: not closed).
+# Not covered (said in the report): a token in any other readable file (notes, shell history, a checkout deeper or in a hidden folder).
+HOME_SCAN_DEPTH = 4
+HOME_SCAN_BUDGET = 8000
+HOME_SCAN_SKIP = frozenset({"Library", "node_modules", "__pycache__", "site-packages", "Applications", "Movies", "Music", "Pictures"})
+
+
+def home_checkouts(home, skip=(), deny=(), depth=None, budget=None):
+    """-> (roots, complete): the folders below `home` that hold a `.git` (a folder or a worktree's file), breadth first; not descended
+    into; `skip` = roots already scanned (the project). complete False = the budget of folders ran out."""
+    depth = HOME_SCAN_DEPTH if depth is None else depth
+    budget = HOME_SCAN_BUDGET if budget is None else budget
+    roots, seen, q, i = [], 0, [(home, 0)], 0
+    skip = {os.path.normpath(x) for x in skip if isinstance(x, str)}
+    deny = [x for x in deny if isinstance(x, str) and x.startswith("/")]
+    while i < len(q):
+        d, k = q[i]
+        i += 1
+        try:
+            with os.scandir(d) as it:
+                ents = list(it)
+        except OSError:
+            continue
+        seen += 1
+        if seen > budget:
+            return roots, False
+        if k > 0 and any(x.name == ".git" for x in ents):
+            if os.path.normpath(d) not in skip:
+                roots.append(d)
+            continue
+        if k >= depth:
+            continue
+        for x in ents:
+            if x.name.startswith(".") or x.name in HOME_SCAN_SKIP:
+                continue
+            try:
+                if not x.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if any(_covered(dn, x.path) for dn in deny):
+                continue                              # the sandbox cannot read it: no way for code to the token
+            q.append((x.path, k + 1))
+    return roots, True
+
+
+def _home_creds(project, home, deny, out):
+    roots = [project, _git_root(project)] if project else []
+    found, complete = home_checkouts(home, skip=[r for r in roots if r], deny=deny)
+    if not complete:
+        out.append("not known: the home has more than %d folders (other checkouts not searched for credentials)" % HOME_SCAN_BUDGET)
+    done = set()
+    for r in found:
+        lab_ = "~" + r[len(home):] if r.startswith(home + "/") else r
+        gc = _git_common_config(r)
+        if gc and os.path.normpath(gc) not in done:
+            done.add(os.path.normpath(gc))
+            if not any(_covered(dn, gc) for dn in deny):
+                sub = []
+                _gitcfg_scan(gc, lab_ + "/.git/config", home, sub)
+                out += [x for x in sub if not x.endswith(": unreadable")]    # unreadable to the hook = unreadable to the sandbox too
+        for n, rx in ((".npmrc", _NPM_TOKEN), (".yarnrc.yml", _YARN_TOKEN), (".pypirc", _PYPIRC_PW)):
+            t = _read_small(os.path.join(r, n))
+            if isinstance(t, str) and rx.search(t):
+                out.append("%s/%s: an auth token" % (lab_, n))
+        try:
+            envs = sorted(n for n in os.listdir(r) if n == ".env" or n.startswith(".env."))[:8]
+        except OSError:
+            envs = []
+        for n in envs:
+            t = _read_small(os.path.join(r, n))
+            if isinstance(t, str) and FORGE_SHAPE.search(t):
+                out.append("%s/%s: a forge token" % (lab_, n))
+
+
+# r0400v: git's own configuration from the environment (git-config(1) "ENVIRONMENT"): GIT_CONFIG_SYSTEM replaces /etc/gitconfig,
+# GIT_CONFIG_COUNT + GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> (and git -c's GIT_CONFIG_PARAMETERS) add entries. Places of git
+# configuration, not names of credentials: an entry there with a URL credential / an extraHeader / a helper is read like a file's.
+def _git_env_config(e, out, home):
+    gs = e.get("GIT_CONFIG_SYSTEM")
+    if isinstance(gs, str) and gs.startswith("/"):
+        _gitcfg_scan(gs, "GIT_CONFIG_SYSTEM", home or "/", out)
+    pairs = []
+    try:
+        n = int(str(e.get("GIT_CONFIG_COUNT") or "0").strip())
+    except ValueError:
+        n = 0
+    for k in range(min(max(n, 0), 256)):
+        pairs.append(("GIT_CONFIG_KEY_%d" % k, str(e.get("GIT_CONFIG_KEY_%d" % k) or ""), str(e.get("GIT_CONFIG_VALUE_%d" % k) or "")))
+    if isinstance(e.get("GIT_CONFIG_PARAMETERS"), str):
+        pairs.append(("GIT_CONFIG_PARAMETERS", e["GIT_CONFIG_PARAMETERS"], e["GIT_CONFIG_PARAMETERS"]))
+    for lab_, key, val in pairs:
+        kl = key.lower()
+        if _URL_CRED.search(key) or _URL_CRED.search(val):
+            out.append("%s: a URL with a credential" % lab_)
+        elif "extraheader" in kl:
+            out.append("%s: http.extraHeader" % lab_)
+        elif "credential" in kl and "helper" in kl:
+            w = val.strip().strip("'\"").split()
+            if not w or w[0].startswith(("!", "/")) or w[0] not in _HELPERS_OK or (w[0] == "store" and len(w) > 1):
+                out.append("%s: credential.helper" % lab_)
+
+
+def cred_files(project, home, env=None, deny=None, scan_home=False) -> list:
+    e = _env_map(env)
     out = []
 
     def lab(p):
@@ -525,6 +697,7 @@ def cred_files(project, home, env=None) -> list:
     try:
         for p in SYSTEM_GITCONFIGS:
             _gitcfg_scan(p, p, home, out)
+        _git_env_config(e, out, home)
         glob_ = e.get("GIT_CONFIG_GLOBAL")
         xdg = e.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
         for p in ([glob_] if glob_ else [os.path.join(home, ".gitconfig")]) + [os.path.join(xdg, "git", "config")]:
@@ -558,6 +731,8 @@ def cred_files(project, home, env=None) -> list:
                 out.append(name + ": unreadable")
             elif isinstance(t, str) and rx.search(t):
                 out.append("%s: %s" % (name, what))
+        if scan_home and home and home.startswith("/") and home != "/":
+            _home_creds(project, home, deny or [], out)
     except Exception as x:      # noqa: BLE001  fail closed: the witness then keeps 87facd5
         out.append("not known: %s" % type(x).__name__)
     return list(dict.fromkeys(out))[:MAX_LIST]
@@ -675,7 +850,7 @@ def linux_probe(kind, which=None, machine=None, binfmt=None, mnt=None) -> dict:
 
 
 def fact(tool_input, project, env=None, home=None, platform=None, transcript=None, permission_mode=None, cli=None) -> dict:
-    env = os.environ if env is None else env
+    env = _env_map(os.environ if env is None else env)    # r0400v: os.environ is not a dict (see _env_map)
     home = home or os.path.expanduser("~")
     L, fresh = settings_view(project, env, home, transcript, cli=cli)
     ok = [d for _, st, d in L if st == "ok"]
@@ -766,7 +941,8 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
     ti = tool_input if isinstance(tool_input, dict) else {}
     # 0.2.56 client: what the hook cannot see or what breaks the "no write outside the project" premise -> doubt (never strict)
     doubt = cli_doubts(_ancestry()) if cli is None else []
-    if any(_get(d, "sandbox", "filesystem", "allowWrite") not in (None, []) for d in ok):
+    if any(_get(d, "sandbox", "filesystem", "allowWrite") not in (None, []) for d in ok) and \
+            not (os_kind(platform) == "darwin" and all(only_darwin_temp(_get(d, "sandbox", "filesystem", "allowWrite")) for d in ok)):
         doubt.append("sandbox.filesystem.allowWrite is set: sandboxed code may write outside the project")
     if any(_get(d, "permissions", "additionalDirectories") not in (None, []) for d in ok):
         doubt.append("permissions.additionalDirectories is set: sandboxed code may write outside the project")
@@ -790,13 +966,18 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
         "all_unix_sockets": scalar("sandbox", "network", "allowAllUnixSockets"),
         "mach_lookup": union("sandbox", "network", "allowMachLookup")[:MAX_LIST],
         "local_binding": scalar("sandbox", "network", "allowLocalBinding"),
+        # r0400v (L3 27.11 r0400push, finding 3): "Your proxy takes over filtering, and Claude Code stops applying its domain lists"
+        # (settings-reference, sandbox.network.httpProxyPort / socksProxyPort): the key NAMES set in any readable layer (any value)
+        "proxy_ports": [k for k in PROXY_KEYS if any(_get(d, "sandbox", "network", k) is not None for d in ok)],
         "weaker": [k for k in WEAKER if scalar("sandbox", k) is True],
         "env_scrub": str(scrub).strip().lower() in ("1", "true", "yes"),
         "env_hidden": env_hidden(env, denv),             # 12.11 (r0263): the agent key out of sandboxed commands without the scrub
         "disable_flag": ti.get("dangerouslyDisableSandbox") not in (None, False),   # any other value: fail closed
         "env_files": envf,
-        "env_tokens": env_tokens(env, domains[:MAX_LIST], denv),
-        "cred_files": cred_files(project, home, env),    # 11.11 (r0260): names only
+        "env_tokens": env_tokens(env, domains[:MAX_LIST], env_denied(L, ("deny",))),    # r0398: a masked token still acts (env_masked)
+        "env_masked": env_masked(env, L),
+        # 11.11 (r0260): names only; r0400v: + the other checkouts of the home while a write host is listed
+        "cred_files": cred_files(project, home, env, deny=[x for x in deny if x], scan_home=bool(write_hosts(domains[:MAX_LIST]))),
         "strict_allowlist": strict_allow if isinstance(strict_allow, bool) else None,
         "managed_domains_only": managed_only,
         "permission_mode": permission_mode[:32] if isinstance(permission_mode, str) and permission_mode else None,
@@ -930,6 +1111,10 @@ def strict_reasons(f, home) -> list:
             why.append("network: allowedDomains names a host the project's settings added")
         if f.get("env_tokens") != []:
             why.append("network: allowedDomains listed while the environment carries a publishing token")
+        if f.get("env_masked"):
+            why.append("network: a masked token is put into requests to a listed host (r0398)")
+    if f.get("proxy_ports"):
+        why.append("network: %s is set (your proxy filters the hosts, not Claude Code)" % "/".join(f["proxy_ports"][:2]))
     if f.get("unix_sockets") or f.get("all_unix_sockets") is True:
         why.append("network: Unix sockets allowed")
     if f.get("local_binding") is True:
@@ -976,3 +1161,60 @@ def strict_line(project, env=None, home=None, platform=None) -> str:
                         "close the sources: deus-witness-hook --setup-strict"))
         return "sandbox: strict (client estimate; the witness decides for each call by the permission mode and the command)"
     return "sandbox: NOT strict (%s)" % "; ".join(why[:6])
+
+
+# ---- r0400: a hint to the AGENT after a command the sandbox broke in a known way (PostToolUse / PostToolUseFailure of Bash) ----
+# r0400: a hint to the AGENT after a command Claude Code's sandbox broke in a known way (PostToolUseFailure / PostToolUse of Bash).
+#
+# Why (L3 26.11, l3-cc-2611/r0400/h08-B-itog.txt, CC 2.1.332, macOS Seatbelt, the profile of --setup-strict): the sandbox refuses a write to
+# EVERY `.git/config` (and `config.lock`) and `.git/hooks/` under the project, not only the project's own (the docs say "in your working
+# directory only"; the kernel denies `vendor/x/.git/config` too). `git clone URL vendor/x` / `git init vendor/x` then fail with
+# "could not lock config file .../.git/config: Operation not permitted" whatever the settings: an allowWrite entry cannot lift a protected
+# path (docs, "Protected paths"). Witness cannot open it and must not. What still works inside the sandbox (same L3 run):
+#   `git clone --separate-git-dir=vendor/x.git URL vendor/x`   (V5: the git folder is not named .git; `git -C vendor/x log` works)
+#   `git clone URL "$TMPDIR/x"`                                  (V6/E4: the clone stays in the temp folder)
+# An agent that sees only "Operation not permitted" gives up or asks the person to run it; the hint names the form that works (L3 26.11,
+# real Haiku agent, task "clone into vendor/hello": without the hint 1/2 done, with it 2/2, both by --separate-git-dir). The witness judges
+# that form silently in quiet mode (stend 0.2.176, l3-cc-2611/r0400); "clone into $TMPDIR, then mv into the project" also lands but is
+# asked (a question of the owner), so the hint does not name it.
+#
+# What it is NOT: no decision (the call already ran and failed), no change of any command (no updatedInput), nothing told to the witness.
+# The hint only names a form; whatever the agent runs next is judged by Witness like any other call. Never raises.
+HINT_AFTER = ("PostToolUseFailure", "PostToolUse")
+# git's own words (refs/config.c, setup.c) on a path ending in .git/config, refused by the kernel (macOS: EPERM; Linux bwrap: EROFS)
+GIT_CONFIG_DENIED = re.compile(r"could not lock config file [^\n]*?\.git/config: (?:Operation not permitted|Read-only file system)")
+HINT_MAX_SCAN = 64 * 1024
+
+HINT_GIT = ("Deus Witness note: Claude Code's sandbox refuses writes to every .git/config and .git/hooks inside the project, also those of "
+            "a new repository in a subfolder, so `git clone` / `git init` into the project fail with this error whatever the settings "
+            "(retrying the same command fails again). Forms that work inside the sandbox: "
+            "`git clone --separate-git-dir=DIR.git URL DIR` (the repository's git folder is kept next to it as DIR.git), or clone into "
+            "\"$TMPDIR\". Witness changed nothing; your next command is judged as usual.")
+
+
+def _hint_texts(v, out, depth=0):
+    if depth > 4 or sum(len(x) for x in out) > HINT_MAX_SCAN:
+        return
+    if isinstance(v, str):
+        out.append(v[:HINT_MAX_SCAN])
+    elif isinstance(v, dict):
+        for x in v.values():
+            _hint_texts(x, out, depth + 1)
+    elif isinstance(v, list):
+        for x in v[:32]:
+            _hint_texts(x, out, depth + 1)
+
+
+def after_hint(ev) -> dict | None:
+    """-> the hook output with the hint for the agent, or None. Only Bash; only the git refusal on a .git/config path."""
+    try:
+        if not isinstance(ev, dict) or ev.get("hook_event_name") not in HINT_AFTER or ev.get("tool_name") != "Bash":
+            return None
+        out = []
+        _hint_texts(ev.get("error"), out)
+        _hint_texts(ev.get("tool_response"), out)
+        if not any(GIT_CONFIG_DENIED.search(t) for t in out):
+            return None
+        return {"hookSpecificOutput": {"hookEventName": ev["hook_event_name"], "additionalContext": HINT_GIT}}
+    except Exception:      # noqa: BLE001
+        return None

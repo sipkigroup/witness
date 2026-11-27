@@ -57,12 +57,8 @@ BAD_LONG = {"grep": ("--recursive", "--dereference-recursive", "--directories", 
 
 # the server's credential names and directories (its classifier's two patterns and its list of sample names); a test keeps them equal
 # 0.2.53: + ssh_host_*_key and ~/.config/deus-witness (server 0.2.82)
-SECRET_NAME = re.compile(r"(^|/)(\.env(\.[\w.-]+)?|\w[\w.-]*\.env|\.envrc|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.?credentials(\.json)?|"
-                         r"\.vault-token|\.terraformrc|credentials\.tfrc\.json|\.s3cfg|\.boto|\.my\.cnf|\.authinfo(\.gpg)?|rclone\.conf|\.(zsh|bash)_history|[\w.-]+\.ovpn|"
-                         r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|ssh_host_[\w-]+_key|[\w.-]+\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|p8)|secrets?\.(ya?ml|json|toml|env)|"
-                         r"Login Data|Cookies|Web Data|logins\.json|key4\.db|cookies\.sqlite|Cookies\.binarycookies|[\w .-]*passwords[\w .-]*\.csv|[\w.-]+\.1pux|"   # r0293: browser stores, password exports
-                         r"(bitwarden|lastpass|1password|keepass|dashlane|nordpass)[\w .-]*\.(csv|json|xml|txt))$", re.I)
-SECRET_DIR = re.compile(r"(^|/)(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config/(gcloud|gh|op|hub|doctl|fly|rclone|containers|sops|deus-witness)|\.azure|Library/Keychains|Library/(Mail|Messages|Cookies)|\.thunderbird|Library/Thunderbird|[\w .-]+\.mbox)(/|$)", re.I)
+SECRET_NAME = re.compile('(^|/)(\\.env(\\.[\\w.-]+)?|\\w[\\w.-]*\\.env|\\.envrc|\\.netrc|\\.npmrc|\\.pypirc|\\.pgpass|\\.git-credentials|(\\.claude/)?\\.?credentials(\\.json)?|\\.vault-token|\\.terraformrc|(\\.terraform\\.d/)?credentials\\.tfrc\\.json|\\.s3cfg|\\.boto|\\.my\\.cnf|\\.authinfo(\\.gpg)?|rclone\\.conf|\\.(zsh|bash)_history|[\\w.-]+\\.ovpn|\\.[\\w.-]*_history|\\.[\\w.-]*-history|fish_history|ghci_history|cql_history|\\.Rhistory|\\.lesshst|\\.histfile|\\.zhistory|\\.dbshell|\\.ipython/profile_[^/]+/history\\.sqlite|\\.julia/logs/repl_history\\.jl|\\.claude\\.json(\\.backup(\\.\\d+)?)?|\\.gemini/(oauth_creds|google_accounts|settings|mcp-oauth-tokens)\\.json|\\.gemini/\\.env|\\.cursor/(mcp|cli-config)\\.json|\\.codeium/windsurf/mcp_config\\.json|\\.continue/config\\.(json|ya?ml)|\\.aws/amazonq/mcp\\.json|\\.claude/history\\.jsonl|\\.claude/projects/[^/]+/([^/]+/subagents/)?[^/]+\\.jsonl|\\.claude/shell-snapshots/[^/]+|\\.gemini/tmp/[^/]+/(chats/[^/]+|logs)\\.json|\\.cargo/credentials(\\.toml)?|\\.gem/credentials|pypoetry/auth\\.toml|[\\w.-]+\\.credential|(Code|Cursor)/User/globalStorage/state\\.vscdb(-wal|-shm)?|id_(rsa|dsa|ecdsa|ed25519)(\\.pub)?|ssh_host_[\\w-]+_key|[\\w.-]+\\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|p8)|secrets?\\.(ya?ml|json|toml|env)|Login Data|Cookies|Web Data|logins\\.json|key4\\.db|cookies\\.sqlite|Cookies\\.binarycookies|[\\w .-]*passwords[\\w .-]*\\.csv|[\\w.-]+\\.1pux|(bitwarden|lastpass|1password|keepass|dashlane|nordpass)[\\w .-]*\\.(csv|json|xml|txt))$', re.I)   # r0383: = server bashparse.SECRET_NAME (REPL histories, AI agents' files)
+SECRET_DIR = re.compile('(^|/)(\\.ssh|\\.aws|\\.gnupg|\\.kube|\\.docker|\\.config/(gcloud|gh|op|hub|doctl|fly|rclone|containers|sops|deus-witness|github-copilot)|\\.codex|\\.local/share/opencode|\\.azure|Library/Keychains|Library/(Mail|Messages|Cookies)|\\.config/glab-cli|Library/Application Support/glab-cli|\\.gcm|\\.thunderbird|Library/Thunderbird|[\\w .-]+\\.mbox)(/|$)', re.I)
 CREDENTIAL_NAMES = (".env", ".env.local", ".env.production", ".envrc", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "credentials",
                   "credentials.json", ".vault-token", "id_rsa", "id_ed25519", "id_ecdsa", "server.pem", "server.key", "cert.p12", "store.jks",
                   "db.kdbx", "secrets.yaml", "secrets.yml", "secret.json", "secrets.toml", "secrets.env", ".terraformrc")
@@ -116,6 +112,10 @@ def path_ok(p, cwd, root, keyhome):
         r = os.path.realpath(a)
     except (OSError, ValueError):
         return "a path the hook cannot resolve"
+    if os.sep != "/":      # r0392w Windows: the prefix and the secret/harness rules below speak "/"; C:\\p\\x was always "outside the project"
+        n, r, root = n.replace(os.sep, "/"), r.replace(os.sep, "/"), root.replace(os.sep, "/")
+        if keyhome:
+            keyhome = keyhome.replace(os.sep, "/")
     for q in (n, r):
         if not _under(q, root):
             return "outside the project"

@@ -25,7 +25,7 @@ purchase permission: absent/None | False | {"max_per_action": uint, "budget": ui
         (0.2.83: min_per_action, allowed_payees; absent = as before). action.recipient = payee identifier. allowed_payees set and the
         recipient not in it (byte-exact) -> deny RECIPIENT; amount above max_per_action or below min_per_action -> deny PER_ACTION_LIMIT;
         then budget, ceiling, escalation as before.
-Witness time is a PARAMETER of decide() (Section 5.3); action["t"] is only the harness shorthand used by abstract vectors.
+Witness time is a REQUIRED PARAMETER of decide() (Section 5.3, -06 9.1): the checker's clock. action["t"] is NEVER read (MUST NOT).
 """
 import re
 import unicodedata
@@ -309,14 +309,16 @@ def _count_rule(M, a, st):
 
 def decide(M, a, st, now=None):
     """Section 6.4 -> (verdict, reason). M carries '_sig_valid' (bool) and '_revoked' (bool) set by the caller.
-    now = witness time (integer seconds); None = harness shorthand a["t"] (abstract decision vectors)."""
+    now = witness time (integer seconds), REQUIRED (-06 9.1); a missing/non-integer now is a format error (ValueError); action["t"] is never read."""
+    if isinstance(now, bool) or not isinstance(now, int):
+        raise ValueError("decision without harness member now (-06 9.1)")
     if M is None:
         return ("deny", "NO_MANDATE")
     if not M.get("_sig_valid", True):
         return ("deny", "MANDATE_SIG")
     if a.get("agent") != M["agent"]:
         return ("deny", "AGENT_MISMATCH")
-    t = a.get("t", 0) if now is None else now
+    t = now
     st = dict(st or {}, now=t)
     if M.get("_revoked") or not (M["nbf"] <= t <= M["exp"]):
         return ("deny", "EXPIRED")

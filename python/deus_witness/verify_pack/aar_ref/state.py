@@ -263,6 +263,8 @@ def verify_entries(entries, witness_key, operator_keys, principal_ok, checkpoint
             return {"result": "invalid", "reason": "MALFORMED", "at": at}
         if typ == "MANDATE" and validate_mandate(body.get("mandate")):                         # step 4: CDDL of Section 6.1
             return {"result": "invalid", "reason": "MANDATE_MALFORMED", "at": at}
+        if typ == "MANDATE" and body["mandate"].get("id") in S.mandates:                          # -06 7.3 MANDATE row (r0386, U-20 item 8, M11): id not recorded before
+            return {"result": "invalid", "reason": "MANDATE_MALFORMED", "at": at}
         if typ == "MANDATE" and ((principal is not None and body["mandate"].get("principal") != principal)         # step 4 (-03, C2-10)
                                  or (S.currency is not None and body["mandate"].get("currency") != S.currency)):
             return {"result": "invalid", "reason": "MANDATE_MALFORMED", "at": at}

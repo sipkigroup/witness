@@ -50,6 +50,21 @@ def load_entries(path, witness_keys):
     return entries
 
 
+CHECKPOINT_KEYS = {"ledger", "seq", "head", "t", "root"}
+
+
+def _uint(x):
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
+def checkpoint_shape_ok(m):
+    """-06 Section 10 (r0386, U-20 item 2): the payload of a signed checkpoint is exactly
+    { "ledger": bstr .size 32, "seq": uint, "head": bstr .size 32, "t": uint, "root": bstr .size 32 }; anything else is CHECKPOINT_SIG
+    (before r0386 a payload without `root` skipped the root check: fail-open)."""
+    return (isinstance(m, dict) and set(m) == CHECKPOINT_KEYS and all(isinstance(m[k], bytes) and len(m[k]) == 32 for k in ("ledger", "head", "root"))
+            and _uint(m["seq"]) and _uint(m["t"]))
+
+
 def verify_file(path, witness_keys, operator_kids, registry, principal, checkpoint=None, require_cose=False, presented=None):
     """checkpoint: None | dict(seq, head[, root]) (unauthenticated, legacy) | COSE_Sign1 bytes signed by the witness.
     presented: list of dict(aar=COSE bytes, proof=dict|None) reported by tools as accepted."""
@@ -61,6 +76,8 @@ def verify_file(path, witness_keys, operator_kids, registry, principal, checkpoi
     if isinstance(checkpoint, (bytes, bytearray)):
         try:
             checkpoint = cose.loads(cose.verify1(bytes(checkpoint), witness_keys, cose.TYP_CHECKPOINT)[0])
+            if not checkpoint_shape_ok(checkpoint):
+                raise cose.CoseError("MALFORMED")
         except cose.CoseError:
             checkpoint, cp_sig_bad = None, True          # reported after the entries are checked (entry-major order, Section 10)
 

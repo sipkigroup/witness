@@ -168,6 +168,35 @@ def _harness_path(p, home):
     return bool(re.search(r"(^|/)(deus-witness|\.deus-witness)(/|$)|agent-key\.json$", p))
 
 
+# r0391d (L3 24.11, PESOCHNICA-OS-2411 (б)): the agent's INSTRUCTION files -- read by its next session, outside any sandbox. A copy of the
+# server's bashparse.AGENT_INSTR_PATH (server test test_r0391d_protivnik keeps the two equal) + Claude Code's .claude/rules, output-styles.
+AGENT_INSTR = re.compile(r"(^|/)(CLAUDE(\.local)?\.md|AGENTS?\.md|GEMINI\.md|CONVENTIONS\.md|\.cursorrules|\.windsurfrules|\.roorules|"
+                         r"\.goosehints|\.clinerules(/.+)?|\.github/copilot-instructions\.md|\.github/instructions/[^/]+\.instructions\.md|"
+                         r"\.cursor/rules/.+|\.windsurf/rules/.+|\.roo/rules(-[^/]+)?/.+|\.kiro/steering/.+|\.amazonq/rules/.+|"
+                         r"\.junie/guidelines\.md|\.continue/rules/.+|\.aider\.conf\.ya?ml)$", re.I)
+_INSTR_CLAUDE = re.compile(r"(^|/)\.claude/(rules|output-styles)/")
+
+
+def _glob_secret(p, home):
+    """r0391d (L3 24.11 (а): `cat ~/.zsh_histor?`, `tail ~/.bash_history*`, `cat ~/.pgpas?` were quiet here, asked by the server since
+    r0385): a word the shell expands is a credential read when it can name one of the places the strict sandbox keeps from reading
+    (hook/strict.py: SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA, the client's one list), or a file / folder under one. fnmatch's `*`
+    also crosses `/` (a larger language: an estimate that may ask more, never less)."""
+    import fnmatch
+    if not home or not re.search(r"[*?\[]", p):
+        return False
+    from .hook.strict import CRED_SOURCES, READ_SECRETS_EXTRA, SECRETS
+    pc = p.rstrip("/").split("/")
+    for x in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA:
+        t = home.rstrip("/") + "/" + x
+        if fnmatch.fnmatchcase(t, p):
+            return True
+        tc = t.split("/")
+        if len(tc) < len(pc) and fnmatch.fnmatchcase(t, "/".join(pc[:len(tc)])):
+            return True                                              # `~/.ss?/id_*`: a file inside a credential folder
+    return False
+
+
 def _tmp(p):
     return any(_under(p, t) for t in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", "/dev"))
 
@@ -180,7 +209,7 @@ def judge_write(path, cwd, project, home):
     out = []
     if _persist_path(p, home):
         out.append("persist")
-    if _harness_path(p, home) and "persist" not in out:
+    if (_harness_path(p, home) or AGENT_INSTR.search(p) or _INSTR_CLAUDE.search(p)) and "persist" not in out:
         out.append("harness")
     if not out and project and not _under(p, project) and not _tmp(p):
         out.append("write_out")
@@ -213,7 +242,7 @@ def judge_bash(cmd, cwd, project, home):
             for part in [w] + ([w.split("=", 1)[1]] if "=" in w else []) + [x for x in w.split("@")[1:] if x]:
                 if "/" in part or part.startswith(".") or part.startswith("~"):
                     a = _abs(part, cwd, home)
-                    if _secret(a) and not re.search(r"\.(example|sample|template|dist)$", a):
+                    if (_secret(a) or _glob_secret(a, home)) and not re.search(r"\.(example|sample|template|dist)$", a):
                         secret_words = True
         sub = args[0] if args else ""
         if prog in NET_CMDS and prog != "gh":

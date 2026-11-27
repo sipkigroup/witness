@@ -655,6 +655,11 @@ class Witness:
     def report(self, rid: str, executed: bool) -> dict:
         return self._call("POST", "/v1/actions/%s/report" % rid, json={"executed": bool(executed)})
 
+    def hook_drift(self, fact: dict) -> dict:
+        """r0394e: POST /v1/hook/drift -- an Edit / Write landed differently from what the witness judged (path, hashes, kind of file;
+        never the file's text) -> {"v": 1, "cls": kind of place, "ask_next": the agent's next call is asked}."""
+        return self._call("POST", "/v1/hook/drift", json=fact)
+
     # ---- 0.2.16: the thin Claude Code hook ----
     def hook_judge(self, body: dict) -> dict:
         """POST /v1/hook/judge: raw facts in, the witness' classification and decisions out (see deus_witness/hook/main.py)."""

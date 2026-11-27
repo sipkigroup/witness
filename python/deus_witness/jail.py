@@ -20,8 +20,11 @@ import argparse
 import errno
 import json
 import os
-import pwd
-import grp
+try:                    # POSIX-only: on Windows the jail does not exist (main() refuses), but the module must still import
+    import pwd
+    import grp
+except ImportError:     # pragma: no cover - win32
+    pwd = grp = None
 import shlex
 import signal
 import stat

@@ -74,6 +74,41 @@ def _last_line(p):
         return None
 
 
+_LOCK_AT = 0x7FFFFF00      # lock byte offset (beyond any real file here; below 2 GB for the CRT)
+
+
+def _lock(fd) -> None:
+    """Exclusive lock on an open file (blocks): fcntl.flock on Unix, msvcrt.locking (one byte far past the data: Windows locks are mandatory, readers must not hit it) on Windows. Raises OSError/ImportError."""
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    import msvcrt      # Windows; ImportError here = no lock available on this platform
+    for _ in range(300):      # LK_LOCK itself retries ~10 s once; cap the total
+        try:
+            os.lseek(fd, _LOCK_AT, 0)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            continue
+    raise OSError("lock timeout")
+
+
+def _unlock(fd) -> None:
+    try:
+        import msvcrt
+    except ImportError:
+        return      # Unix: close() releases the flock
+    try:
+        os.lseek(fd, _LOCK_AT, 0)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
 def _tail(d):
     """-> (seq, head) of the chain (current file, else the rotated one), (0, ZERO) for none."""
     for p in (os.path.join(d, LOG), os.path.join(d, LOG + ".1")):
@@ -86,22 +121,30 @@ def _tail(d):
 def append(env, ev) -> tuple | None:
     """Write one read to the journal (under a lock: parallel hooks). -> (seq, h), or None when it could not be written."""
     try:
-        import fcntl
-    except ImportError:      # Windows: no local reads (the read goes to the witness)
-        return None
-    try:
         d = _home(env)
         os.makedirs(d, mode=0o700, exist_ok=True)
         p = os.path.join(d, LOG)
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            _lock(fd)
             seq, prev = _tail(d)
             if os.fstat(fd).st_size > LOG_MAX:
-                os.replace(p, p + ".1")
-                os.close(fd)
-                fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                if os.name == "nt":      # r0392w: Windows cannot rename a file that is open (our own fd): close first; busy -> keep appending
+                    _unlock(fd)
+                    os.close(fd)
+                    try:
+                        os.replace(p, p + ".1")
+                    except OSError:
+                        pass
+                    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                    _lock(fd)
+                    seq, prev = _tail(d)
+                else:
+                    os.replace(p, p + ".1")
+                    _unlock(fd)
+                    os.close(fd)
+                    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                    _lock(fd)
             inp = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
             e = {"seq": seq + 1, "t": int(time.time()), "tool": str(ev.get("tool_name"))[:64], "prev": prev,
                  "args_sha256": hashlib.sha256(json.dumps([ev.get("tool_name"), inp], sort_keys=True, ensure_ascii=False)
@@ -110,6 +153,7 @@ def append(env, ev) -> tuple | None:
             os.write(fd, (json.dumps(e, sort_keys=True) + "\n").encode())
             return e["seq"], e["h"]
         finally:
+            _unlock(fd)
             os.close(fd)
     except Exception:      # noqa: BLE001
         return None
@@ -176,13 +220,9 @@ def open_pass(b64, pub) -> dict | None:
 
 
 def _rw_json(path, fn):
-    try:
-        import fcntl
-    except ImportError:
-        return None
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        _lock(fd)
         with os.fdopen(os.dup(fd), "r+", encoding="utf-8") as f:
             try:
                 d = json.load(f)
@@ -214,8 +254,10 @@ def _drop_dirs(env):
 
 
 def drop(env) -> None:
-    """A call goes to the witness (or a waiting one is polled): the pass in hand no longer counts (local time of the drop)."""
-    t = repr(time.time())
+    """A call goes to the witness (or a waiting one is polled): the pass in hand no longer counts (local time of the drop + a nonce).
+    r0395w: the nonce makes every drop a NEW marker: a pass is tied to the markers it was stored under (store: "drops"), so a drop in the
+    same clock tick as the pass (Windows / Python 3.12: time.time() moves in ~15.6 ms steps) is still seen; the time alone could not."""
+    t = "%r %s" % (time.time(), os.urandom(8).hex())
     for d in _drop_dirs(env):
         try:
             os.makedirs(d, mode=0o700, exist_ok=True)
@@ -228,19 +270,22 @@ def drop(env) -> None:
             pass
 
 
-def _dropped_at(env) -> float:
-    """The latest drop of any of the folders; a marker that cannot be read where one exists counts as 'now' (fail closed)."""
-    last = 0.0
+def _drop_marks(env) -> list | None:
+    """r0395w: the drop marker of each folder (its text; None where there is none), or None when one exists but cannot be read or is not
+    a marker (then no pass counts: fail closed). A marker is "<time> [<nonce>]" (0.2.84 wrote the time only)."""
+    out = []
     for d in _drop_dirs(env):
-        p = os.path.join(d, DROP)
         try:
-            with open(p) as f:
-                last = max(last, float(f.read().strip()))
+            with open(os.path.join(d, DROP), encoding="utf-8") as f:
+                m = f.read().strip()
+            float(m.split()[0])
         except FileNotFoundError:
+            out.append(None)
             continue
-        except (OSError, ValueError):
-            return time.time()
-    return last
+        except (OSError, ValueError, IndexError, UnicodeDecodeError):
+            return None
+        out.append(m)
+    return out
 
 
 def store(env, url, key, b64) -> bool:
@@ -253,7 +298,11 @@ def store(env, url, key, b64) -> bool:
         d = _home(env)
         os.makedirs(d, mode=0o700, exist_ok=True)
         got = time.time()
-        _rw_json(os.path.join(d, PASS), lambda x: dict(x, **{url + " " + key_tag(key): {"b64": b64, "got": got}}))
+        marks = _drop_marks(env)              # r0395w: the drops this pass comes after (a later drop changes them: the pass is void)
+        e = {"b64": b64, "got": got}
+        if marks is not None:
+            e["drops"] = marks
+        _rw_json(os.path.join(d, PASS), lambda x: dict(x, **{url + " " + key_tag(key): e}))
         return True
     except Exception:      # noqa: BLE001
         return False
@@ -277,7 +326,13 @@ def current(env, url, key) -> tuple:
     now = time.time()
     if p.get("kt") != key_tag(key):
         return None, "the pass is for another agent key"
-    if c["got"] <= _dropped_at(env):
+    marks = _drop_marks(env)
+    if marks is None:
+        return None, "a call went to the witness after this pass"
+    if isinstance(c.get("drops"), list):      # r0395w: tied to the markers it was stored under (no tie of clock ticks)
+        if c["drops"] != marks:
+            return None, "a call went to the witness after this pass"
+    elif c["got"] <= max([float(m.split()[0]) for m in marks if m] or [0.0]):      # a pass kept by 0.2.84-0.2.96: by the time
         return None, "a call went to the witness after this pass"
     if not (p["iat"] - SKEW_S <= now < p["exp"]) or now - c["got"] > TTL_MAX_S or c["got"] > now + 5:
         return None, "the pass is out of date"
@@ -290,6 +345,8 @@ def current(env, url, key) -> tuple:
 
 # ---- the copies of credentials ----------------------------------------------------------------------------------------------------
 def _canon(p):
+    if os.name == "nt":      # r0392w: C:\\a\\b and c:/a/b are one path; without this a credential copy was never matched (fail-open) on Windows
+        p = p.replace("\\", "/").lower()
     p = posixpath.normpath(p)
     for pre in ("/private/var/", "/private/tmp/"):
         if p.startswith(pre):

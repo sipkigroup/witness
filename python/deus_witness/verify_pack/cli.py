@@ -53,7 +53,8 @@ def main(argv=None):
             if bad:
                 print("verify_pack: a conformance bundle takes only --require-views (got %s)" % ", ".join(map(repr, bad)))
                 return 64
-            return MC.main_bundle(argv)
+            from . import bundle06              # r0386-b: + the -06 container, entry header and action checks (= mr_check06)
+            return bundle06.main_bundle(argv)
     if len(pos) == 1 and os.path.isfile(argv[pos[0]]):
         with tempfile.TemporaryDirectory(prefix="dw-verify-") as tmp:
             try:

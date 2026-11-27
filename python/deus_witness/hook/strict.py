@@ -64,6 +64,16 @@ CRED_SOURCES = ["Library/Keychains", "Library/Cookies", "Library/HTTPStorages", 
                 "Library/Application Support/Cursor/User/globalStorage", ".config/hub", ".config/glab-cli",
                 "Library/Application Support/glab-cli", ".config/git/credentials", ".gcm", ".cargo/credentials", ".cargo/credentials.toml",
                 ".gem/credentials", "Library/Application Support/pypoetry/auth.toml"]
+# r0384 (L3 L3-PESOCHNICA-2411, one action = one verdict): files the witness asks about when the Read tool reads them and which hold what
+# was typed or a token, but were readable from the strict sandbox (`tail ~/.zsh_history > docs/n.md && git commit`): shell / REPL histories,
+# rclone's config, other AI agents' sign-in files, plain password files of database CLIs. The kernel now refuses their read too; the witness
+# asks the line anyway (server strict_policy.secret_reads). Not required for the strict fact (an older setup stays strict).
+READ_SECRETS_EXTRA = [".zsh_history", ".bash_history", ".sh_history", ".zhistory", ".histfile", ".local/share/fish/fish_history",
+                      ".python_history", ".node_repl_history", ".psql_history", ".mysql_history", ".sqlite_history", ".irb_history",
+                      ".pry_history", ".rediscli_history", ".duckdb_history", ".Rhistory", ".lesshst", ".ipython/profile_default/history.sqlite",
+                      ".julia/logs/repl_history.jl", ".config/rclone", ".codex", ".gemini", ".cursor/mcp.json", ".config/github-copilot",
+                      ".codeium/windsurf/mcp_config.json", ".continue/config.json", ".local/share/opencode", ".vault-token", ".pgpass",
+                      ".my.cnf", ".s3cfg", ".boto", ".dbshell"]
 # 12.11 (r0263): what quiet mode lists for the network (narrow host names): npm and PyPI downloads, GitHub's read hosts (tarballs, raw
 # files, release assets) and github.com itself (`git fetch` / `git pull` of a public repository, `pip install git+https://github.com/...`,
 # which clones into temp: L2+ 12.11 worked). NOT api.github.com, although the brief listed it: in quiet mode `gh` cannot log in (keychain
@@ -95,7 +105,7 @@ def read_deny(plat="darwin") -> list:
     return READ_DENY_LINUX if plat in LINUX_FAMILY else READ_DENY
 BLOCK = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "excludedCommands": [],
          "network": {"allowedDomains": [], "strictAllowlist": True, "allowUnixSockets": [], "allowAllUnixSockets": False, "allowLocalBinding": False},
-         "filesystem": {"denyRead": ["~/" + s for s in SECRETS + CRED_SOURCES]}}
+         "filesystem": {"denyRead": ["~/" + s for s in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA]}}
 # 11.11 (r0260, class (г) of the dev hold-out, L2 10.11): in this sandbox `npm view` / `npm install` fail writing ~/.npm (cache, logs),
 # `git clone` / `git init` fail copying the sample hooks into the new .git/hooks (Seatbelt denies hooks/), and `pip download` saw
 # "from versions: none" with pypi.org + files.pythonhosted.org listed -- hypothesis (L1, not yet measured): pip >= 24.2 verifies TLS through
@@ -121,11 +131,11 @@ def tool_env(uid=None, plat="darwin"):
 def deny_list(plat="darwin", homes=None) -> list:
     """denyRead of quiet mode for this system: SECRETS + the credential places (macOS or Linux); WSL2: + each Windows home's WIN_SECRETS."""
     if plat in LINUX_FAMILY:
-        out = ["~/" + x for x in SECRETS + CRED_SOURCES_LINUX]
+        out = ["~/" + x for x in SECRETS + CRED_SOURCES_LINUX + READ_SECRETS_EXTRA]
         for h in (homes or []) if plat == "wsl2" else []:
             out += [h.rstrip("/") + "/" + x for x in WIN_SECRETS]
         return out
-    return ["~/" + x for x in SECRETS + CRED_SOURCES]
+    return ["~/" + x for x in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA]
 
 
 # ignoreViolations: Claude Code 2.1.318 expects a record (a boolean makes it skip the whole settings file, L3 04.11); any entry weakens the sandbox, so it is removed
@@ -148,7 +158,7 @@ def hide_names(env=None) -> list:
     return HIDE_ENV + extra[:32]
 
 
-def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, homes=None) -> dict:
+def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, homes=None, tmp_run=None) -> dict:
     """The user settings with quiet mode. hosts: names to ADD to allowedDomains (the offer passes DEFAULT_HOSTS); the narrow names the
     person already listed are kept, a wide one is dropped. plat (r0268): darwin | linux | wsl2 -- the paths of that system; weaker: Linux
     only, the person's explicit --weaker-nested (sandbox.enableWeakerNestedSandbox); homes: WSL2's Windows homes (sandbox_fact.win_homes)."""
@@ -172,6 +182,15 @@ def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, 
     fs = sb.get("filesystem") if isinstance(sb.get("filesystem"), dict) else {}
     fs.pop("disabled", None)
     fs.pop("allowWrite", None)
+    dt_ = sandbox_fact.darwin_temp(tmp_run) if plat == "darwin" else None
+    hm_ = os.path.realpath(str((env if env is not None else os.environ).get("HOME") or os.path.expanduser("~")))
+    if dt_ and (hm_ == dt_ or hm_.startswith(dt_ + "/")):
+        dt_ = None                                    # a home inside the temp folder (a test, an odd setup): never open the home
+    if dt_:
+        # r0398 (L3 26.11: `mktemp -d` broke in quiet mode -- macOS mktemp takes this user's temp folder, not $TMPDIR): exactly that folder
+        # (`getconf DARWIN_USER_TEMP_DIR`, resolved) and nothing else; the hook does not count it as a doubt of the strict fact
+        # (sandbox_fact.only_darwin_temp). Not found (getconf failed): nothing is written, mktemp -d -p "$TMPDIR" works (said in the offer).
+        fs["allowWrite"] = [dt_]
     deny = [x for x in (fs.get("denyRead") or []) if isinstance(x, str)]
     want = deny_list(plat, homes)
     fs["denyRead"] = deny + [x for x in want if x not in deny]
@@ -358,8 +377,10 @@ def state(env=None, platform=None, problems=None) -> str:
         cur, why = _load(settings_path(env))
         if cur is None:
             return "unreadable"
-        if strict_settings(cur, env=env, plat=plat, weaker=_weaker_set(cur), homes=_homes(plat)) == cur:
-            return "on"
+        if strict_settings(cur, env=env, plat=plat, weaker=_weaker_set(cur), homes=_homes(plat)) == cur or \
+                (plat == "darwin" and strict_settings(cur, env=env, plat=plat, weaker=_weaker_set(cur), homes=_homes(plat),
+                                                      tmp_run=lambda: "") == cur):
+            return "on"                               # r0398: a quiet mode set up before the temp folder was written is still on
         if plat in LINUX_FAMILY and linux_problems(plat, **(problems or {})):
             return "not-ready"
         return "off"
@@ -374,8 +395,8 @@ def _homes(plat):
 KEEPS = ("Your permission mode and your other environment variables (OPENAI_API_KEY, DATABASE_URL...) stay as they are; hidden from the "
          "agent's commands: your Witness key and GitHub / npm / PyPI tokens.")
 LIMIT = ("In quiet mode a push or a publish the agent runs cannot use your login (keychain and tokens are closed to its commands): "
-         "Witness asks, and you run it in your own terminal. `git clone` / `git init` inside the project fail there too (Claude Code's "
-         "sandbox protects .git/config): run them in your terminal.")
+         "Witness asks, and you run it in your own terminal. A plain `git clone` / `git init` inside the project fails there too (Claude "
+         "Code's sandbox protects every .git/config): the agent is told the form that works, git clone --separate-git-dir=DIR.git URL DIR.")
 
 
 def _hosts_line(cmd):
@@ -401,6 +422,9 @@ def summary(cur, new, hosts=None) -> list:
            "- Claude Code's Read tool cannot open %d of them either (~/.ssh, ~/.aws, the keychain ...: permissions.deny)" % len(READ_DENY),
            "- hidden from them: %s" % (", ".join(hid[:4]) + (" and %d more token names" % (len(hid) - 4) if len(hid) > 4 else "") if hid else "nothing"),
            "- npm / uv caches move into Claude Code's own temp folder (so installs work inside the sandbox)"]
+    aw = [x for x in ((sb1.get("filesystem") or {}).get("allowWrite") or []) if isinstance(x, str)]
+    out.append("- they may write this user's temp folder %s too (mktemp -d works)" % aw[0] if aw else
+               "- mktemp -d: use mktemp -d -p \"$TMPDIR\" (this user's temp folder is not writable from the sandbox)")
     gone = [k for k in WEAKER if k in sb0]
     if gone:
         out.append("- removed (they weaken the sandbox): %s" % ", ".join(gone))
