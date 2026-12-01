@@ -35,7 +35,7 @@ DEFAULT_SAFE_COMMANDS = ["ls", "pwd", "cd", "cat", "head", "tail", "wc", "echo",
                          "ps", "lsof", "whoami", "id", "git remote", "git tag list", "git stash list", "git stash show", "git config get", "npm ls", "npm list",
                          "pip list", "pip3 list", "pip freeze", "pip3 freeze", "pip show", "pip3 show", "uv pip", "git check-ignore", "git ls-tree", "git rev-list", "git merge-base", "git show-ref",
                          "od", "hexdump", "strings", "xxd", "git init", "xattr", "--version",
-                         "docker ps", "top -l", "vm_stat", "sysctl read", "scutil --get", "sw_vers", "netstat", "ruff check", "sqlite3 read", "printf", "hostname", "spctl --status", "unzip -l", "zip", "sips"]
+                         "docker ps", "top -l", "vm_stat", "sysctl read", "scutil --get", "sw_vers", "netstat", "ruff check", "sqlite3 read", "printf", "hostname", "spctl --status", "unzip -l", "zip", "sips", "uptime", "["]
 
 
 # 0.2.56 (V3): command.sandboxed = "allow" in the RECOMMENDED form: a test runner (pytest, npm test, make ...) runs without a question only
@@ -128,14 +128,27 @@ def _scratch_targets() -> list:
 
 
 # r0296 (server hookjudge/mapping.py AUTO_PROFILE, web/js/mandate_form.js): the profile "auto mode + Witness" = two reserved entries of
-# the signed command list. AUTO_PROFILE is the one line the person reads and signs ("ask only what cannot be undone"); AUTO_OUTSIDE lets
-# the core allow the pseudo-command "(write outside the project) <path>", which the witness makes only for a write in the home folder,
+# the signed command list. AUTO_PROFILE is the one line the person reads and signs ("ask only what cannot be undone"); the outside entry
+# lets the core allow the pseudo-command "(write outside the project) <path>", which the witness makes only for a write in the home folder,
 # outside the project, that is no secret / persistence / agent or git configuration and whose file this hook copied first (undo). Delete,
 # network, git push, money, secrets, autostart, the agent's settings stay asked; code stays quiet only in the strict sandbox. Same strings
 # as the server's (a test keeps them equal).
+# r0410t: the outside entry names the home folder itself, "(write outside the project) /Users/anna/*" (auto_outside); the old entry
+# "(write outside the project) /*" (AUTO_OUTSIDE_LEGACY) read as the whole disk. A mandate signed with it keeps working as before: the
+# witness never made the pseudo-command outside the home folder (server mapping.py, the comment at AUTO_OUTSIDE_LEGACY).
 AUTO_PROFILE = "(auto mode: ask only what cannot be undone)"
-AUTO_OUTSIDE = "(write outside the project) /*"
+AUTO_OUTSIDE_LEGACY = "(write outside the project) /*"
 PROFILES = ("default", "auto")
+
+
+def auto_outside(home):
+    """r0410t: the profile's outside entry for this home folder (= server mapping.auto_outside), or None for no plain absolute home."""
+    if not isinstance(home, str) or not home.startswith("/") or any(ch in home for ch in '*?[]{}$`\\\n\0"'):
+        return None
+    h = os.path.normpath(home)
+    if h in ("/", "//") or any(x in (".", "..") for x in home.split("/")):
+        return None
+    return "(write outside the project) " + h.rstrip("/") + "/*"
 
 
 def default_form(project_dir: str, web_domains=None, safe_commands=None, home=None, profile="default") -> dict:
@@ -163,7 +176,8 @@ def default_form(project_dir: str, web_domains=None, safe_commands=None, home=No
         raise ValueError("profile: default | auto")
     allow = list(DEFAULT_SAFE_COMMANDS if safe_commands is None else safe_commands) + ([SANDBOXED_CODE] if DEFAULT_SANDBOXED_CODE else [])
     if profile == "auto":
-        allow = [x for x in allow if x not in (AUTO_PROFILE, AUTO_OUTSIDE)] + [AUTO_PROFILE, AUTO_OUTSIDE]
+        out = auto_outside(os.path.realpath(_expand("~", home)))      # r0410t: the home folder itself, as the hook's own paths name it
+        allow = [x for x in allow if x not in (AUTO_PROFILE, AUTO_OUTSIDE_LEGACY, out)] + [AUTO_PROFILE] + ([out] if out else [])
     return {"currency": "USD", "valid_days": 30, "purchase": None,
             "message": {"domains": list(DEFAULT_WEB_DOMAINS if web_domains is None else web_domains), "to": []},
             "forbidden_data": [], "publish": None,

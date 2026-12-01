@@ -67,7 +67,7 @@ def _name(ev):
     return hashlib.sha256(("%s\0%s" % (sid if isinstance(sid, str) else "", tid)).encode("utf-8")).hexdigest() + ".json"
 
 
-def pin(ev, out, env, orig=None, cosmetic=()) -> dict:
+def pin(ev, out, env, orig=None, cosmetic=(), contained=None) -> dict:
     """A witnessed allow -> the same output with updatedInput = the judged tool_input (unless the hook already set one, e.g. the env mask),
     and a record for the check. Anything else is returned as it is. Never raises."""
     try:
@@ -80,7 +80,7 @@ def pin(ev, out, env, orig=None, cosmetic=()) -> dict:
             return out
         if "updatedInput" not in hs:
             hs["updatedInput"] = json.loads(json.dumps(orig))
-        _record(ev, _bare(hs["updatedInput"], cosmetic), env)
+        _record(ev, _bare(hs["updatedInput"], cosmetic), env, contained=contained)
     except Exception:      # noqa: BLE001  the pin is extra safety; the decision stands without it
         pass
     return out
@@ -98,7 +98,7 @@ def pin_neutral(ev, rids, env, orig=None, cosmetic=()) -> None:
         pass
 
 
-def _record(ev, pinned, env, rids=None) -> None:
+def _record(ev, pinned, env, rids=None, contained=None) -> None:
     n = _name(ev)
     if n is None:
         return
@@ -110,6 +110,8 @@ def _record(ev, pinned, env, rids=None) -> None:
     if rids:
         rec["neutral"] = True
         rec["rids"] = rids
+    if isinstance(contained, dict):                       # r0443 (П2): the pinned input is the read-only wrapper (rocontain.py)
+        rec["contained"] = {"rids": contained.get("rids") or [], "root": contained.get("root")}
     body = json.dumps(rec)
     p = os.path.join(d, n)
     fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -167,7 +169,7 @@ def _short(inp) -> str:
     return s if len(s) <= SHOW else s[:SHOW - 3] + "..."
 
 
-def check(ev, env, cosmetic=None, report=None) -> dict | None:
+def check(ev, env, cosmetic=None, report=None, lost=None) -> dict | None:
     """PostToolUse / PostToolUseFailure / PermissionDenied -> None (nothing to say) or the hook output that tells the person and Claude
     that a call other than the approved one ran. Only calls this hook pinned are checked. r0297: for a neutral record `report(rids,
     executed)` tells the witness whether the call ran (PermissionDenied: not run; the judged input ran: executed). Never raises."""
@@ -202,6 +204,14 @@ def check(ev, env, cosmetic=None, report=None) -> dict | None:
         if rids:                                          # something else ran: the receipts do not cover it, "executed" would be a lie too
             _nlog(env, rec, "a different call ran (rewritten by another hook): not reported", None)
         _journal(env, tool, rec.get("sha"), _canon(tool, ran))
+        ct = rec.get("contained") if isinstance(rec.get("contained"), dict) else None
+        if ct is not None and lost is not None and isinstance(ct.get("root"), str) and ct["root"].startswith("/"):
+            # r0443 (П2): the witness let this line run only inside its OS profile, and something else ran: its next call is asked
+            try:
+                lost({"v": 1, "tool": "Bash", "root": ct["root"], "rids": [r for r in ct.get("rids") or [] if isinstance(r, str)][:16],
+                      "changes": [], "cut": False, "contain_lost": True})
+            except Exception:      # noqa: BLE001  the warning below still goes to the person
+                pass
         msg = ("DEUS WITNESS: a different call ran than the one you approved. Approved: `%s`. Ran: `%s`. Another hook (a plugin or your "
                "settings, e.g. rtk) rewrote it after Witness decided; the Witness receipt does not cover what ran. Remove or narrow that "
                "hook if you want every run witnessed." % (rec.get("shown", "?"), _short(ran)))

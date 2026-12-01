@@ -35,7 +35,6 @@ import stat
 import sys
 import time
 
-import httpx
 
 from . import __version__, _compat, links
 
@@ -284,6 +283,7 @@ def _retire(old, url, transport, force, path, out, retired=None):
     """-> None to go on making the new trial, or the exit code. POST /v1/trial/retire with the previous trial key (server 0.2.39+).
     27.10 (polygon series 2, N3): the replacement is printed by run() only once the new account exists; `retired` (a list) gets True."""
     base = old.get("url") if isinstance(old.get("url"), str) and old.get("url") else url
+    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=base.rstrip("/"), timeout=15.0, transport=transport) as h:
             r = h.post("/v1/trial/retire", json={}, headers={"Authorization": "Bearer " + old["key"]})
@@ -382,6 +382,7 @@ def _status(old, url, transport):
     -> "claimed" (it has a passkey, or was kept), "unclaimed", "gone" (401: expired or withdrawn already), or None: a witness without this
     endpoint (older than 2710u: 404) or no answer -> the old order (retire first)."""
     base = old.get("url") if isinstance(old.get("url"), str) and old.get("url") else url
+    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=base.rstrip("/"), timeout=15.0, transport=transport) as h:
             r = h.get("/v1/trial/status", headers={"Authorization": "Bearer " + old["key"]})
@@ -400,6 +401,7 @@ def _status(old, url, transport):
 
 def _withdraw(key, url, transport) -> bool:
     """0.2.34: POST /v1/trial/retire for a trial account nobody can claim. -> True when the witness erased it."""
+    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=url.rstrip("/"), timeout=15.0, transport=transport) as h:
             return h.post("/v1/trial/retire", json={}, headers={"Authorization": "Bearer " + key}).status_code == 200
@@ -518,6 +520,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
         body["internal"] = True
     # r0289 (TERMS-REVIEW #1): the notice of the terms comes BEFORE the account is made, in one line, with the links of this witness
     print(TERMS_TEXT % (url, url), file=out)
+    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=url, timeout=30.0, transport=transport) as h:
             r = h.post("/v1/trial", json=body)

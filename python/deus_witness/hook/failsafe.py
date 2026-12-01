@@ -24,12 +24,12 @@ from .. import _compat, links
 MIN_CC = (2, 1, 295)                       # first Claude Code with "onFailure": "block" for command hooks
 MARGIN_S = 5.0                             # our own decision must be printed this long before Claude Code cancels the hook
 DEFAULT_CC_TIMEOUT_S = 600.0               # Claude Code's timeout for a command hook without "timeout"
-BUILTIN = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "WebFetch")
+BUILTIN = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "WebFetch", "Monitor")   # r0409: Monitor runs a shell line
 # 0.2.12 (R7-06): built-in tools that read files or send data out. Outside the matcher they bypass the witness: `Grep` with pattern "." on .env
 # prints the secret that Read / `cat` would ask about, `WebSearch` sends its query out. Missing ones are a problem, not a note.
 READERS = ("Grep", "Glob", "WebSearch")
 OPTIONAL = ("PowerShell", "NotebookRead", "LS", "ReadMcpResourceTool", "ListMcpResourcesTool")     # older or rarer tools: a note
-MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*"
+MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*"
 
 
 # 29.10 (ReDoS, OTCHET-REDOS-AUDIT-2910 #3): `(\d+)\.` was retried from every digit of a long run ('0' x 32 000: 3 s, quadratic). A number

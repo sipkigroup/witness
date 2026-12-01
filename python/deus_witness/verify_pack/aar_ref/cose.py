@@ -2,6 +2,8 @@
 import hashlib
 
 import cbor2
+
+from . import cde
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
@@ -29,6 +31,19 @@ class CoseError(Exception):
 
 
 P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+ED_P = 2 ** 255 - 19
+
+
+def ed25519_canonical(b: bytes) -> bool:
+    """r0277 (RFC 8032 5.1.3): a 32-byte point encoding is canonical: y < p, and x = 0 (y = 1 or y = p - 1) never carries the sign bit.
+    RFC 8032 5.1.7 step 1: a failed decoding of A or R makes the signature invalid (draft-06 6.2: "Ed25519: 64 bytes per RFC 8032").
+    OpenSSL (pyca/cryptography) alone accepts such an A (ed25519-speccheck case 11); the core refuses it (r0438: the reference and
+    the Rust verifier too, so all three answer alike)."""
+    if len(b) != 32:
+        return False
+    n = int.from_bytes(b, "little")
+    sign, y = n >> 255, n & ((1 << 255) - 1)
+    return y < ED_P and not (sign and y in (1, ED_P - 1))
 
 
 def thumbprint(alg, pub: bytes) -> bytes:
@@ -40,7 +55,7 @@ def thumbprint(alg, pub: bytes) -> bytes:
         if len(pub) != 65 or pub[0] != 4:
             raise CoseError("MALFORMED")
         k = {1: 2, -1: 1, -2: pub[1:33], -3: pub[33:]}
-    return hashlib.sha256(cbor2.dumps(k, canonical=True)).digest()
+    return hashlib.sha256(cde.dumps(k)).digest()
 
 
 def plain(x):
@@ -105,6 +120,8 @@ class Key:
     def verify(self, sig: bytes, data: bytes) -> bool:
         try:
             if self.alg == ALG_EDDSA:
+                if not (ed25519_canonical(bytes(self.pub)) and len(sig) == 64 and ed25519_canonical(bytes(sig[:32]))):
+                    return False                # r0277: a non-canonical A or R is refused before OpenSSL sees it
                 ed25519.Ed25519PublicKey.from_public_bytes(self.pub).verify(sig, data)
             else:
                 if len(sig) != 64 or int.from_bytes(sig[32:], "big") > P256_N // 2:   # high-S is rejected (-01)
@@ -118,16 +135,16 @@ class Key:
 
 
 def _sig_structure(protected: bytes, payload: bytes) -> bytes:
-    return cbor2.dumps(["Signature1", protected, b"", payload], canonical=True)
+    return cde.dumps(["Signature1", protected, b"", payload])
 
 
 def sign1(key: Key, payload: bytes, typ: str, cwt: dict = None, unprotected: dict = None) -> bytes:
     prot = {H_ALG: key.alg, H_KID: key.kid, H_TYP: typ}
     if cwt:
         prot[H_CWT] = cwt
-    pbytes = cbor2.dumps(prot, canonical=True)
+    pbytes = cde.dumps(prot)
     sig = key.sign(_sig_structure(pbytes, payload))
-    return cbor2.dumps(cbor2.CBORTag(18, [pbytes, unprotected or {}, payload, sig]), canonical=True)
+    return cde.dumps(cbor2.CBORTag(18, [pbytes, unprotected or {}, payload, sig]))
 
 
 def parse1(data: bytes):
@@ -157,9 +174,11 @@ def parse1(data: bytes):
 def verify1(data: bytes, keys, typ: str = None):
     """keys: iterable of Key (verification set pinned by the verifier). Returns (payload, protected_map).
     The key is chosen by kid; the alg in the header MUST equal the key's alg (no alg confusion)."""
-    prot, _, payload, sig, pb = parse1(data)
-    if cbor2.dumps(prot, canonical=True) != pb:                 # protected header must itself be CDE without duplicate keys
+    prot, un, payload, sig, pb = parse1(data)
+    if not cde.is_cde(pb):                                      # protected header must itself be CDE (6.1: bytewise key order, no tags)
         raise CoseError("MALFORMED")
+    if un != {}:                                                # -06 6.2 (M05, r0435 D-1): the unprotected header MUST be the empty map,
+        raise CoseError("MALFORMED")                            # for receipts and checkpoints too: it is not signed, anyone could add to it
     alg, kid = prot.get(H_ALG), prot.get(H_KID)
     if alg is None or kid is None:                              # alg and kid MUST be protected (-01 Section 8.1)
         raise CoseError("MALFORMED")
@@ -178,11 +197,7 @@ def verify1(data: bytes, keys, typ: str = None):
         if k.alg != alg or alg not in (ALG_EDDSA, ALG_ES256):   # ... then alg MUST equal that key's algorithm
             raise CoseError("ALG_MISMATCH")
         if k.verify(sig, _sig_structure(pb, payload)):
-            try:                                                # -01 Section 5.1: payload MUST be CDE, no duplicate keys
-                ok = cbor2.dumps(loads(payload), canonical=True) == payload
-            except Exception:  # noqa
-                ok = False
-            if not ok:
-                raise CoseError("MALFORMED")
+            if not cde.is_cde(payload):                         # 6.1: payload MUST be CDE (bytewise key order, no duplicate keys,
+                raise CoseError("MALFORMED")                    # r0435: no tags or bignums (D-3), nesting <= cde.MAX_DEPTH (D-6))
             return payload, prot
     raise CoseError("SIGNATURE_INVALID")

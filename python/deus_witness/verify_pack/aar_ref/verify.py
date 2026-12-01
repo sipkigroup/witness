@@ -7,6 +7,7 @@ import cbor2
 from . import cose
 from .aar import check_inclusion
 from .checkpoint import merkle_root
+from . import cde
 from .cose import sha256
 from .state import allowance_payload, approval_payload, ceiling_payload, revocation_payload, verify_entries
 
@@ -88,7 +89,7 @@ def verify_file(path, witness_keys, operator_kids, registry, principal, checkpoi
         try:
             if typ == "MANDATE":
                 m = body["mandate"]
-                return registry.check(m["principal"], None, c, cbor2.dumps(m, canonical=True), cose.TYP_MANDATE) is None
+                return registry.check(m["principal"], None, c, cde.dumps(m), cose.TYP_MANDATE) is None
             if typ == "CEILING":
                 want = ceiling_payload(principal, body["id"], body["amount"], body["currency"], body["window_s"])
                 return registry.check(principal, None, c, want, cose.TYP_CEILING) is None

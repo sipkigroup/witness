@@ -18,13 +18,14 @@ import json
 import os
 import sys
 
-from . import __version__, _compat, links
-from .client import AARError, Witness, WitnessError, WitnessKeyChanged, args_sha256
+from . import __version__, _compat, foreigntok, links
+from .client import NOT_RUN_DENY, NOT_RUN_HOLD, AARError, Witness, WitnessError, WitnessKeyChanged, args_sha256
 from .doctor import coverage_body, diagnose
 
 MAX_LINE = 64 * 1024 * 1024
 STARTUP_WAIT = 60        # s a tools/call waits for the start-up catalog/coverage
 LIST_WAIT = 30           # s for the upstream to answer the private tools/list
+OUTPUT_WAIT = 3.0        # r0430: s to hand the witness a result (foreign data) before it is forwarded
 CATALOG_ID = "deus-witness-catalog-%d"
 PROGRESS_EVERY = 12.0    # s between notifications/progress while a call waits for the owner (only if the client sent a progressToken)
 HOLD_CAP = 3600          # s, upper bound of DEUS_WITNESS_HOLD_MAX_S (the server keeps an action 900 s or longer anyway)
@@ -73,6 +74,7 @@ class CallState:
         self.token = token          # params._meta.progressToken or None
         self.forwarded = False      # True once the line went to the upstream: a later cancel is the upstream's business
         self.rid = None
+        self.out_rid = None         # r0430: rid of a `pass` call whose result is still reported (server keeps digests)
         self.n = 0                  # progress counter
 
 
@@ -80,13 +82,15 @@ def held_text(url: str, rid: str) -> str:
     return ("Action NOT executed: waiting for the owner's approval.\n"
             "Receipt (rid): %s\n"
             "The owner can approve it at: %s\n"
-            "After the owner has approved, retry the exact same call (same tool, same arguments). Do not change the arguments.") % (rid, url)
+            "After the owner has approved, retry the exact same call (same tool, same arguments). Do not change the arguments.\n"
+            "%s") % (rid, url, NOT_RUN_HOLD)
 
 
 def advisor_text(url: str, rid: str) -> str:
     return ("Held by advisor for owner review at %s. Action NOT executed.\n"
             "Receipt (rid): %s\n"
-            "After the review, retry the exact same call (same tool, same arguments). Do not change the arguments.") % (url, rid)
+            "After the review, retry the exact same call (same tool, same arguments). Do not change the arguments.\n"
+            "%s") % (url, rid, NOT_RUN_HOLD)
 
 
 class Proxy:
@@ -99,6 +103,7 @@ class Proxy:
         self.up = None
         self.out_lock = asyncio.Lock()
         self.inflight = {}   # json id -> rid of an allowed call that has been forwarded (report after the response)
+        self.outq = {}       # r0430: json id -> (rid, arguments) of a forwarded call whose result goes to the witness (digests)
         self.tasks = set()
         self.private = {}    # json id -> future: our own requests to the upstream, answers are not forwarded
         self.started = False
@@ -179,6 +184,7 @@ class Proxy:
             if res.status == "held":
                 return "block", advisor_text(res.approval_url or w.url, res.rid)
             if res.verdict == "pass":
+                st.out_rid = res.rid                # r0430: its result is still reported (digests), never "executed"
                 return "forward", None
             if res.verdict == "allow" and res.status in ("allowed", "approved"):
                 if (res.action or {}).get("args_sha256") != sent_hash:
@@ -195,9 +201,9 @@ class Proxy:
                 return "block", held_text(res.approval_url or w.url, res.rid)
             reason = res.reason if res.verdict == "deny" else {"refused": "APPROVAL_REFUSED", "expired": "RECEIPT_EXPIRED"}.get(res.status, res.reason or res.status)
             if res.status == "refused" or res.reason == "ADVISORY_REJECTED":     # R1 29.10 (0.2.47): the owner said No in Witness: say so
-                return "block", "Blocked by Deus Witness: %s (receipt %s) - refused by the owner in Witness." % (
-                    "APPROVAL_REFUSED" if res.status == "refused" else res.reason, res.rid)
-            return "block", "Blocked by Deus Witness: %s (receipt %s)" % (reason, res.rid)
+                return "block", "Blocked by Deus Witness: %s (receipt %s) - refused by the owner in Witness. %s" % (
+                    "APPROVAL_REFUSED" if res.status == "refused" else res.reason, res.rid, NOT_RUN_DENY)
+            return "block", "Blocked by Deus Witness: %s (receipt %s). %s" % (reason, res.rid, NOT_RUN_DENY)     # r0439
         except AARError as e:
             log("tool=%s AAR rejected: %s" % (name, e))
             return "block", "Blocked by Deus Witness: AAR_%s (receipt %s)" % (e, res.rid if res else "none")
@@ -264,6 +270,9 @@ class Proxy:
             raise CallCancelled()
         if val is not None:
             self.inflight[json.dumps(msg["id"])] = val
+        orid = val if val is not None else getattr(st, "out_rid", None)
+        if orid:
+            self.outq[json.dumps(msg["id"])] = (orid, args)
         if kind == "forward":
             # N-07: forward EXACTLY what was judged (the parsed message re-serialised), not the raw line: a duplicate key could mean another thing upstream
             line = (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "surrogatepass")
@@ -413,7 +422,23 @@ class Proxy:
                         await asyncio.to_thread(self.w.report, rid, ok)
                     except WitnessError as e:
                         log("report failed rid=%s %s" % (rid, e.code))
+                oq = self.outq.pop(json.dumps(msg["id"]), None)
+                if oq is not None and "error" not in msg:
+                    await self._send_output(oq[0], msg.get("result"), oq[1])
             await self.send_client(line.decode("utf-8", "replace").rstrip("\n"))
+
+    async def _send_output(self, rid, result, args) -> None:
+        """r0430: the digests of the links / addresses / account numbers of an upstream tool's result (foreigntok, made here; never the
+        result) minus those of the call's own arguments, to the witness BEFORE the result reaches the agent (its next call is judged
+        knowing them: server rule ESCALATE_FOREIGN_ARG). At most OUTPUT_WAIT s; any failure is logged and ignored (telemetry: the decision
+        was taken before, the result is forwarded either way)."""
+        try:
+            hs, cut = foreigntok.report(result, args)
+            if not hs:
+                return
+            await asyncio.wait_for(asyncio.to_thread(self.w.output, rid, hs, cut), OUTPUT_WAIT)
+        except Exception as e:      # noqa: BLE001
+            log("output not reported rid=%s %s" % (rid, getattr(e, "code", None) or type(e).__name__))
 
     async def run(self) -> int:
         self.up = await asyncio.create_subprocess_exec(*_compat.resolve_command(self.cmd), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

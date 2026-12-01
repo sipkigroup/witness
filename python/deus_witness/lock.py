@@ -34,7 +34,7 @@ import sys
 
 from . import __version__
 
-MATCHER = ("Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|"
+MATCHER = ("Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|"
            "ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*")          # the same matcher as the plugin's hooks.json
 PLACES = {
     "darwin": {"managed": "/Library/Application Support/ClaudeCode/managed-settings.json",

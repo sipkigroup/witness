@@ -1,6 +1,7 @@
 """Checkpoints (Section 9.1): Merkle root over ledger heads + OpenTimestamps anchor INTERFACE ONLY.
 No network, no OTS client is called here: this module only fixes the bytes that would be submitted."""
 import cbor2
+from . import cde
 from .cose import sha256
 
 # RFC 6962 style domain separation
@@ -63,7 +64,7 @@ def checkpoint_payload(ledger_id: bytes, seq: int, head: bytes, t: int, ts_tree_
     m = {"ledger": ledger_id, "seq": seq, "head": head, "t": t}
     if ts_tree_head is not None:
         m["ts_tree_head"] = ts_tree_head
-    return cbor2.dumps(m, canonical=True)
+    return cde.dumps(m)
 
 
 def ots_digest(payload_or_root: bytes) -> bytes:

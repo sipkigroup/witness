@@ -25,8 +25,12 @@ def _uint(x):
 def container(raw):
     """-06 Section 5 -> None if the bundle is a well-formed mr-bundle-0, else the reason (MALFORMED)."""
     try:
+        try:                                        # r0435 (D-2): 6.1 CDE = bytewise key order (RFC 8949 4.2.1), not cbor2's length-first
+            from .aar_ref import cde                # package deus_witness.verify_pack
+        except ImportError:
+            from aar_ref import cde                 # the folder of verify_pack.py / mr_check06.py on sys.path
         b = cbor2.loads(raw)
-        if cbor2.dumps(b, canonical=True) != raw:
+        if cde.dumps(b) != raw:
             return "bundle is not one CDE data item"
     except Exception as e:  # noqa: BLE001
         return "bundle is not CBOR: %s" % type(e).__name__

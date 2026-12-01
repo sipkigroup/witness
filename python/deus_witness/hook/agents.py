@@ -139,6 +139,8 @@ def normalize(ev, agent, env=None):
     else:
         name = ev.get("hook_event_name")
         cwd = ev.get("cwd") or os.getcwd()
+    if agent == "codex":
+        upd["DEUS_WITNESS_AGENT"] = "codex"           # r0427: the hook's facts say how Codex's sandbox is set (codexbox)
     if not e.get("CLAUDE_PROJECT_DIR") and "CLAUDE_PROJECT_DIR" not in upd and agent in ("goose", "codex"):
         upd["CLAUDE_PROJECT_DIR"] = cwd
     if name not in (None, "PreToolUse"):

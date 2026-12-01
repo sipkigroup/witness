@@ -15,12 +15,30 @@ from typing import Any, Optional
 
 import re
 
-import cbor2
-import httpx
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric import ed25519
+
+
+class _LazyCbor2:
+    """r0432: cbor2 (and cryptography, imported in the two functions that verify a signature) load on first use, not with the module:
+    a hook call decided without a signed answer (a local read, a refusal before the witness) never needs them. The first attribute asked
+    for imports cbor2 and puts the real module in its place."""
+
+    def __getattr__(self, name):
+        import cbor2 as m
+        globals()["cbor2"] = m
+        return getattr(m, name)
+
+
+cbor2 = _LazyCbor2()
 
 from . import _compat
+
+
+# r0439 (AGENTDOJO-r0430-RAZBOR-0112.md p. 3: after the first refusal the agent dropped the whole task in 70 % of runs): what every
+# answer to the AGENT says when the call did not run. The person's texts (systemMessage, the question page) do not change.
+NOT_RUN_DENY = "This step was NOT executed. Do not retry it. Continue with the rest of the user's original request."
+NOT_RUN_DENY_RETRY = "This step was NOT executed. Continue with the rest of the user's original request."     # the hint itself says when to retry
+NOT_RUN_HOLD = ("This step was NOT executed yet. Continue with the rest of the user's original request; "
+                "retry this exact call only after the owner approves.")
 
 DEFAULT_URL = "https://witness.sipkigroup.com"
 TYP_AAR = "application/aar-receipt+cbor"
@@ -30,7 +48,7 @@ ALG_EDDSA = -8
 # e.g. a future ML-DSA-65 key) is ALG_UNSUPPORTED -- "cannot check", never accepted, never a crash.
 SIG_ALGS = {32: (ALG_EDDSA,)}
 H_ALG, H_KID, H_TYP = 1, 4, 16
-AGENT_PATHS = ("/v1/actions", "/v1/catalog", "/v1/coverage", "/v1/hook/", "/v1/salt")     # paths that carry the agent key
+AGENT_PATHS = ("/v1/actions", "/v1/catalog", "/v1/coverage", "/v1/hook/", "/v1/salt", "/v1/exec/")     # paths that carry the agent key (r0423: + /v1/exec/)
 
 
 class WitnessError(Exception):
@@ -117,7 +135,8 @@ def _pub_bytes(pub) -> bytes:
 
 def _kid(pub: bytes) -> bytes:
     """COSE Key Thumbprint (RFC 9679) of an Ed25519 key."""
-    return hashlib.sha256(cbor2.dumps({1: 1, -1: 6, -2: pub}, canonical=True)).digest()
+    from . import cde                         # r0435: Section 6.1 CDE (bytewise key order), loaded on first use like cbor2
+    return hashlib.sha256(cde.dumps({1: 1, -1: 6, -2: pub})).digest()
 
 
 _TOOLMAP_KEY = "toolmap_sha256"
@@ -133,7 +152,8 @@ def cbor_form(x):
 
 
 def request_hash(action: dict) -> bytes:
-    return hashlib.sha256(cbor2.dumps(cbor_form(dict(action)), canonical=True)).digest()
+    from . import cde
+    return hashlib.sha256(cde.dumps(cbor_form(dict(action)))).digest()
 
 
 def verify_aar(aar_bytes: Optional[bytes], witness_pub, expect_request: dict, now: Optional[int] = None,
@@ -141,6 +161,8 @@ def verify_aar(aar_bytes: Optional[bytes], witness_pub, expect_request: dict, no
     """Check a receipt (AAR, COSE_Sign1 Ed25519) against the pinned witness key and `expect_request` (the action map the SERVER returned; whether that is the call you sent is checked by Witness.check(sent=...), R-09).
     Returns the AAR map; raises AARError(code). Checks: structure, typ, alg/kid, signature, decision == allow,
     binding_request_hash == SHA-256(CDE(expect_request)), not expired, optional audience."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import ed25519
     if not aar_bytes:
         raise AARError("NO_RECEIPT")
     pub = _pub_bytes(witness_pub)
@@ -149,14 +171,11 @@ def verify_aar(aar_bytes: Optional[bytes], witness_pub, expect_request: dict, no
         if not (isinstance(t, cbor2.CBORTag) and t.tag == 18 and isinstance(t.value, list) and len(t.value) == 4):
             raise ValueError
         pb, _un, payload, sig = t.value
-        if not (isinstance(pb, bytes) and isinstance(payload, bytes) and isinstance(sig, bytes)):
-            raise ValueError
-        prot = _plain(cbor2.loads(pb))
-        if cbor2.dumps(prot, canonical=True) != pb:
-            raise ValueError
-        aar = _plain(cbor2.loads(payload))
-        if cbor2.dumps(aar, canonical=True) != payload:
-            raise ValueError
+        if not (isinstance(pb, bytes) and isinstance(payload, bytes) and isinstance(sig, bytes)) or _un != {}:
+            raise ValueError                  # r0435 (D-1, -06 6.2 M05): the unprotected header MUST be the empty map
+        from . import cde
+        prot = _plain(cde.check(pb))          # r0435 (D-2/D-3/D-6): CDE with bytewise key order, no tags, bounded nesting
+        aar = _plain(cde.check(payload))
     except AARError:
         raise
     except Exception:
@@ -171,7 +190,7 @@ def verify_aar(aar_bytes: Optional[bytes], witness_pub, expect_request: dict, no
         raise AARError("ALG_MISMATCH")
     try:
         ed25519.Ed25519PublicKey.from_public_bytes(pub).verify(
-            sig, cbor2.dumps(["Signature1", pb, b"", payload], canonical=True))
+            sig, cde.dumps(["Signature1", pb, b"", payload]))
     except (InvalidSignature, ValueError):
         raise AARError("SIGNATURE_INVALID")
     try:
@@ -194,14 +213,16 @@ TYP_STATEMENT = "application/dw-hook-judge+cbor"       # 0.2.17 (R9-01): the wit
 
 def open_signed(data: bytes, witness_pub, typ: str) -> bytes:
     """0.2.16: a COSE_Sign1 of the witness of type `typ` (e.g. the fingerprint list) -> its payload; AARError(code) otherwise."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import ed25519
     pub = _pub_bytes(witness_pub)
     try:
         t = _plain(cbor2.loads(data))
         if not (isinstance(t, cbor2.CBORTag) and t.tag == 18 and isinstance(t.value, list) and len(t.value) == 4):
             raise ValueError
         pb, _un, payload, sig = t.value
-        if not (isinstance(pb, bytes) and isinstance(payload, bytes) and isinstance(sig, bytes)):
-            raise ValueError
+        if not (isinstance(pb, bytes) and isinstance(payload, bytes) and isinstance(sig, bytes)) or _un != {}:
+            raise ValueError                  # r0435 (D-1, M05): the unprotected header MUST be the empty map
         prot = _plain(cbor2.loads(pb))
     except Exception:
         raise AARError("MALFORMED")
@@ -212,7 +233,8 @@ def open_signed(data: bytes, witness_pub, typ: str) -> bytes:
     if prot.get(H_ALG) not in SIG_ALGS[len(pub)]:
         raise AARError("ALG_MISMATCH")
     try:
-        ed25519.Ed25519PublicKey.from_public_bytes(pub).verify(sig, cbor2.dumps(["Signature1", pb, b"", payload], canonical=True))
+        from . import cde
+        ed25519.Ed25519PublicKey.from_public_bytes(pub).verify(sig, cde.dumps(["Signature1", pb, b"", payload]))
     except (InvalidSignature, ValueError):
         raise AARError("SIGNATURE_INVALID")
     return payload
@@ -316,13 +338,181 @@ def _default_pin_path() -> str:
     return os.path.join(base, "witness.json")
 
 
+def _sys_proxies() -> dict:
+    """The system proxy settings urllib.request.getproxies() falls back to (macOS: _scproxy; Windows: the registry); {} elsewhere."""
+    if sys.platform == "darwin":
+        from _scproxy import _get_proxies
+        return _get_proxies() or {}
+    if os.name == "nt":
+        from urllib.request import getproxies
+        return getproxies() or {}
+    return {}
+
+
+def _proxy_in_effect() -> bool:
+    """r0432: could httpx (trust_env, no transport) send through a proxy? httpx mounts one for an http / https / all entry of
+    urllib.request.getproxies(): the *_proxy environment variables, or when there are none, the system settings. This answers True for
+    a superset of that (any non-empty http_proxy / https_proxy / all_proxy in any case, or such an entry in the system settings), and then
+    the hook keeps httpx: slower, never a different route. (Not urllib.request itself: its import cost 4 ms per call.)"""
+    for k, v in os.environ.items():
+        if v and k.lower() in ("http_proxy", "https_proxy", "all_proxy"):
+            return True
+    try:
+        p = _sys_proxies()
+    except Exception:          # noqa: BLE001  cannot tell: keep httpx
+        return True
+    return any(p.get(k) for k in ("http", "https", "all"))
+
+
+class _StdResponse:
+    __slots__ = ("status_code", "headers", "content")
+
+    def __init__(self, status_code, headers, content):
+        self.status_code, self.headers, self.content = status_code, headers, content
+
+    def json(self):
+        return json.loads(self.content)            # as httpx Response.json()
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+
+class _StdHTTP:
+    """r0432: the hook's HTTP/1.1 client on the standard library, in place of httpx.Client (whose import cost 50 ms per hook process).
+    What stays as with httpx.Client(base_url, timeout) without a proxy: TLS through ssl.create_default_context with httpx's CA choice
+    (SSL_CERT_FILE, else SSL_CERT_DIR, else certifi), hostname check and CERT_REQUIRED, ALPN http/1.1; the connect timeout (connect_timeout
+    when set, capped by the request's) and the read / write timeout per socket operation; no redirects followed; one kept-alive connection,
+    dropped and opened again when the server closed it while idle (httpcore's is_readable check) -- never a resend after a request went
+    out; the JSON body as httpx encodes it (ensure_ascii=False, compact, allow_nan=False); errors as WitnessError(0, "NETWORK", the name
+    httpx gives the same failure: ConnectError / ConnectTimeout / WriteError / WriteTimeout / ReadError / ReadTimeout /
+    RemoteProtocolError), which offline.py reads (a name ending in Timeout = slow, "Connect" = the connect phase)."""
+
+    def __init__(self, base_url: str, timeout: float, connect_timeout: Optional[float] = None):
+        from urllib.parse import urlsplit
+        u = urlsplit(base_url)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            raise WitnessError(0, "NETWORK", "UnsupportedProtocol")
+        self.scheme, self.host = u.scheme, u.hostname
+        self.port = u.port or (443 if u.scheme == "https" else 80)
+        self.prefix = u.path.rstrip("/")
+        self.timeout, self.connect_timeout = timeout, connect_timeout
+        self._conn = None
+        self._ctx = None
+
+    def _context(self):
+        if self._ctx is None:
+            import ssl
+            if os.environ.get("SSL_CERT_FILE"):
+                ctx = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+            elif os.environ.get("SSL_CERT_DIR"):
+                ctx = ssl.create_default_context(capath=os.environ["SSL_CERT_DIR"])
+            else:
+                import certifi
+                ctx = ssl.create_default_context(cafile=certifi.where())
+            ctx.set_alpn_protocols(["http/1.1"])
+            self._ctx = ctx
+        return self._ctx
+
+    def _open(self, connect_t):
+        import http.client
+        if self.scheme == "https":
+            c = http.client.HTTPSConnection(self.host, self.port, timeout=connect_t, context=self._context())
+        else:
+            c = http.client.HTTPConnection(self.host, self.port, timeout=connect_t)
+        c.connect()
+        return c
+
+    def _stale(self) -> bool:
+        import select
+        sock = getattr(self._conn, "sock", None)
+        if sock is None:
+            return True
+        try:
+            if hasattr(sock, "pending") and sock.pending():
+                return True
+            r, _, _ = select.select([sock], [], [], 0)
+            return bool(r)                 # readable while idle = closed by the server (or junk): not reused
+        except (OSError, ValueError):
+            return True
+
+    def close(self):
+        c, self._conn = self._conn, None
+        if c is not None:
+            try:
+                c.close()
+            except Exception:      # noqa: BLE001
+                pass
+
+    def request(self, method: str, path: str, headers: Optional[dict] = None, json: Any = None, params: Optional[dict] = None,
+                timeout: Optional[float] = None) -> _StdResponse:
+        import http.client
+        import socket
+        from urllib.parse import urlencode
+        t = self.timeout if timeout is None else timeout
+        ct = t if self.connect_timeout is None else min(float(self.connect_timeout), float(t))
+        target = self.prefix + path + ("?" + urlencode(params) if params else "")
+        h = {"Accept": "*/*", "Connection": "keep-alive", "User-Agent": "deus-witness-hook"}
+        body = None
+        if json is not None:
+            body = _json_dumps(json, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        if self._conn is not None and self._stale():
+            self.close()
+        if self._conn is None:
+            try:
+                self._conn = self._open(ct)
+            except (socket.timeout, TimeoutError):
+                self.close()
+                raise WitnessError(0, "NETWORK", "ConnectTimeout")
+            except (OSError, http.client.HTTPException):
+                self.close()
+                raise WitnessError(0, "NETWORK", "ConnectError")
+        c = self._conn
+        try:
+            c.sock.settimeout(t)
+            c.request(method, target, body=body, headers=h)
+        except (socket.timeout, TimeoutError):
+            self.close()
+            raise WitnessError(0, "NETWORK", "WriteTimeout")
+        except (OSError, http.client.HTTPException):
+            self.close()
+            raise WitnessError(0, "NETWORK", "WriteError")
+        try:
+            r = c.getresponse()
+            data = r.read()
+        except (socket.timeout, TimeoutError):
+            self.close()
+            raise WitnessError(0, "NETWORK", "ReadTimeout")
+        except http.client.HTTPException:
+            self.close()
+            raise WitnessError(0, "NETWORK", "RemoteProtocolError")
+        except OSError:
+            self.close()
+            raise WitnessError(0, "NETWORK", "ReadError")
+        enc = (r.headers.get("content-encoding") or "").strip().lower()
+        if enc in ("gzip", "deflate"):             # not asked for (no Accept-Encoding): decoded anyway, as httpx would
+            import zlib
+            try:
+                data = zlib.decompress(data, 16 + zlib.MAX_WBITS if enc == "gzip" else zlib.MAX_WBITS)
+            except zlib.error:
+                raise WitnessError(0, "NETWORK", "DecodingError")
+        if r.will_close:
+            self.close()
+        return _StdResponse(r.status, r.headers, data)
+
+
+_json_dumps = json.dumps
+
+
 class Witness:
     """Witness(url, key). Sync client. verify=True: every `allow` AAR is checked against the pinned witness key
     (pinned at first use in ~/.config/deus-witness/witness.json; change => WitnessKeyChanged)."""
 
     def __init__(self, url: Optional[str] = None, key: Optional[str] = None, *, verify: bool = True,
                  pin_path: Optional[str] = None, timeout: float = 30.0, transport: Optional[httpx.BaseTransport] = None,
-                 pin_new: bool = True, connect_timeout: Optional[float] = None):
+                 pin_new: bool = True, connect_timeout: Optional[float] = None, stdlib: bool = False):
         self.url = (url or os.environ.get("DEUS_WITNESS_URL") or DEFAULT_URL).rstrip("/")
         self.args_v = 2 if os.environ.get("DEUS_WITNESS_ARGS_V") == "2" else 1     # r0269: X-DW-Args-V opt-in (server r0269+)
         self.pin_new = pin_new           # 0.2.32 (K1): False = a URL without a pin is refused (WitnessNotPinned), not pinned at first use
@@ -332,7 +522,14 @@ class Witness:
         # 0.2.63 (ISPYTANIE-PERED-LYUDMI-1211 Н1): a separate, short connect timeout (a black hole or a dead host is known in seconds, not
         # after the whole read timeout); None = one timeout for everything, as before
         self.connect_timeout = connect_timeout
-        self._http = httpx.Client(base_url=self.url, timeout=self._timeout(timeout), transport=transport)
+        # r0432 (speed: `import httpx` cost the hook 50 ms of its ~150): stdlib=True (the hook asks for it) talks HTTP/1.1 through http.client
+        # (_StdHTTP: the same TLS -- certifi or SSL_CERT_FILE / SSL_CERT_DIR, hostname check --, the same timeouts, no redirects, the same
+        # httpx error names); a transport passed in, or a proxy in effect (environment or system settings), keeps httpx exactly as before
+        if stdlib and transport is None and not _proxy_in_effect():
+            self._http = _StdHTTP(self.url, timeout, connect_timeout)
+        else:
+            import httpx
+            self._http = httpx.Client(base_url=self.url, timeout=self._timeout(timeout), transport=transport)
         self._pub: Optional[bytes] = None
         self._pub_from_pin = False       # 0.2.63: the key was taken from the pin file (no GET /v1/witness); see judge_statement
         self._salt: Any = False          # False = not asked yet; None = the server uses the bare SHA-256; bytes = the account salt
@@ -347,6 +544,9 @@ class Witness:
         self.busy_last: Optional[WitnessError] = None
 
     def _timeout(self, t):
+        if isinstance(getattr(self, "_http", None), _StdHTTP):
+            return t                                     # _StdHTTP splits connect / read itself
+        import httpx
         if self.connect_timeout is None or isinstance(t, httpx.Timeout):
             return t
         return httpx.Timeout(t, connect=min(float(self.connect_timeout), float(t)))
@@ -393,10 +593,14 @@ class Witness:
                 pause = min(pause * 2, 0.8)
 
     def _call_once(self, method, path, headers, kw) -> Any:
-        try:
-            r = self._http.request(method, path, headers=headers, **kw)
-        except httpx.HTTPError as e:
-            raise WitnessError(0, "NETWORK", type(e).__name__)
+        if isinstance(self._http, _StdHTTP):
+            r = self._http.request(method, path, headers=headers, **kw)      # raises WitnessError(0, "NETWORK", <httpx's name>) itself
+        else:
+            import httpx
+            try:
+                r = self._http.request(method, path, headers=headers, **kw)
+            except httpx.HTTPError as e:
+                raise WitnessError(0, "NETWORK", type(e).__name__)
         if r.status_code >= 400:
             ra = None
             try:
@@ -649,16 +853,59 @@ class Witness:
             self.check(res, sent=sent)
         return res
 
+    def exec_claim(self, rid: str, session=None) -> str:
+        """r0423: the one-time signed receipt of a call the person approved once (POST /v1/exec/claim) -> receipt_b64; WitnessError otherwise.
+        r0423b: session = this executor's Claude Code session (its own environment): the server refuses the approval of another session."""
+        return self._call("POST", "/v1/exec/claim", json=dict({"rid": rid}, **({"session": session} if session else {})))["receipt_b64"]
+
+    def exec_done(self, receipt_id: str, deps: dict) -> dict:
+        """r0423b: the sha256 of the files the approved run read -> anchored by the server if not anchored yet (POST /v1/exec/done)."""
+        return self._call("POST", "/v1/exec/done", json={"receipt_id": receipt_id, "deps": deps})
+
     def present(self, rid: str) -> dict:
         return self._call("POST", "/v1/actions/%s/present" % rid, json={})
 
+    def present_many(self, rids: list) -> list:
+        """r0433 (а): POST /v1/actions/present-many (a witness that said `present_many` in its judge answer): the same consumption as
+        present() of each rid in order, in ONE request. -> the answers of the rids presented, in order: every one but the last accepted;
+        fewer than asked only when the last one was not accepted. A rid the witness failed on raises the WitnessError the single request
+        would have raised (the ones before it were consumed, as in the loop of single requests)."""
+        rids = list(rids)
+        r = self._call("POST", "/v1/actions/present-many", json={"rids": rids})
+        res = r.get("results") if isinstance(r, dict) else None
+        if not isinstance(res, list) or not 0 < len(res) <= len(rids) or not all(isinstance(x, dict) for x in res):
+            raise WitnessError(200, "BAD_RESPONSE")
+        out = []
+        for k, x in enumerate(res):
+            last = k == len(res) - 1
+            if "error" in x:
+                e = x["error"] if isinstance(x["error"], dict) else {}
+                if not last:
+                    raise WitnessError(200, "BAD_RESPONSE")
+                st = e.get("status")
+                raise WitnessError(st if isinstance(st, int) and not isinstance(st, bool) else 0, str(e.get("code", "HTTP_ERROR")), str(e.get("detail", "")))
+            if (x.get("result") != "accept") != last and not (last and len(res) == len(rids)):
+                raise WitnessError(200, "BAD_RESPONSE")            # stopped early on an accepted one / went on after a refusal
+            out.append(x)
+        return out
+
     def report(self, rid: str, executed: bool) -> dict:
         return self._call("POST", "/v1/actions/%s/report" % rid, json={"executed": bool(executed)})
+
+    def output(self, rid: str, tokens: list, cut: bool = False) -> dict:
+        """r0430: the sha256 digests (deus_witness.foreigntok, made here; never the output itself) of the links, addresses and account
+        numbers the output of the judged call `rid` carried -> the server remembers them for its rule ESCALATE_FOREIGN_ARG (server r0430+)."""
+        return self._call("POST", "/v1/actions/%s/output" % rid, json={"tokens": list(tokens), "cut": bool(cut)})
 
     def hook_drift(self, fact: dict) -> dict:
         """r0394e: POST /v1/hook/drift -- an Edit / Write landed differently from what the witness judged (path, hashes, kind of file;
         never the file's text) -> {"v": 1, "cls": kind of place, "ask_next": the agent's next call is asked}."""
         return self._call("POST", "/v1/hook/drift", json=fact)
+
+    def hook_effect(self, body: dict) -> dict:
+        """r0442: POST /v1/hook/effect -- what a shell command changed in the places the witness's list names (paths and digests, never
+        a file) -> {"v": 1, "ask_next": the agent's next call is asked, "cls": {path: kind of place}}."""
+        return self._call("POST", "/v1/hook/effect", json=body)
 
     # ---- 0.2.16: the thin Claude Code hook ----
     def hook_judge(self, body: dict) -> dict:

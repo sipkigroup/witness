@@ -983,6 +983,7 @@ def _second_pass(wq, org, entries, principal, entry):
     import cbor2
     import wa_profile as wa
     from aar_ref.state import approval_payload, ceiling_payload, revocation_payload
+    from aar_ref import cde
     ch, rp = org["chain"], _rp(entry)
     pols = [cbor2.loads(pb) for pb, _, _ in ch]
     pinned = wa.thumbprint(bytes.fromhex(entry["pub"]))
@@ -1003,7 +1004,7 @@ def _second_pass(wq, org, entries, principal, entry):
             if e["type"] == "MANDATE":
                 pm = b["mandate"]
                 mandates[pm.get("id")] = pm
-                typ, pay = wa.TYP_MANDATE, cbor2.dumps(pm, canonical=True)
+                typ, pay = wa.TYP_MANDATE, cde.dumps(pm)          # r0435 (D-2): 6.1 CDE
             elif e["type"] == "CEILING":
                 typ, pay = wa.TYP_CEILING, ceiling_payload(principal, b["id"], b["amount"], b["currency"], b["window_s"])
             elif e["type"] == "REVOCATION":

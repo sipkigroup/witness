@@ -463,6 +463,10 @@ def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False
         print(_hosts_line(cmd), file=out)
     print(KEEPS + " " + LIMIT, file=out)
     new = strict_settings(cur, DEFAULT_HOSTS, env, plat=plat, homes=_homes(plat))
+    hs2, cf_ = cred_cut(new, DEFAULT_HOSTS, (), env)    # r0417: the same hosts --setup-strict will write
+    if list(hs2) != list(DEFAULT_HOSTS):
+        new = strict_settings(cur, hs2, env, plat=plat, homes=_homes(plat))
+        print(CUT_LINE % (", ".join(h for h in DEFAULT_HOSTS if h not in hs2), ", ".join(str(x)[:60] for x in cf_[:3])), file=out)
     print("It changes %s (for all your projects; a backup is kept; undo: %s --undo-strict in your terminal):" % (p, cmd), file=out)
     if full:
         print("\n".join(_diff(p, cur, new)), file=out)
@@ -476,11 +480,45 @@ def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False
     return st
 
 
-def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None, weaker=False, problems=None) -> int:
+def cred_cut(new, hosts, asked=(), env=None):
+    """r0417 (живой L3 fc48e2b, 28.11: 385 вопросов на 1626 вызовов полосы A, все из-за sbx_open): the write hosts of the default list
+    (github.com, registry.npmjs.org: write_hosts) that quiet mode must NOT list, because a credential the agent's commands can use is
+    on this machine (the same scan the session's fact makes: sandbox_fact.cred_files over the new denyRead, the home's checkouts too).
+    Law "what leaves": a listed write host + a usable credential = code in the sandbox can publish in the person's name, so the witness
+    (sandbox.write_open) takes the strict fact from every line that runs code and asks it -- quiet mode was on paper only. Without the
+    write host the credential has nowhere to go (the kernel / proxy refuse the host): the strict fact holds and nothing new leaves. The
+    read hosts stay (codeload / raw / objects.githubusercontent, pypi.org, files.pythonhosted.org). A host the person named with --host
+    (`asked`) is kept: that is their choice, and _cred_places says what it costs. -> (hosts to list, [credential places found])."""
+    hs = list(hosts or ())
+    cut = [h for h in sandbox_fact.write_hosts(hs) if h in DEFAULT_HOSTS and h not in (asked or ())]
+    if not cut:
+        return hs, []
+    try:
+        e = os.environ if env is None else env
+        home = e.get("HOME") or os.path.expanduser("~")
+        sb = new.get("sandbox") if isinstance(new, dict) and isinstance(new.get("sandbox"), dict) else {}
+        deny = [os.path.expanduser(d) if d.startswith("~") else d for d in ((sb.get("filesystem") or {}).get("denyRead") or [])
+                if isinstance(d, str)]
+        proj = e.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        cf = sandbox_fact.cred_files(os.path.realpath(proj), home, dict(e), deny=deny, scan_home=True)
+    except Exception:      # noqa: BLE001  the scan failed: keep the write hosts out (fail closed: nothing can leave to them)
+        cf = ["(the credential scan failed)"]
+    if not cf:
+        return hs, []
+    return [h for h in hs if h not in cut], list(cf)
+
+
+CUT_LINE = ("Not listed: %s -- a credential the agent's commands could use is on this machine (%s), so with those hosts open code in the "
+            "sandbox could publish in your name and Witness would ask about every command that runs code. Without them nothing can "
+            "leave there: quiet mode stays on. Inside the sandbox `git fetch` from github.com and `npm install` then fail; to list them "
+            "anyway: --host github.com --host registry.npmjs.org (Witness then asks about code while that credential is reachable).")
+
+
+def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None, weaker=False, problems=None, asked=()) -> int:
     """hosts None = DEFAULT_HOSTS; extra names come from --host. show=False: the change was just shown (the terminal's yes), not again.
     full (0.2.61): the whole diff (default: only for a dry run, the explicit "show me the change"); else the short list (summary).
     weaker (r0268, --weaker-nested): Linux only, sandbox.enableWeakerNestedSandbox -- said as a weakening. problems: linux_problems' test
-    arguments."""
+    arguments. asked (r0417): the names the person gave with --host (never cut by cred_cut)."""
     p = settings_path(env)
     plat = _platform(platform)
     if plat == "wsl1" or plat not in ("darwin",) + LINUX_FAMILY:
@@ -508,9 +546,14 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
               "port). Nothing changed." % ", ".join(bad[:3]), file=sys.stderr)
         return 1
     new = strict_settings(cur, hs, env, plat=plat, weaker=weaker, homes=_homes(plat))
+    hs2, cf_ = cred_cut(new, hs, asked, env)            # r0417: no write host while a usable credential is on this machine
+    if hs2 != hs:
+        new = strict_settings(cur, hs2, env, plat=plat, weaker=weaker, homes=_homes(plat))
     diff = _diff(p, cur, new)
+    cut_ = [h for h in hs if h not in hs2]
     if not diff:
         print("already strict: %s" % p)
+        _cred_places(new, env, plat)
         return 0
     if weaker:
         print("WEAKER SANDBOX (--weaker-nested): sandbox.enableWeakerNestedSandbox lets the agent's commands see every process of this "
@@ -518,6 +561,8 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
     if show:
         print(QUIET_LINE)
         print(KEEPS + " " + LIMIT)
+        if cut_:
+            print(CUT_LINE % (", ".join(cut_), ", ".join(str(x)[:60] for x in cf_[:3]) + (" ..." if len(cf_) > 3 else "")))
         # 0.2.61 (r0263): the terminal's yes reads the short list; --dry-run (the explicit "show me") prints the whole diff
         print("\n".join(diff if (not write if full is None else full) else
                         summary(cur, new) + ["The exact change, line by line: deus-witness-hook --setup-strict --dry-run"]))
@@ -541,7 +586,38 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
     print("written: %s (backup: %s; undo: deus-witness-hook --undo-strict)" % (p, bak if os.path.exists(bak) else "none, the file was new"))
     print("Quiet mode starts with your NEXT Claude Code session: /exit, then start claude again (the witness treats a session whose "
           "settings changed as not strict).")
+    _cred_places(new, env, plat)
     return 0
+
+
+def _cred_places(new, env=None, plat=None, out=None):
+    """r0406 («сначала сами» 0.2.182 п.1): --setup-strict said "Quiet mode..." and kept silent that the witness would keep it OFF:
+    a token in a readable file (another checkout's .git/config) or a credential helper it cannot see into. Names the places found
+    (names only, never a value), with the same scan the session's fact makes. Never raises."""
+    out = out or sys.stdout
+    try:
+        e = os.environ if env is None else env
+        home = e.get("HOME") or os.path.expanduser("~")
+        sb = new.get("sandbox") if isinstance(new, dict) and isinstance(new.get("sandbox"), dict) else {}
+        net = sb.get("network") if isinstance(sb.get("network"), dict) else {}
+        doms = [d for d in (net.get("allowedDomains") or []) if isinstance(d, str)]
+        if not sandbox_fact.write_hosts(doms):
+            return
+        deny = [os.path.expanduser(d) if d.startswith("~") else d for d in ((sb.get("filesystem") or {}).get("denyRead") or [])
+                if isinstance(d, str)]
+        proj = e.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        cf = sandbox_fact.cred_files(os.path.realpath(proj), home, dict(e), deny=deny, scan_home=True)
+        if not cf:
+            return
+        print("QUIET MODE STAYS OFF while the agent's commands can use these credentials (Witness then asks every command that runs code):",
+              file=out)
+        for x in cf[:12]:
+            print("  - " + str(x), file=out)
+        if len(cf) > 12:
+            print("  ... %d more: deus-witness-hook --doctor" % (len(cf) - 12), file=out)
+        print("Remove each one (or keep it out of the sandbox with sandbox.filesystem.denyRead), then start a new session.", file=out)
+    except Exception:      # noqa: BLE001  a hint only
+        return
 
 
 # ---- 0.2.60 (r0263): when the session-start reminder may show ------------------------------------------------------------------------

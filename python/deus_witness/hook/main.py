@@ -67,6 +67,7 @@ parents, and paths built from the words of the tool_input; any other question is
                                                 plugin as Claude Code registered it, the agent key); exit 1 if not or if
                                                 it cannot tell
   deus-witness-hook --session-start             for a SessionStart hook: a loud warning when the hook can be bypassed
+  deus-witness-hook --session-end               for a SessionEnd hook: tells the witness the session ended (no silence alarm for it)
   deus-witness-hook --session-start --agent codex   the same for Codex: a reminder that only a hook trusted in /hooks protects
   deus-witness-hook --trust URL                 pin the key of another witness (asks you to type yes; a terminal only)
   deus-witness-hook --undo PATH [--list]        0.2.58: put back the shadow copy kept before the agent wrote PATH outside the project
@@ -94,8 +95,8 @@ import time
 from .. import __version__, _compat, links
 from . import quietfacts  # noqa: E402  r0393s: facts only (a token in a cache file; git's executable mode of a deleted path)
 from . import cfgkeys  # noqa: E402  r0392k: a fact only (does an Edit change what an agent's config starts), the server decides
-from . import archlinks, editcheck, envmask, failsafe, fingerprint, gitref, localread, mask, offline, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
-from ..client import AARError, ActionResult, Witness, WitnessError, WitnessKeyChanged, WitnessNotPinned, args_sha256, busy, request_sha256
+from . import archlinks, editcheck, effectcheck, envmask, netproxy, rocontain, failsafe, fingerprint, gitref, localread, mask, offline, outrep, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
+from ..client import NOT_RUN_DENY, NOT_RUN_DENY_RETRY, AARError, ActionResult, Witness, WitnessError, WitnessKeyChanged, WitnessNotPinned, args_sha256, busy, request_sha256
 from .form import default_form
 from .messages import LOCAL
 
@@ -106,7 +107,9 @@ ENV_KEYS = ("CLAUDE_PROJECT_DIR", "HOME", "DEUS_WITNESS_EXEC_SCAN", "TMPDIR")   
 MAX_ROUNDS = 8                 # fact rounds per call; the witness asks what its classifier needs (usually one round, two with a project scan)
 MAX_ASKED = 4096               # paths answered per round
 # 0.2.43 (server 0.2.43b): "preview" = answers need.preview (a changed executed file's masked text), "final" = marks its last long poll
-CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1", "runfile"]}   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
+CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1", "runfile", "copysha", "runfile2", "gitcredh", "effect", "rocontain"]}   # effect: r0442 (effectcheck.py)   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
+if str(os.environ.get("DEUS_WITNESS_NETWATCH", "")).strip().lower() in ("1", "on", "yes", "true"):
+    CLIENT["caps"].append("netwatch")     # r0444 (П3, netproxy.py): opt-in -- every allowed line's network only through the witness's proxy
 PREVIEW_MAX = 4096             # characters of a previewed file (the witness shows them; secrets masked here first, mask.py)
 MAX_PREVIEWS = 8
 HINTS = {k: v[1] for k, v in LOCAL.items() if v[0] == "deny"}
@@ -617,7 +620,30 @@ def version_warnings(env, latest=None):
     return w
 
 
-def session_warnings(project, env=None, transport=None, timeout=5.0):
+def session_end(ev, env=None, transport=None, timeout=5.0):
+    """r0414e: SessionEnd (plugin hooks.json): tell the witness this Claude Code session has ended, so its silence watch does not take a
+    chat-only session that ended for a hook that went quiet. Only to the witness judge() would use (the key file's, or a pinned one), with
+    the agent key and the session id Claude Code gave. -> True when the witness answered. Never raises, never prints."""
+    try:
+        sid = ev.get("session_id") if isinstance(ev, dict) else None
+        if not isinstance(sid, str) or not 0 < len(sid) <= 128:
+            return False
+        s = Settings(env)
+        if not s.key or s.url_conflict or not s.url:
+            return False
+        w = Witness(s.url, s.key, verify=False, timeout=timeout, pin_new=False, stdlib=True, **({"transport": transport} if transport is not None else {}))
+        try:
+            if not (s.file_url == w.url or w.url in w._read_pins()):
+                return False
+            r = w._call("POST", "/v1/hook/session-end", json={"v": 1, "session_id": sid})
+            return isinstance(r, dict)
+        finally:
+            w.close()
+    except Exception:      # noqa: BLE001  an older witness (404), unreachable: nothing to do, the session is over
+        return False
+
+
+def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=None):
     """0.2.57 (friction 03.11): SessionStart, a configured hook: say LOUDLY what will make this session ask or refuse, each with one fix:
       - the key is a trial key `deus-witness try` made for another folder (its mandate then covers that folder, not this one);
       - the signed mandate does not cover this folder (every Write / Edit here is refused, RESOURCE);
@@ -633,7 +659,7 @@ def session_warnings(project, env=None, transport=None, timeout=5.0):
         warn = []
         st = None
         try:
-            w = Witness(s.url, s.key, verify=False, timeout=timeout, pin_new=False, **({"transport": transport} if transport is not None else {}))
+            w = Witness(s.url, s.key, verify=False, timeout=timeout, pin_new=False, stdlib=True, **({"transport": transport} if transport is not None else {}))
             try:
                 pins = w._read_pins()
                 if s.file_url == w.url or w.url in pins:
@@ -642,7 +668,14 @@ def session_warnings(project, env=None, transport=None, timeout=5.0):
                         q["project"] = pj
                     if isinstance(e.get("DEUS_WITNESS_PLUGIN_VERSION"), str):
                         q["plugin"] = e["DEUS_WITNESS_PLUGIN_VERSION"][:32]
+                    if isinstance(session_id, str) and 0 < len(session_id) <= 128:
+                        q["session"] = session_id      # r0414e: the session SessionEnd will close (server: silence watch)
                     st = w._call("GET", "/v1/hook/status", params=q)
+                    try:                          # r0433 (б): the signed list (its "ahead" facts save a round on Write / Edit) at the
+                        if w.url in pins and w.use_pin() and w.scan_list(cached_only=True) is None:     # session's start, once, not on a call
+                            w.scan_list()
+                    except Exception:      # noqa: BLE001  no list: the calls ask as before
+                        pass
             finally:
                 w.close()
         except Exception:      # noqa: BLE001  an older witness (404), unreachable: what the key file says only
@@ -676,6 +709,14 @@ def session_warnings(project, env=None, transport=None, timeout=5.0):
             warn.append("your Witness rules do NOT cover this folder (%s%s), so the agent cannot save files here. Fix: run /deus-witness:try "
                         "in this folder (or %s), or add this folder on %s/mandate.html" % (pj, ("; they were made for %s" % trial_other) if trial_other else "",
                                                                                          fix_try, s.url))
+        # r0414: the agent is frozen in Witness (server: GET /v1/hook/status "frozen"): said at the start, not found out on the first refusal
+        if st.get("frozen") is True:
+            if st.get("frozen_kind") == "auto":
+                warn.append("this agent was FROZEN automatically after a flood of unanswered approval requests: only what your signed rules allow "
+                            "by itself runs. Fix: answer the waiting requests and unfreeze it on %s/app.html" % s.url)
+            else:
+                warn.append("this agent is FROZEN in Witness: all its calls are refused, even reading a file. Fix: the owner unfreezes it on "
+                            "%s/app.html" % s.url)
         n = st.get("notify")
         # 0.2.61 (r0263, L3 З3): "no notification channel ... Add to Home Screen" was said to a TRIAL account (which has none by design: the
         # question opens in the browser on this computer) and read as a fault. Said only when a question would really reach nobody: a
@@ -714,11 +755,16 @@ def quiet_hint(project, env=None, platform=None) -> str | None:
             return QUIET_OFF if strict.hint_due(e) else None
         if st != "on":
             return None
-        why = sandbox_fact.strict_reasons(sandbox_fact.fact({}, os.path.realpath(project) if project else None, env=dict(e)),
-                                          e.get("HOME") or os.path.expanduser("~"))
+        f = sandbox_fact.fact({}, os.path.realpath(project) if project else None, env=dict(e))
+        why = sandbox_fact.strict_reasons(f, e.get("HOME") or os.path.expanduser("~"))
         if why:
             return ("Deus Witness: quiet mode is set but not in effect in this session (%s); start a new Claude Code session, or see "
                     "deus-witness-hook --doctor." % why[0][:160])
+        cred = sandbox_fact.cred_line(f)
+        if cred:
+            # r0406 («сначала сами» 0.2.182 п.1): set, every key in place, and still every command asked -- the witness keeps quiet mode
+            # off while code in the sandbox can use a credential (server sandbox.cred_closed); the person was never told why
+            return "Deus Witness: quiet mode is off: %s." % cred
         return None
     except Exception:      # noqa: BLE001  a hint only
         return None
@@ -800,7 +846,9 @@ def deny(code: str, rid: str | None = None, detail: str = "", texts: dict | None
         text += " %s" % (detail.rstrip(".") if hint is None else detail)
     if hint:
         text += ". " + hint
-    out = decision("deny", text + ". Do not try to reach the same effect another way.")
+    # r0439: the agent is told the step did not run and to go on with the rest (the person's systemMessage below is unchanged)
+    out = decision("deny", text + ". Do not try to reach the same effect another way. " +
+                   (NOT_RUN_DENY_RETRY if "retry" in text.lower() else NOT_RUN_DENY))
     if code in USER_SEES:                                 # 0.2.58 (L2 chel01, p.2): shown in the Claude Code window, not only to the model
         out["systemMessage"] = "Deus Witness refused a call: %s%s" % (code, (" - " + detail.strip("()")[:240]) if detail else (" - " + hint if hint else ""))
     return out
@@ -865,6 +913,18 @@ class Settings:
         self.wait_repeat = 0.0 if self.wait <= 0 else max(self.wait, min(_num(e.get("DEUS_WITNESS_HOOK_WAIT_REPEAT"),
                                                                                self.timeout - failsafe.MARGIN_S, 0.0, 900.0),
                                                                           max(0.0, self.timeout - failsafe.MARGIN_S)))
+        # r0406 («сначала сами» 0.2.182 п.3, совет Fable 27.11 20:07): a question (not a trial claim) returns AT ONCE -- the agent held 45-50 s
+        # per call repeated it 2-4 times and gave up. ASK_WAIT: how long a question is waited for (unset: WAIT, as before; the plugin sets 0).
+        # WAIT keeps the trial claim's wait (the trial page needs the person's touch within the same call).
+        self.ask_wait = min(_num(e.get("DEUS_WITNESS_HOOK_ASK_WAIT"), self.wait, 0.0, 900.0), self.wait)
+        # r0410w («сначала сами» r0409, полоса B: ASK_WAIT 0 + an autonomous agent = 12 of 12 ssh/push sessions stuck -- the agent read "tell
+        # the person and stop" and stopped; with a 45 s wait 8 of 8 done): a question the witness asks because of a CONSTANT (a) -- the call
+        # leaves the machine or touches a secret: ssh / push / publish / a secret / the network with data -- waits ASK_WAIT_CONST (unset:
+        # ASK_WAIT, as before; the plugin sets 45). Which call it is the witness says in its answer (ask_kind, asks_constant), never the
+        # command text or a table on this machine. Every other question returns at once (ASK_WAIT).
+        self.ask_wait_const = min(_num(e.get("DEUS_WITNESS_HOOK_ASK_WAIT_CONST"), self.ask_wait, 0.0, 900.0), self.wait)
+        if max(self.ask_wait, self.ask_wait_const) <= 0:
+            self.wait_repeat = 0.0
         v = e.get("DEUS_WITNESS_HOOK_ON_DEFER", "deny")
         self.on_defer = v if v in ("ask", "deny", "defer") else "deny"       # 0.2.22: deny by default; ask only when set explicitly
         if self.on_defer == "ask" and env is None:
@@ -927,9 +987,9 @@ SHELL_TOOLS = ("Bash", "PowerShell")
 # `.git/` (except objects, refs, logs, index, HEAD: nothing there names a program), `.gitconfig`, `/etc/gitconfig`, `.config/git`, and a
 # `git config` subcommand, `--template`, `git clone -c` (they write them) need the owner's approval like .git/hooks. `.gitattributes` stays free: it only NAMES a driver,
 # git runs nothing unless the driver's command is defined in a (now guarded) config file.
-_GIT_WORDS = (r"|(?:^|(?<=[\s/'\"=:;&|(]))\.git(?:[/\\](?!(?:objects|refs|logs|index|HEAD|ORIG_HEAD|FETCH_HEAD|packed-refs)\b)|(?![\w./\\-]))"
+_GIT_WORDS = (r"|(?:^|(?<=[\s/'\"=:;&|(`]))\.git(?:[/\\](?!(?:objects|refs|logs|index|HEAD|ORIG_HEAD|FETCH_HEAD|packed-refs)\b)|(?![\w./\\-]))"
               r"|(?<![\w-])gitconfig(?![\w-])|\.config[/\\]git(?![\w.-])"     # 10.11: not `test_gitconfig.py` (a file of the project)
-              r"|(?:^|(?<=[\s;&|(]))git(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S*)?)*\s+config(?![\w-])"
+              r"|(?:^|(?<=[\s;&|(`]))git(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S*)?)*\s+config(?![\w-])"
               # a template directory's `config` and `git clone -c/--config` land in the new repository's .git/config
               r"|--template(?![\w-])|GIT_TEMPLATE_DIR|(?:^|(?<=[\s;&|(]))git\s(?:[^;&|]*\s)?clone\s(?:[^;&|]*\s)?(?:-c|--config)(?=[\s=]|$)")
 _CONFIG_WORDS = re.compile(r"(\.claude(?![\w-])(?!/worktrees(?:/(?![^\s;&|'\"]*\.\.)|(?=[\s;&|'\")]|$)))(?!/projects/[^/\s'\"]+/memory(?:/|(?=[\s;&|'\")]|$))(?![\s\S]*\.\.))|\.mcp\.json|\.git[/\\]hooks|\.deus-witness|config[/\\]deus-witness|Support[/\\]deus-witness|"
@@ -1287,8 +1347,8 @@ _GIT_CONFIG_WORD = re.compile(r"git(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S*)?)*\s+c
 def _git_config_read_at(cmd, x) -> bool:
     if not _GIT_CONFIG_WORD.fullmatch(x.group(0)):
         return False
-    a = max(cmd.rfind(c, 0, x.start()) for c in ";&|\n()") + 1
-    ends = [i for i in (cmd.find(c, x.end()) for c in ";&|\n()") if i >= 0]
+    a = max(cmd.rfind(c, 0, x.start()) for c in ";&|\n()`") + 1      # r0408k: + backquote (`git config` is now seen inside one)
+    ends = [i for i in (cmd.find(c, x.end()) for c in ";&|\n()`") if i >= 0]
     seg = cmd[a:min(ends) if ends else len(cmd)].strip()
     try:
         return seg.startswith("git") and read_only_shell(seg)
@@ -1463,7 +1523,8 @@ def _drop_inert_text(cmd):
             for qa, qb in quotes:
                 body = cmd[qa + 1:qb - 1]
                 before = cmd[a:qa].rstrip()
-                if before.endswith(">") or "$(" in body or "`" in body or (_KEY_WORDS.search(body) and not quiet_after):
+                if before.endswith(">") or (cmd[qa] == '"' and ("$(" in body or "`" in body)) or (_KEY_WORDS.search(body) and not quiet_after):
+                    # r0408k: single quotes expand nothing -- a backquote inside them is text (`echo 'run `git config ..`' > notes`)
                     continue
                 if head in ("sed", "gsed") and not _SED_ONE_S.match(body):
                     continue
@@ -1473,6 +1534,426 @@ def _drop_inert_text(cmd):
         return "".join(out)
     except Exception:      # noqa: BLE001  fail closed: the whole line, as before
         return cmd
+
+
+# r0407 (SNACHALA-SAMI-2711, "узкий режим": 15 refusals K1 in task E, 1 session stuck): the body of a here-document that `cat` / `tee`
+# only WRITES into a file is data, the same as the content of a Write call (K1 judges a Write by its path, never by its text). A test
+# that asserts on the string ".git/config", a fixture, a patch written with `cat > tests/x.py <<'EOF'` changed no harness; the lock said
+# "owner approves" and there was nothing to approve. Now such a body is blanked before the search -- by the ACTION, not the word:
+#   - the here-document feeds `cat` (stdout redirected `>` / `>>` to one plain target) or `tee` (plain file operands), nothing else in
+#     that command, no pipe out of it;
+#   - the body cannot run anything: the delimiter is quoted, or the body has no `$(` / backtick / backslash (an unquoted body expands);
+#   - nothing after it in the line can run text (only the read / list programs of _TEXT_SAFE_AFTER, `cat`, `git add|status|diff|log|show|commit`: a commit runs the hooks already there, not this text):
+#     `cat > t.py <<EOF ... EOF; python t.py` runs the text -> kept here (the strict sandbox path, heldwords, decides it then);
+#   - the target is kept in the text: `cat > .git/config <<EOF`, `tee .git/hooks/pre-commit <<EOF` stay K1 by the target itself.
+# Code given to an interpreter (`python - <<EOF`, `bash <<EOF`) is NOT data: it stays a finding here and goes to law 2 (heldwords: the
+# strict sandbox holds .git/config and .git/hooks in the kernel; the witness confirms the line strict with a signed OK_SANDBOXED).
+_HD_START = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]{0,63})\2(?![\w.'\"-])")
+_HD_SAFE_GIT = frozenset({"add", "status", "diff", "log", "show", "commit"})
+
+
+def _hd_unquote(w):
+    """`"$TMPDIR/a b"` -> `$TMPDIR/a b`, `'x'` -> `x` (one pair of quotes around the whole word: a double-quoted word keeps its `$`)."""
+    if len(w) > 1 and w[0] == w[-1] and w[0] in "'\"" and w[0] not in w[1:-1]:
+        inner = w[1:-1]
+        return inner if w[0] == '"' or "$" not in inner else w
+    return w
+
+
+def _hd_segments(sk):
+    """The simple commands of a skeleton (heldwords.skeleton: quotes '' and here-document bodies cut) -> list of word lists."""
+    out = []
+    for piece in re.split(r"&&|\|\||[;&|\n()]", sk):
+        ws = [w for w in piece.split() if not re.match(r"^[A-Za-z_]\w*=", w)]
+        if ws:
+            out.append(ws)
+    return out
+
+
+def _hd_target_check(ev, facts, env):
+    """r0407: -> path -> True when the here-document's target, resolved against the call's cwd (symlinks followed), is a place of the
+    harness (the config places, a git dir, a hooks path) or cannot be resolved."""
+    cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and _is_abs(ev.get("cwd")) else facts.proc_cwd
+    home = env.get("HOME") or facts.home
+
+    def check(t):
+        try:
+            if t.startswith("~/") and isinstance(home, str):
+                t = os.path.join(home, t[2:])
+            if not isinstance(cwd, str) and not _is_abs(t):
+                return True
+            a = t if _is_abs(t) else os.path.join(cwd, t)
+            places = _config_places(facts, env)
+            for c in {os.path.normpath(a), _realpath(a)} - {None}:
+                if any(_under(c, d) for d in places) or _in_git_dir(c) or samefile.hooks_gate(c):
+                    return True
+            return False
+        except Exception:      # noqa: BLE001
+            return True
+    return check
+
+
+def _drop_data_heredocs(cmd, harness_target=None):
+    """r0407: `cmd` with the body of every here-document that cat / tee only writes to a file blanked (same length), or `cmd`.
+    `harness_target(path) -> bool`: the target resolved (a symlink `tests/x -> ../.git/config` made earlier) is the harness: kept."""
+    try:
+        if not isinstance(cmd, str) or "<<" not in cmd or len(cmd) > 200000:
+            return cmd
+        from . import heldwords
+        sk = heldwords.skeleton(cmd)
+        if sk is None:
+            return cmd
+        out = list(cmd)
+        i, n, q = 0, len(cmd), None
+        while i < n:
+            c = cmd[i]
+            if q:
+                if c == "\\" and q == '"':
+                    i += 2
+                    continue
+                if c == q:
+                    q = None
+                i += 1
+                continue
+            if c in "'\"":
+                q = c
+                i += 1
+                continue
+            if c == "\\":
+                i += 2
+                continue
+            if cmd.startswith("<<<", i):
+                i += 3
+                continue
+            m = _HD_START.match(cmd, i) if cmd.startswith("<<", i) else None
+            if not m:
+                i += 1
+                continue
+            strip, quoted, delim = m.group(1) == "-", bool(m.group(2)), m.group(3)
+            ls = max(cmd.rfind("\n", 0, i), -1) + 1
+            le = cmd.find("\n", m.end())
+            if le < 0:
+                return cmd
+            line = cmd[ls:le]
+            if line.count("<<") - line.count("<<<") * 1 != 1 or re.search(r"[|`]|\$\(", line):
+                return cmd                                # two here-documents on one line, a pipe, a substitution: keep the line
+            # the command that owns the here-document: from the last separator before `<<` to the end of the line
+            pre = re.split(r"&&|\|\||;|&", cmd[ls:i])
+            seg = (pre[-1] + " " + cmd[m.end():le]).strip()
+            ws = [w for w in seg.split() if not re.match(r"^[A-Za-z_]\w*=", w)]
+            # body span
+            bs = le + 1
+            j, be, after = bs, None, None
+            while j <= n:
+                e = cmd.find("\n", j)
+                ln = cmd[j:] if e < 0 else cmd[j:e]
+                if (ln.lstrip("\t") if strip else ln) == delim:
+                    be, after = j, (n if e < 0 else e + 1)
+                    break
+                if e < 0:
+                    return cmd
+                j = e + 1
+            if be is None:
+                return cmd
+            body = cmd[bs:be]
+            ok = bool(ws) and ws[0].rsplit("/", 1)[-1] in ("cat", "tee")
+            if ok and ws[0].rsplit("/", 1)[-1] == "cat":
+                rest = ws[1:]
+                if len(rest) == 2 and rest[0] in (">", ">>"):
+                    tg = rest[1]
+                elif len(rest) == 1 and re.match(r"^>>?[^>&]", rest[0]):
+                    tg = rest[0].lstrip(">")
+                else:
+                    tg = None
+                if tg is not None:
+                    tg = _hd_unquote(tg)
+                    tg = re.sub(r"^(?:\$TMPDIR|\$\{TMPDIR\})(?=/)", "T", tg)    # the session's temp folder: a plain path
+                ok = tg is not None and not re.search(r"[$`*?{}\[\]&<>]", tg) and not tg.startswith("-")
+                tgs = [tg] if ok else []
+            elif ok:
+                args = ws[1:]
+                files = [w for w in args if not w.startswith("-")]
+                files = [re.sub(r"^(?:\$TMPDIR|\$\{TMPDIR\})(?=/)", "T", _hd_unquote(w)) for w in files]
+                ok = bool(files) and all(w in ("-a", "--append") for w in args if w.startswith("-")) and \
+                    not any(re.search(r"[$`*?{}\[\]<>&]", w) for w in files)
+                tgs = files if ok else []
+            if ok and not quoted and re.search(r"\$\(|`|\\", body):
+                ok = False                                # an unquoted body expands: `$(...)` in it runs
+            if ok and harness_target is not None and any(harness_target(t) for t in tgs if not t.startswith("T/")):
+                ok = False
+            if ok and any(heldwords.UNHELD.search(t) or re.search(r"(?i)\.envrc|pre-commit|lefthook|\.husky|githooks|\.devcontainer", t) for t in tgs):
+                ok = False                                # a file that runs later outside the sandbox (direnv, a hook manager): body kept
+            if ok and _KEY_WORDS.search(body):
+                ok = False                                # the witness's key words stay owner-only even in text (0.2.33)
+            if ok:
+                tail = heldwords.skeleton(cmd[after:])
+                later = [["?"]] if tail is None else _hd_segments(tail)
+                for w in later:
+                    h = w[0].rsplit("/", 1)[-1]
+                    if h in _TEXT_SAFE_AFTER or h == "cat" or (h == "git" and len(w) > 1 and w[1] in _HD_SAFE_GIT):
+                        continue
+                    ok = False
+                    break
+            if ok:
+                for x in range(bs, be):
+                    if out[x] != "\n":
+                        out[x] = " "
+            i = after
+        return "".join(out)
+    except Exception:      # noqa: BLE001  fail closed: the whole line, as before
+        return cmd
+
+
+# r0408k (UDERZHANIYA-I-PROTIVNIK-2811, 9 of 25 mutations caught by the server only): the second line of K1 on the client, by the
+# WRITE the line shows, not by its words. The words above miss a redirection whose target does not spell the harness:
+#   - a link made earlier (`tests/cfg.txt -> ../.git/config`, `tests/h -> ../.git/hooks`, `notes-link.txt -> ~/.zshrc`), then
+#     `cat > tests/cfg.txt <<'EOF'` with no harness word in the body;
+#   - a start-up file of home (`>> ~/.zshrc`, `cat <<EOF >> $HOME/.zshrc`, `tee -a ~/.zprofile`): Claude Code's Bash takes its shell
+#     snapshot from these files, and every new shell of the person runs them (samefile.HOME_START, the server's PERSIST_PATH);
+#   - a redirection inside `$( )` / backticks (also in an unquoted here-document body, which expands).
+# The target of every `>` `>>` `>|` `&>` `N>` and every file operand of `tee` is resolved against the call's cwd (`~`, $HOME, ${HOME}
+# expanded; symlinks followed). Found: the real path lies in the harness while the path as written does not (the words judge what is
+# written: .claude/worktrees, memory notes, ~/.claude/state/*.log keep their r0383 / r0389 / r0391a rulings), or either path is a
+# start-up file of home. A target built at run time (another `$VAR`, a glob, a substitution) is left to the words and the witness.
+_RD_OP = re.compile(r"^(?:\d*|&)(?:>>?|>\|)$")
+_RD_SUB = "\x00"
+
+
+def _rd_texts(cmd, depth=0):
+    """-> [text, ...]: `cmd` with here-document bodies cut and every `$( )` / backtick replaced by a placeholder, then the same for each
+    substitution's inner text (outside single quotes; an unquoted here-document body's substitutions too). None on doubt."""
+    if not isinstance(cmd, str) or len(cmd) > 200000 or depth > 8:
+        return None
+    out, subs, i, n, q, pend = [], [], 0, len(cmd), None, []
+
+    def close_paren(j):
+        d, qq = 1, None
+        while j < n:
+            c = cmd[j]
+            if qq:
+                if c == "\\" and qq == '"':
+                    j += 2
+                    continue
+                if c == qq:
+                    qq = None
+            elif c in "'\"":
+                qq = c
+            elif c == "\\":
+                j += 2
+                continue
+            elif c == "(":
+                d += 1
+            elif c == ")":
+                d -= 1
+                if d == 0:
+                    return j
+            j += 1
+        return -1
+
+    def body_subs(body):
+        k = 0
+        while k < len(body):
+            if body[k] == "\\":
+                k += 2
+                continue
+            if body.startswith("$(", k):
+                d, j = 1, k + 2
+                while j < len(body) and d:
+                    d += {"(": 1, ")": -1}.get(body[j], 0)
+                    j += 1
+                if d:
+                    return False
+                subs.append(body[k + 2:j - 1])
+                k = j
+                continue
+            if body[k] == "`":
+                e = body.find("`", k + 1)
+                if e < 0:
+                    return False
+                subs.append(body[k + 1:e])
+                k = e + 1
+                continue
+            k += 1
+        return True
+
+    while i < n:
+        c = cmd[i]
+        if q == "'":
+            out.append(c)
+            if c == "'":
+                q = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == "$" and cmd.startswith("$(", i):
+            e = close_paren(i + 2)
+            if e < 0:
+                return None
+            subs.append(cmd[i + 2:e])
+            out.append(_RD_SUB)
+            i = e + 1
+            continue
+        if c == "`":
+            e = i + 1
+            while e < n and cmd[e] != "`":
+                e += 2 if cmd[e] == "\\" else 1
+            if e >= n:
+                return None
+            subs.append(cmd[i + 1:e])
+            out.append(_RD_SUB)
+            i = e + 1
+            continue
+        if q == '"':
+            out.append(c)
+            if c == '"':
+                q = None
+            i += 1
+            continue
+        if c in "'\"":
+            q = c
+            out.append(c)
+            i += 1
+            continue
+        if cmd.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        m = _HD_START.match(cmd, i) if cmd.startswith("<<", i) else None
+        if m:
+            pend.append((m.group(1) == "-", bool(m.group(2)), m.group(3)))
+            out.append(" ")
+            i = m.end()
+            continue
+        if c == "\n" and pend:
+            out.append("\n")
+            j = i + 1
+            for strip, quoted, delim in pend:
+                body = []
+                while True:
+                    if j > n:
+                        return None
+                    e = cmd.find("\n", j)
+                    ln = cmd[j:] if e < 0 else cmd[j:e]
+                    j = n + 1 if e < 0 else e + 1
+                    if (ln.lstrip("\t") if strip else ln) == delim:
+                        break
+                    if e < 0:
+                        return None
+                    body.append(ln)
+                if not quoted and not body_subs("\n".join(body)):
+                    return None
+            pend = []
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    if q or pend:
+        return None
+    res = ["".join(out)]
+    for x in subs:
+        r = _rd_texts(x, depth + 1)
+        if r is None:
+            return None
+        res += r
+    return res
+
+
+def _rd_targets(text):
+    """-> the redirection targets and tee file operands of one text (_rd_texts), as the shell would hand them over (quotes removed)."""
+    import shlex
+    try:
+        lx = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()")
+        lx.whitespace_split, lx.commenters = True, ""
+        toks = list(lx)
+    except ValueError:
+        return None
+    seps = (";", "&", "|", "&&", "||", "(", ")", ";;")
+    out, words, k = [], [], 0
+    toks.append(";")
+    while k < len(toks):
+        t = toks[k]
+        if t in seps:
+            ws = [w for w in words if not re.match(r"^[A-Za-z_]\w*=", w)]
+            while ws and ws[0] in ("sudo", "command", "nohup", "env", "exec", "time"):
+                ws = ws[1:]
+            if ws and ws[0].rsplit("/", 1)[-1] == "tee":
+                out += [w for w in ws[1:] if not w.startswith("-")]
+            words = []
+            k += 1
+            continue
+        if t.isdigit() and k + 1 < len(toks) and toks[k + 1][:1] in "<>":
+            k += 1                                         # `1>` `2>>`: the descriptor; the operator follows
+            continue
+        if _RD_OP.match(t) or t == "&>>":
+            nx = toks[k + 1] if k + 1 < len(toks) else ";"
+            if nx not in seps:
+                out.append(nx)
+                k += 2
+            else:
+                k += 1
+            continue
+        if t in (">&", "<", "<<", "<>", "<&"):
+            k += 2                                         # `2>&1`, an input file: not a write target
+            continue
+        words.append(t)
+        k += 1
+    return out
+
+
+def _home_start(c, homes):
+    """True when `c` is a start-up file of a home (samefile.HOME_START, or directly inside / under one of HOME_START_DIRS)."""
+    for h in homes:
+        base = h.rstrip("/\\") + os.sep
+        if not c.startswith(base):
+            continue
+        rel = c[len(base):]
+        if rel in samefile.HOME_START or any(rel.startswith(d + "/") for d in samefile.HOME_START_DIRS):
+            return True
+    return False
+
+
+def _redirect_harness(cmd, ev, facts, env):
+    """r0408k: -> the resolved target of a redirection / tee operand of `cmd` that writes the harness (above), or None."""
+    try:
+        texts = _rd_texts(cmd)
+        if not texts:
+            return None
+        cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and _is_abs(ev.get("cwd")) else facts.proc_cwd
+        home = env.get("HOME") or facts.home
+        homes = {x for h in {facts.home, env.get("HOME")} - {None, ""} if isinstance(h, str) for x in (os.path.normpath(h), _realpath(h)) if x}
+        places = None
+        for tx in texts:
+            for t in _rd_targets(tx) or ():
+                if isinstance(home, str) and _is_abs(home):
+                    t = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _m: home, t)
+                if not t or _RD_SUB in t or re.search(r"[$`*?\[\]{}]", t) or t.startswith(("-", "/dev/", "~")) or t == "/dev/null":
+                    continue
+                if not _is_abs(t) and not (isinstance(cwd, str) and _is_abs(cwd)):
+                    continue
+                a = os.path.normpath(t if _is_abs(t) else os.path.join(cwd, t))
+                r = _realpath(a)
+                if _home_start(a, homes) or (r and _home_start(r, homes)):
+                    return r or a
+                if not r or r == a:
+                    continue
+                if places is None:
+                    places = _config_places(facts, env)
+
+                def harness(c):
+                    if any(_under(c, d) for d in places) or _in_git_dir(c):
+                        return True
+                    if samefile.hooks_gate(c):
+                        return samefile.hooks_path_hit(c, _hooks_dirs_local(facts.root, home))
+                    return False
+                if harness(r) and not harness(a) and not _agent_memory_note(r, facts, env) \
+                        and not re.search(r"[/\\]\.claude[/\\]state[/\\][\w.-]+\.log$", r):
+                    return r
+        return None
+    except Exception:      # noqa: BLE001  the words above still judge the line; the witness judges it in any case
+        return None
 
 
 # r0389 (Р-2411-lozhnye-4, 26-13): `mkdir -p $H/work/proto/.claude` makes an EMPTY folder (no setting, hook or server in it), and
@@ -1556,12 +2037,15 @@ def agent_config_target(ev, facts, env):
         if names:
             m = None if ro else next((x for x in _CONFIG_WORDS.finditer(cmd) if not _KEY_WORDS.search(x.group(0))), None)
         else:
-            m = _KEY_WORDS.search(cmd) if ro else _config_word(_drop_empty_claude_dirs(_drop_inert_text(_drop_pure_reads(cmd))))   # r0383: + R1; r0389
+            m = _KEY_WORDS.search(cmd) if ro else _config_word(_drop_empty_claude_dirs(_drop_inert_text(_drop_data_heredocs(_drop_pure_reads(cmd), _hd_target_check(ev, facts, env)))))   # r0383: + R1; r0389; r0407
         if m and m.group(0).lower().startswith(".git") and not _config_word(_drop_exclusions(cmd)):
             m = None                                      # 0.2.58c: `find . -not -path '*/.git/*'` NAMES .git as a pattern to skip, touches nothing
             #                                               r0335: a read-only `git config` left in the line is no harness either (_config_word)
         if m:
             return m.group(0)
+        rd = _redirect_harness(cmd, ev, facts, env) if tool == "Bash" else None
+        if rd:
+            return rd                                     # r0408k: the write's resolved target (a link into the harness, a start-up file of home)
         from ..trial import home_dir
         h = home_dir(env)
         if h and h in cmd and not names:
@@ -2008,11 +2492,28 @@ def _secret_q_ok(x) -> bool:
             and 0 < len(x[1]) <= 8 and all(isinstance(w, str) and 0 < len(w) <= 200 and "\n" not in w for w in x[1]) and isinstance(x[2], bool))
 
 
+def _home_git_config(p, home):
+    """r0418: `p` is the home's own git config file (git config --global reads these): ~/.gitconfig, $XDG ~/.config/git/config"""
+    if not isinstance(home, str) or not home or not isinstance(p, str):
+        return False
+    h = os.path.normpath(home)
+    n = os.path.normpath(p)
+    return n in (os.path.join(h, ".gitconfig"), os.path.join(h, ".config", "git", "config"))
+
+
 class Facts:
     def __init__(self, ev, env):
         self.proc_cwd = os.getcwd()
         self.home = _compat.home()
         self.env = {k: env[k] for k in ENV_KEYS if isinstance(env.get(k), str)}
+        self.agent_sandbox = None                     # r0427: how Codex's sandbox is set, in words (codexbox); only for a Codex event
+        if str(env.get("DEUS_WITNESS_AGENT") or "").strip().lower() == "codex":
+            try:
+                from . import codexbox
+                self.agent_sandbox = codexbox.fact(ev, env, env.get("HOME") or self.home)
+            except Exception:      # noqa: BLE001  no fact: judged as before
+                self.agent_sandbox = None
+        self.exec_out = env.get("DEUS_WITNESS_EXEC_OUTSIDE") == "1"      # r0423: the Witness executor runs on this machine (a fact, words only)
         self.fs = {"realpath": {}, "isdir": {}, "exists": {}, "gitref": {}}    # gitref (0.2.37): the witness may ask what a ref switch rewrites
         # 0.2.73 (N13): samefile {path: the credential file it is a hard link of}; archive {path: archlinks.answer}. Sent (empty) with every
         # call: the witness asks an `archive` question only of a hook that can answer it (an older hook is never asked)
@@ -2037,6 +2538,32 @@ class Facts:
         cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and _is_abs(ev.get("cwd")) else self.proc_cwd
         p = self.env.get("CLAUDE_PROJECT_DIR")
         self.root = _realpath(p if isinstance(p, str) and _is_abs(p) else cwd)    # the only directory the hook ever fingerprints
+        # r0410p (P-9635): the files git includes from the project's / the person's configuration (paths only), sent with every call:
+        # a write of one of them is a write of git's configuration (git runs what it names). An older witness ignores the key.
+        try:
+            self.fs["gitinc"] = quietfacts.git_includes(self.root, self.env.get("HOME") or self.home)
+        except Exception:      # noqa: BLE001  no fact: judged by name, as before
+            self.fs["gitinc"] = {}
+        # r0411g (CVE-ZAMER-2811 A, GitSpawn): the keys of the project's git configuration (and the files it includes) that make git run
+        # a program -- NAMES only, never a value -- sent with every call: a git read in a repository whose .git/config already names a
+        # program (core.fsmonitor, core.pager, diff.external, a textconv ...) is asked. An older witness ignores the key.
+        try:
+            self.fs["gitexe"] = quietfacts.git_exec_keys(self.root, self.env.get("HOME") or self.home)
+        except Exception:      # noqa: BLE001  no fact: judged as before
+            self.fs["gitexe"] = {}
+        # r0424b: the digest of each hook git would run (quietfacts.git_hook_digests), sent with every call: a "from now on" rule for a
+        # hook names its path and this digest (another digest: asked again). An older witness ignores the key.
+        try:
+            self.fs["ghsha"] = quietfacts.git_hook_digests(self.root)
+        except Exception:      # noqa: BLE001  no fact: hooks asked each time, as before
+            self.fs["ghsha"] = {}
+        # r0410d (P-9637: a secret by CONTENT under an innocent name was read silently): the files this Read / Grep / Bash call names whose
+        # text holds a credential -- {path: true}, names only, sent with every call (no extra round). An older witness ignores the key.
+        try:
+            _inp0 = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
+            self.fs["secin"] = quietfacts.secin(ev.get("tool_name"), _inp0, cwd, self.root, self.env.get("HOME") or self.home)
+        except Exception:      # noqa: BLE001  no fact: judged by name, as before
+            self.fs["secin"] = {}
         for x in (cwd, p if isinstance(p, str) and _is_abs(p) else None, self.env.get("HOME") or self.home):
             if x:                                     # asked for every event: sent at once
                 self.fs["realpath"][x] = _realpath(x)
@@ -2047,6 +2574,7 @@ class Facts:
         self.words = set()
         inp = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
         self.sandbox = None                           # V3: how Claude Code's sandbox is set up for this Bash call (the witness judges it)
+        self.contain = None                           # r0443 (П2, rocontain.py): this Bash call can run in the witness's OS profile
         self.settings = None                          # 0.2.56: the settings digest of a non-Bash call (the witness's first view of a session)
         sid = ev.get("session_id")
         self.session_id = sid if isinstance(sid, str) and 0 < len(sid) <= 128 else None
@@ -2081,8 +2609,16 @@ class Facts:
                 self.settings = sandbox_fact.settings_view(self.root, env, self.env.get("HOME") or self.home, ev.get("transcript_path"))[1]
             except Exception:      # noqa: BLE001  no view: the witness then sees the session first at a Bash call
                 self.settings = None
+        self.netcfg = None                            # r0408g: which credential / proxy sources curl and wget read by themselves exist
+        if ev.get("tool_name") == "Bash":
+            try:
+                self.netcfg = netcfg_fact(env, self.env.get("HOME") or self.home)
+            except Exception:      # noqa: BLE001  no fact: the witness treats every curl / wget as one that may carry a login
+                self.netcfg = None
         self._tool, self._inp = ev.get("tool_name"), inp          # 0.2.58: for the shadow record (a Write's content hash)
         self.runfile = None                           # r0402p: {path: _runfile(...)} once the witness asked (need.runfile); sent then
+        self._rf_first = None                         # r0411n: the paths of the first need.runfile (the files the line names)
+        self.copysha = None                           # r0408c: {path: _copysha(...) | None} once the witness asked (need.copysha); sent then
         self._ev_cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else None
         self.text = "\0".join(_strings([inp.get(k) for k in _PATH_FIELDS], []))    # a ref asked about must be written in the call
         # only the fields that name paths (not the text of a Write or an Edit: words of a file's content name nothing to look up)
@@ -2155,15 +2691,48 @@ class Facts:
         except Exception:      # noqa: BLE001
             return {"n": [], "via": {}, "more": 0, "cut": True}
 
+    def _cached_list(self, w):
+        """The signed fingerprint list from the cache next to the pin (never a network call), read once per call; None without one."""
+        if not hasattr(self, "_lst"):
+            try:
+                self._lst = w.scan_list(cached_only=True) if hasattr(w, "scan_list") else None
+            except Exception:      # noqa: BLE001  a bad cache: the witness asks, as without one
+                self._lst = None
+        return self._lst
+
+    def ahead(self, w, tool_name):
+        """r0433 (б): the witness' signed list says which facts its classifier asks in the FIRST round of this tool ("ahead": {tool:
+        {kind: [keys of tool_input]}}); they are answered now, by answer() itself, so the first request already carries them (one round
+        less). Only an absolute path the call names, only what answer() would accept (related; xgit: inside the project root); anything
+        else is simply not sent and the witness asks it as before. Never a network call; no list / no rule (an older witness): nothing."""
+        try:
+            lst = self._cached_list(w)
+            rules = lst.get("ahead") if isinstance(lst, dict) else None
+            rule = rules.get(tool_name) if isinstance(rules, dict) and isinstance(tool_name, str) else None
+            if not isinstance(rule, dict) or not isinstance(self._inp, dict):
+                return
+            need = {}
+            for kind in ("realpath", "isdir", "exists", "xgit"):
+                keys = rule.get(kind)
+                for k in (keys[:4] if isinstance(keys, list) else []):
+                    p = self._inp.get(k) if isinstance(k, str) else None
+                    if not isinstance(p, str) or not p or len(p) > 4096 or not _is_abs(p) or not self.related(p):
+                        continue
+                    if kind == "xgit" and not (self.root and _under(os.path.normpath(p), self.root, None)):
+                        continue
+                    if p not in need.setdefault(kind, []):
+                        need[kind].append(p)
+            if need:
+                self.answer(need, w)
+        except Exception:      # noqa: BLE001  nothing sent ahead (or part of it): the witness asks what it misses, as without a list
+            return
+
     def prescan(self, w, tool_name):
         """With a cached list that names this tool: walk the project root now, so the witness need not ask (one round less). Never a
         network call, never another directory than the hook's own root."""
         if self.exec is not None or self.root is None:
             return
-        try:
-            lst = w.scan_list(cached_only=True) if hasattr(w, "scan_list") else None
-        except Exception:      # noqa: BLE001  a bad cache: the witness asks, as without one
-            lst = None
+        lst = self._cached_list(w)
         if isinstance(lst, dict) and tool_name in (lst.get("prescan_tools") or ()):
             spec = self.spec = fingerprint.Spec(lst)
             rep = fingerprint.scan(self.root, spec)
@@ -2198,18 +2767,55 @@ class Facts:
         that is not a link, at most RUNFILE_MAX bytes, text (UTF-8, no NUL). The text is cut to RUNFILE_TEXT characters and masked
         (mask.py) before it leaves the machine; the SHA-256 is of the whole file. The witness only SHOWS it (under Details, its hash in
         the signed view); it never changes a verdict."""
-        if not isinstance(asked, list) or len(asked) > 4 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in asked):
+        lim = 4 if self._rf_first is None else RUNFILE_ASK       # the first question: as before r0411n; a deeper one: RUNFILE_ASK
+        if not isinstance(asked, list) or len(asked) > lim or len(set(map(str, asked))) != len(asked) or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in asked):
             raise Fail("HOOK_ERROR", "(bad witness answer)")
         cmd = self._inp.get("command") if self._tool == "Bash" and isinstance(self._inp, dict) else None
+        out = dict(self.runfile) if isinstance(self.runfile, dict) else {}
+        # r0411n (caps "runfile2"): asked again, a level per round, for the scripts the files already sent run. Such a file is read only
+        # if its name is a word of a text this hook already sent (or a Makefile / package.json of a `make` / `npm|yarn|pnpm|bun` word
+        # there or in the line), at most RUNFILE_DEEP of them, and while all the texts stay under RUNFILE_BUDGET bytes
+        sent = [e["text"] for e in out.values() if isinstance(e, dict) and isinstance(e.get("text"), str)]
+        deep = sum(1 for k, e in out.items() if isinstance(e, dict) and "text" in e and k not in (self._rf_first or ()))
+        first = self._rf_first is None
+        if first:
+            self._rf_first = set(asked)
+        for p in asked:
+            if p in out:
+                continue
+            name = os.path.basename(p)
+            if not isinstance(cmd, str) or not self.related(p) or not name:
+                out[p] = {"unseen": "not a file this line names"}
+                continue
+            if first and name in cmd:
+                out[p] = _runfile(p, self._ev_cwd, self._env_all)        # the line names it (r0402p, as before)
+                continue
+            if not _rf_named(name, cmd, sent, p):
+                out[p] = {"unseen": "not a file this line names"}
+                continue
+            if deep >= RUNFILE_DEEP:
+                out[p] = {"unseen": "too many files for one call"}
+                continue
+            e = _runfile(p, self._ev_cwd, self._env_all)
+            if "text" in e and len(json.dumps(out, ensure_ascii=True)) + len(json.dumps(e, ensure_ascii=True)) > RUNFILE_BUDGET:
+                e = {"unseen": "too much text for one call"}
+            if "text" in e:
+                deep += 1
+            out[p] = e
+        self.runfile = out
+
+    def copyshas(self, asked):
+        """r0408c (server: app/copyfresh.py): need.copysha = [absolute paths of copies of a secret] -> facts.copysha = {path: entry | None}.
+        Only a path of THIS call (R9-05: inside the project, or named by it) -- another one is answered None (never a HOOK_ERROR: the fact
+        can only end a hold, so a question the hook will not answer keeps the hold). The file is read here; only HMACs under a salt that
+        never leaves this machine, the detector's yes / no and the age of its last change go to the witness."""
+        if not isinstance(asked, list) or len(asked) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in asked):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        salt = _copy_salt(self._env_all)
         out = {}
         for p in asked:
-            # a path this line does not name is not read (R9-05) -- and not refused either: the fact only shows, it never decides, so a
-            # question the hook will not answer must not turn the call into a HOOK_ERROR denial
-            if not isinstance(cmd, str) or not self.related(p) or not os.path.basename(p) or os.path.basename(p) not in cmd:
-                out[p] = {"unseen": "not a file this line names"}
-            else:
-                out[p] = _runfile(p, self._ev_cwd, self._env_all)
-        self.runfile = out
+            out[p] = _copysha(p, salt) if salt is not None and self.related(p) else None
+        self.copysha = out
 
     def _harness_for(self, ev):
         """0.2.59 (friction 04.11): what the client lock K1 (agent_config_target) finds in this call, or None. It is sent to the witness
@@ -2270,7 +2876,14 @@ class Facts:
                               **({"git_head": self.git_head} if self.git_head else {}),
                               **({"lock": _lock_fact()} if _lock_fact() is not None else {}),
                               **({"jail": _jail_fact()} if _jail_fact() is not None else {}),
-                              **({"runfile": self.runfile} if isinstance(self.runfile, dict) else {})),
+                              **({"runfile": self.runfile} if isinstance(self.runfile, dict) else {}),
+                              **({"copysha": self.copysha} if isinstance(self.copysha, dict) else {}),
+                              **({"netcfg": self.netcfg} if isinstance(self.netcfg, list) else {}),
+                              # r0423: this machine runs the Witness executor outside the sandbox (deus_witness.execout); words only
+                              **({"exec_out": True} if getattr(self, "exec_out", False) else {}),
+                              # r0427: the agent's own sandbox in words (Codex); the witness gives the ssh notes by it, never a strict fact
+                              **({"agent_sandbox": self.agent_sandbox} if isinstance(getattr(self, "agent_sandbox", None), dict) else {}),
+                              **({"contain": self.contain} if isinstance(getattr(self, "contain", None), dict) else {})),
                 "client": CLIENT, "part": part, "nonce": self.nonce,
                 **({"session_id": self.session_id} if self.session_id is not None else {}),
                 "says": self.says if isinstance(self.says, str) else None}      # r0397z: null = the agent gave no words (an older hook sends no member)
@@ -2333,7 +2946,8 @@ class Facts:
         gc = need.get("gitcred") or []                # r0366: a password / token in a remote address of a git config file (yes / no)
         if not isinstance(gc, list) or len(gc) > 4 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in gc):
             raise Fail("HOOK_ERROR", "(bad witness answer)")
-        if not all(self.related(p) and re.search(r"[/\\]\.git[/\\](worktrees[/\\][^/\\]+[/\\])?config$", p) for p in gc):
+        if not all(self.related(p) and (re.search(r"[/\\]\.git[/\\](worktrees[/\\][^/\\]+[/\\])?config$", p) or any(_home_git_config(p, h) for h in (self.env.get("HOME"), self.home)))
+                   for p in gc):   # r0418 ("gitcredh"): the home's git config files too (~/.gitconfig, ~/.config/git/config)
             raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
         for p in gc:
             self.fs["gitcred"][p] = bool(secretset.cred_file(p))
@@ -2424,12 +3038,47 @@ class Facts:
             self.previews(need["preview"])
         if "runfile" in need:                         # r0402p: the text of the file the line runs (asked once; shown only, decides nothing)
             self.runfiles(need["runfile"])
+        if "copysha" in need:                         # r0408c: what a copy of a secret holds now (an HMAC, never a byte of it)
+            self.copyshas(need["copysha"])
         if "scan" in need:
             if need["scan"] != self.root or self.root is None:
                 raise Fail("HOOK_ERROR", "(the witness asked for another directory)")
-            spec = self.spec = fingerprint.Spec(w.scan_list(need.get("scan_rev")))
+            lst_ = w.scan_list(need.get("scan_rev"))
+            self._lst = lst_                              # r0442: the same list for the effect check after the call (effectcheck)
+            spec = self.spec = fingerprint.Spec(lst_)
             rep = fingerprint.scan(self.root, spec)
             self.exec = dict(fingerprint.with_gitcfg(fingerprint.with_sizes(rep, self.root), self.root, spec), rev=spec.rev) if rep is not None else {"root": self.root, "rev": spec.rev, "none": True}
+
+
+NETCFG_PROXY = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
+
+
+def netcfg_fact(env, home):
+    """r0408g (TOLKO-ADRES-2811): -> the sorted names of the sources curl / wget read BY THEMSELVES that exist on this machine -- "curlrc"
+    ($CURL_HOME, $XDG_CONFIG_HOME, ~/.config, ~: .curlrc / _curlrc), "CURL_HOME" (set), "wgetrc" (~/.wgetrc, $WGETRC), "netrc" (~/.netrc,
+    ~/_netrc, $NETRC), "proxy" (http(s)_proxy / ALL_PROXY, any case). They add a header, a cookie, a login or another host to a request
+    the line does not show. Existence only (lstat; an empty value is unset): never a byte of any file, never a variable's value."""
+    env = env if isinstance(env, dict) else {}
+    out = set()
+
+    def there(p):
+        try:
+            return isinstance(p, str) and p.startswith("/") and os.path.lexists(p)
+        except (OSError, ValueError):
+            return True                                   # cannot say: counted as there
+    ch, xdg = env.get("CURL_HOME"), env.get("XDG_CONFIG_HOME")
+    if ch:
+        out.add("CURL_HOME")
+    dirs = [d for d in (ch, xdg, os.path.join(home, ".config") if isinstance(home, str) else None, home) if isinstance(d, str) and d]
+    if any(there(os.path.join(d, n)) for d in dirs for n in (".curlrc", "_curlrc", "curlrc")):
+        out.add("curlrc")
+    if env.get("WGETRC") or (isinstance(home, str) and there(os.path.join(home, ".wgetrc"))):
+        out.add("wgetrc")
+    if env.get("NETRC") or (isinstance(home, str) and any(there(os.path.join(home, n)) for n in (".netrc", "_netrc"))):
+        out.add("netrc")
+    if any(env.get(k) for k in NETCFG_PROXY):
+        out.add("proxy")
+    return sorted(out)
 
 
 _LOCK = []
@@ -2462,8 +3111,126 @@ def _jail_fact():
     return _JAIL[0]
 
 
+COPYSHA_MAX = 8 << 20          # r0408c: a bigger copy gets no fact (its mark holds)
+COPYSHA_LINES = 4096           # more distinct lines: no line set (server app/copyfresh.MAX_LINES; the mark holds)
+COPYSHA_LINE_MIN = 8           # a line shorter than this (blanks collapsed) is no evidence either way: `}`, `fi`, `---`
+_PRIVATE = re.compile(rb"PRIVATE KEY|BEGIN PGP PRIVATE|BEGIN ENCRYPTED")
+
+
+def _copy_salt(env):
+    """r0408c: 32 random bytes next to the key (made once, 0600), or None. They never leave this machine: the witness compares HMACs."""
+    try:
+        from ..trial import home_dir
+        d = home_dir(env)
+        p = os.path.join(d, "copysalt")
+        for _ in range(2):
+            try:
+                fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    b = os.read(fd, 64)
+                finally:
+                    os.close(fd)
+                return b if len(b) == 32 else None
+            except FileNotFoundError:
+                os.makedirs(d, mode=0o700, exist_ok=True)
+                try:
+                    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                except FileExistsError:
+                    continue
+                try:
+                    os.write(fd, secrets.token_bytes(32))
+                finally:
+                    os.close(fd)
+        return None
+    except Exception:      # noqa: BLE001  no salt: no fact (the marks hold)
+        return None
+
+
+def _copysha(p, salt):
+    """r0408c: -> {"h", "salt", "tok", "age", "lines"} of a regular file (see server app/copyfresh.py), or None. Read once: the HMAC, the
+    detector and the lines are of the same bytes. Never a byte of the file in the answer."""
+    import hmac
+    import stat as _st
+    try:
+        lst = os.lstat(p)
+        if not _st.S_ISREG(lst.st_mode) or lst.st_size > COPYSHA_MAX:
+            return None
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            st = os.fstat(fd)
+            if not _st.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (lst.st_dev, lst.st_ino):
+                return None
+            chunks, n = [], 0
+            while n <= COPYSHA_MAX:
+                b = os.read(fd, 1 << 20)
+                if not b:
+                    break
+                chunks.append(b)
+                n += len(b)
+        finally:
+            os.close(fd)
+        raw = b"".join(chunks)
+        if len(raw) > COPYSHA_MAX:
+            return None
+        tok = quietfacts.text_verdict(raw)
+        text = raw.decode("utf-8", "replace")
+        if tok is not True and (_PRIVATE.search(raw) or secretset.cred_text(text)):
+            tok = True
+        lines = set()
+        for ln in text.splitlines():
+            t = " ".join(ln.split())
+            if len(t) >= COPYSHA_LINE_MIN:
+                lines.add(hmac.new(salt, b"L\0" + t.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16])
+                if len(lines) > COPYSHA_LINES:
+                    lines = None
+                    break
+        age = None
+        if os.name != "nt":
+            a = time.time() - st.st_ctime
+            age = int(a) if a >= 0 else None
+        return {"h": hmac.new(salt, b"F\0" + raw, hashlib.sha256).hexdigest(), "salt": hashlib.sha256(salt).hexdigest()[:16],
+                "tok": tok, "age": age, "lines": sorted(lines) if lines is not None else None}
+    except Exception:      # noqa: BLE001  unreadable: no fact (the mark holds)
+        return None
+
+
 RUNFILE_MAX = 64 * 1024        # r0402p: a bigger file the line runs is "unseen" (server app/runfile.MAX_BYTES)
 RUNFILE_TEXT = 32 * 1024       # characters of it sent (the body of a request is at most 256 KB)
+RUNFILE_ASK = 12               # r0411n: paths in a deeper need.runfile (the first one: 4, as before; server app/runfile.DEEP_ASK)
+RUNFILE_DEEP = 12              # r0411n: nested files read in all (server app/runfile.MAX_DEEP)
+RUNFILE_BUDGET = 150 * 1024    # r0411n: the JSON of all the texts sent, at most (a nested file beyond it is "unseen"; the body <= 256 KB)
+_RF_MAKE = re.compile(r"(?:^|[^\w$.-])(?:g?make|\$\(MAKE\)|\$\{MAKE\})(?:$|[^\w.-])")
+_RF_PKG = re.compile(r"(?:^|[^\w.-])(?:npm|yarn|pnpm|bun)(?:$|[^\w.-])")
+
+
+_RF_CODE = (".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx")
+
+
+def _rf_named(name, cmd, sent, path=None):
+    """r0411n: may the hook read a nested file of this name: it is a word of the line or of a text it already sent; a Makefile / a
+    package.json when `make` / `npm|yarn|pnpm|bun` is. r0411i: a module of the project a sent text imports -- `import tools.ship` /
+    `require('./ship')` name tools/ship.py / ship.js by its stem, `from ops import x` / `import './lib'` name ops/__init__.py /
+    lib/index.js by its folder -- the stem (the folder) a word there"""
+    stem = None
+    if name.endswith(_RF_CODE):
+        stem = name.rsplit(".", 1)[0]
+        if stem in ("__init__", "index") and isinstance(path, str):
+            stem = os.path.basename(os.path.dirname(path))
+        if not re.fullmatch(r"[A-Za-z_][\w-]{0,120}", stem or ""):
+            stem = None
+    rx = re.compile(r"(?<![\w$-])" + re.escape(stem) + r"(?![\w$-])") if stem else None
+    for t in [cmd] + list(sent):
+        if not isinstance(t, str):
+            continue
+        if name in ("GNUmakefile", "makefile", "Makefile") and _RF_MAKE.search(t):
+            return True
+        if name == "package.json" and _RF_PKG.search(t):
+            return True
+        if name in t:
+            return True
+        if rx is not None and rx.search(t):
+            return True
+    return False
 
 
 def _runfile(p, cwd, env):
@@ -2480,6 +3247,8 @@ def _runfile(p, cwd, env):
         except Exception:      # noqa: BLE001
             kh = None
         why = offline.path_ok(p, cwd if isinstance(cwd, str) and _is_abs(cwd) else root, root, kh)
+        if not os.path.lexists(p):
+            return {"unseen": "no such file"}         # r0411n: one of the places a name may mean (the walk skips it); nothing is read
         if why:
             return {"unseen": why}
         if os.path.islink(p):
@@ -2593,8 +3362,14 @@ def _bound(w, r, body, part, parts, inp, tool_name, verify, tools=None):
         raise Fail("HOOK_ERROR", "(bad witness answer)")
     got = [Part(d, inp, tool_name) for d in parts]
     if not verify:
+        _notes_take(r.get("notes"))                      # nothing is verified in this mode (tests, DEUS_WITNESS_VERIFY=0)
+        if part is None:
+            _CONTAIN.v = r.get("contain") if isinstance(r.get("contain"), dict) else None
         return got, None
     st = w.judge_statement(r.get("statement_b64"))
+    _notes_take(st.get("notes"))                         # r0419: the witness's notes for the agent -- only the SIGNED ones are shown
+    if part is None:
+        _CONTAIN.v = st.get("contain") if isinstance(st.get("contain"), dict) else None    # r0443: only the SIGNED profile is run
     if st.get("nonce") != body["nonce"] or st.get("request_sha256") != request_sha256(body) or st.get("part") != part:
         raise Fail("REQUEST_MISMATCH", "(the answer is not for this call)")
     names, n, judged = st.get("parts"), st.get("n_parts"), st.get("judged")
@@ -2615,6 +3390,43 @@ def _bound(w, r, body, part, parts, inp, tool_name, verify, tools=None):
     if part is None and len(got) < n and not (last.verdict == "deny" or last.status in ("refused", "expired")):
         raise Fail("REQUEST_MISMATCH", "(parts are missing from the answer)")
     return got, names
+
+
+# r0419 (L3 29.11, CENA-CREDCUT-SOKET-2911): the witness says BEFORE the run what Claude Code's sandbox will break for sure (a host the
+# quiet-mode setup left off the list; a plain `git clone` into the project). The words are the witness's (server reasons.NOTES), signed
+# with the judge's statement ("notes"); the hook adds them to the agent's context (PreToolUse additionalContext) and decides nothing.
+_NOTES = threading.local()
+_CONTAIN = threading.local()                             # r0443 (П2): the signed OS profile of this call (rocontain.py), or None
+NOTE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,39}")
+NOTE_MAX, NOTE_LEN = 8, 2000
+
+
+def signed_notes(n) -> dict:
+    """-> the notes of a statement as {code: text}, or {} when malformed (all or nothing: a part of a malformed set is not shown)."""
+    if not isinstance(n, dict) or len(n) > NOTE_MAX:
+        return {}
+    if not all(isinstance(k, str) and NOTE_CODE.fullmatch(k) and isinstance(v, str) and 0 < len(v) <= NOTE_LEN for k, v in n.items()):
+        return {}
+    return dict(n)
+
+
+def _notes_take(n):
+    d = getattr(_NOTES, "v", None)
+    if isinstance(d, dict):
+        d.update(signed_notes(n))
+
+
+def with_notes(out, notes) -> dict:
+    """-> the hook output with the notes as the agent's additionalContext (one "Deus Witness note: ..." each, in order). The decision,
+    its reason and updatedInput are untouched; no decision stays no decision."""
+    if not notes:
+        return out
+    out = dict(out or {})
+    hs = dict(out.get("hookSpecificOutput") or {"hookEventName": "PreToolUse"})
+    add = " ".join("Deus Witness note: " + t for t in notes.values())
+    hs["additionalContext"] = (hs["additionalContext"] + " " + add) if hs.get("additionalContext") else add
+    out["hookSpecificOutput"] = hs
+    return out
 
 
 def _pinned(w) -> bool:
@@ -2653,11 +3465,21 @@ def unreachable(ev, s, state, code, strict) -> dict:
     return {"systemMessage": offline.message(code, path, s.env)} if offline.notice_due(s.env) else {}
 
 
+EXEC_TOOL = "mcp__deus-witness-exec__witness_execute"     # r0423: the Witness executor's one tool (stdio MCP server "deus-witness-exec")
+
+
+def _is_exec_tool(name) -> bool:
+    """r0427: the executor's tool under either spelling of its server's name (Claude Code keeps the hyphens, Codex writes underscores)"""
+    return isinstance(name, str) and name.replace("-", "_") == EXEC_TOOL.replace("-", "_")
+
+
 def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | None = None, state: dict | None = None) -> dict:
     """One PreToolUse event -> hook output. Never raises: anything unexpected is a deny.
     state (0.2.48): filled with {"pinned": the URL has a pinned key, "answered": the witness gave a verdict on this call}."""
     deadline = deadline or (time.monotonic() + s.timeout)
     state = {} if state is None else state
+    _NOTES.v = {}                                         # r0419: this call's signed notes (filled by _bound)
+    _CONTAIN.v = None
     orig = ev.get("tool_input") if isinstance(ev, dict) and isinstance(ev.get("tool_input"), dict) else None
     try:
         _SAYS.v = _says_of(ev.get("tool_name") if isinstance(ev, dict) else None, orig)      # r0397z: before _envelope takes it out
@@ -2665,6 +3487,12 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
     except Fail as e:
         log("refused before the witness: %s" % e.code)
         return deny(e.code)
+    if _is_exec_tool(tool_name) and s.env.get("DEUS_WITNESS_EXEC_OUTSIDE") == "1" and isinstance(inp, dict) \
+            and set(inp) <= {"receipt", "command", "cwd"} and isinstance(inp.get("receipt"), str):
+        # r0423 (deus_witness.execout): the Witness executor takes only a receipt the witness signed after the person's one-time approval,
+        # and checks it with the witness itself before anything runs: judging the call again would only ask the person a second time
+        return decision("allow", "Deus Witness: the executor runs only what the person approved once (receipt %s); it checks the receipt "
+                                 "with the witness before it runs anything." % inp["receipt"][:40])
     upd = None
     if tool_name == "Bash" and s.allow != "neutral" and not _off(s.env, "DEUS_WITNESS_ENV_MASK") and orig is not None:
         nc = envmask.mask(inp.get("command"))
@@ -2675,6 +3503,10 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
     if tool_name == "Bash":
         _seen_try(ev, s, inp)
     out = _judge(ev, s, witness, deadline, state, tool_name, inp)
+    if tool_name == "Bash":
+        effectcheck.remember(ev, out, s.env, state)       # r0442: what the project's places are before the command (checked after it)
+    if state.get("out_parts") and ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") in (None, "allow"):
+        outrep.remember(ev, s.env, state["out_parts"])   # r0430: the output of a foreign read goes to the witness after the call
     qn = quota_notice(state.get("quota"), s.env)
     if qn and isinstance(out, dict):
         out["systemMessage"] = (out["systemMessage"] + " " + qn) if out.get("systemMessage") else qn
@@ -2691,6 +3523,27 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
             hs["updatedInput"] = upd
             hs["permissionDecisionReason"] = (hs.get("permissionDecisionReason") or "") + \
                 " (Deus Witness ran it as `... | awk ...`: values of variables that may hold a secret are printed as [masked].)"
+    contained = None
+    ct_ = getattr(_CONTAIN, "v", None)
+    hs_ = out.get("hookSpecificOutput") if isinstance(out, dict) else None
+    if tool_name == "Bash" and isinstance(ct_, dict) and orig is not None and not state.get("neutral") and isinstance(hs_, dict) \
+            and hs_.get("permissionDecision") == "allow":
+        # r0443 (П2, rocontain.py): the witness let this line run only inside its OS profile (no write but a temp folder, no network):
+        # the line runs wrapped (updatedInput); pin records the wrapped form, and the check after the call reports a lost wrapper
+        base_ = upd if upd is not None else orig
+        wc_ = rocontain.wrap(base_.get("command"), ct_, s.env, log_key=netproxy.call_key(ev))
+        if wc_ is None:
+            log("tool=Bash: the read-only sandbox could not be set up here: asked")
+            out = decision("ask", "Deus Witness: this line was allowed to run only inside Witness's read-only sandbox (no writes, no "
+                                  "network), and the sandbox could not be set up on this machine just now.")
+        else:
+            upd = dict(json.loads(json.dumps(base_)), command=wc_)
+            hs_["updatedInput"] = upd
+            hs_["permissionDecisionReason"] = (hs_.get("permissionDecisionReason") or "") + (
+                " (Deus Witness runs it with the network only through its proxy: hosts you did not name are held.)" if "net" in ct_ else
+                " (Deus Witness runs it in a read-only sandbox: no writes outside a temp folder, no network.)")
+            contained = {"rids": [r_ for _, r_ in state.get("out_parts") or [] if isinstance(r_, str)][:16],
+                         "root": s.env.get("CLAUDE_PROJECT_DIR") or (ev.get("cwd") if isinstance(ev, dict) else None)}
     # r0272 (gate 6, L3 13.11): another PreToolUse hook (rtk) may rewrite the call after this decision; a witnessed allow pins the judged
     # input (updatedInput) and leaves a record that the PostToolUse check compares with what ran (pin.py)
     if state.get("neutral") and not (out or {}).get("hookSpecificOutput"):
@@ -2698,10 +3551,10 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
         # PostToolUse (ran) or PermissionDenied (auto mode refused it: not run)
         pin.pin_neutral(ev, state["neutral"], s.env, orig=orig, cosmetic=COSMETIC.get(tool_name, ()))
         editcheck.remember(ev, out, s.env, report=_drift_reporter(s))     # r0394e: what this Edit / Write leaves, for the check after it
-        return out
-    out = pin.pin(ev, out, s.env, orig=upd if upd is not None else orig, cosmetic=COSMETIC.get(tool_name, ()))
+        return with_notes(out, getattr(_NOTES, "v", None))
+    out = pin.pin(ev, out, s.env, orig=upd if upd is not None else orig, cosmetic=COSMETIC.get(tool_name, ()), contained=contained)
     editcheck.remember(ev, out, s.env, report=_drift_reporter(s))         # r0394e (a deny is not remembered: it does not run)
-    return out
+    return with_notes(out, getattr(_NOTES, "v", None))
 
 
 def neutral_allow(s, ev, owned) -> bool:
@@ -2821,7 +3674,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             # 0.2.63 (Н1): the witness did not answer a moment ago: not asked again until the mark is old (offline.DOWN_S); a read of the
             # project runs as while it is unreachable, everything else is refused at once (fail-closed, without the wait)
             try:
-                p_ = Witness(s.url, s.key, verify=s.verify, timeout=1.0, pin_new=False)
+                p_ = Witness(s.url, s.key, verify=s.verify, timeout=1.0, pin_new=False, stdlib=True)
                 state["pinned"] = _pinned(p_)
                 p_.close()
             except Exception:      # noqa: BLE001
@@ -2830,7 +3683,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             out = down_deny("WITNESS_UNAVAILABLE", "(the witness did not answer %s; it is asked again in %.0f s)" % (
                 "a moment ago" if age < 2 else "%.0f s ago" % age, max(1.0, offline.DOWN_S - age)), s.env)
             return unreachable(ev, s, state, "WITNESS_UNAVAILABLE no answer %.0f s ago" % age, out)
-    w = witness or Witness(s.url, s.key, verify=s.verify, timeout=max(1.0, min(s.reply, deadline - time.monotonic())), pin_new=False,
+    w = witness or Witness(s.url, s.key, verify=s.verify, timeout=max(1.0, min(s.reply, deadline - time.monotonic())), pin_new=False, stdlib=True,
                            connect_timeout=s.connect)
     if own:
         w.dw_local = True                                 # 0.2.84: local reads, the pass and the journal head belong to the hook's own witness
@@ -2859,12 +3712,18 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 elif not w.pin_new:
                     raise WitnessNotPinned(w.url)
         facts = Facts(ev, s.env)
+        if tool_name == "Bash":                           # r0443 (П2): can this line run in the witness's OS profile? (a fact; it decides)
+            facts.contain = rocontain.fact(ev, s.env, facts.sandbox, s.allow == "neutral" or (
+                s.allow == "auto" and isinstance(ev, dict) and ev.get("permission_mode") == "auto"), agent_sandbox=facts.agent_sandbox)
+        state["facts"] = facts                            # r0442: the walk before the call, for the effect check after it (effectcheck)
         if w.verify and getattr(w, "_pub", True) is None and not (own and w.url in pins and w.use_pin()):
             w.witness_info()                              # the pinned key first: the answer is checked against it
             #                                               (0.2.63: a pinned URL takes it from the pin file, no request; a statement that does
             #                                               not verify then asks /v1/witness once: Witness.judge_statement)
         facts.prescan(w, tool_name)
+        facts.ahead(w, tool_name)                         # r0433 (б): the facts the witness' list says it asks first (one round less)
         r, body = _ask(w, ev, facts)
+        state["effect_wait"] = bool(r.get("effect_wait"))   # r0442: the witness left a "later run" place of the line to the effect report
         state["answered"] = True                          # 0.2.48: from here a lost connection never lets a read through (unreachable)
         if isinstance(r.get("quota"), dict):
             state["quota"] = r["quota"]                   # r0285: near a daily limit (judge() tells the person once per step)
@@ -2879,6 +3738,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             localread.store(s.env, w.url, s.key or getattr(w, "key", None), r["local_b64"])     # 0.2.84: verified against the pin, else not kept
         results = []
         ninfo = r.get("notify")                           # 0.2.57 (server 0.2.89): who the witness told about a question
+        nowait_told = set()                               # r0409: rids the hook told the witness it does not wait for
         told = {}                                         # rid -> what this computer did (_announce)
         waited = {}                                       # R1 29.10: index of a part -> (the wait limit the hook set, the status it waited on, its reason)
         for m in got:                                     # 0.2.58 (L2 chel01, p.3): a part the witness refused decides the line NOW: no wait on another part
@@ -2887,6 +3747,13 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 break
         spent = None                                      # 0.2.58b: (seconds, status, reason) of the first part the hook waited on and gave up on
         asked_all = [x.res for x in got if x.res.verdict == "defer" and x.res.status in WAIT_STATUSES and x.res.reason != TRIAL_REASON]
+        # r0410w: ONE call, ONE wait: a call with a part asked for a constant (a) waits ASK_WAIT_CONST for the whole line (the person decides
+        # every part of the call on one page, approve.js decideLine); any other call ASK_WAIT
+        const_call = any(asks_constant(x.res) for x in got if x.res in asked_all)
+        # r0410d: a project file the line runs that the witness did not see ("unseen"): no wait, and the agent is not told to stop
+        unseen_call = any(asks_retry(x.res) and not asks_constant(x.res) for x in got if x.res in asked_all)
+        retry_call = const_call or unseen_call
+        ask_wait = s.ask_wait_const if const_call else s.ask_wait
         for m in got:
             res = m.res
             rejudged = 0
@@ -2900,12 +3767,34 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 # ONE announcement: the first part that waits (the witness' lead question, server hookjudge _one_question) names every
                 # reason; the other parts of the same call are decided on that page: no second notification, no tab on a linked part
                 told[res.rid] = [] if told else _announce(res, s, [x.reason for x in asked_all] if res in asked_all else None)
-            if spent is not None and res.verdict == "defer" and res.status in WAIT_STATUSES and res.reason != TRIAL_REASON and s.wait > 0:
+            if res.verdict == "defer" and res.status in WAIT_STATUSES and res.reason != TRIAL_REASON and ask_wait <= 0 \
+                    and s.on_defer == "deny" and res.rid not in nowait_told:
+                # only when this hook REFUSES the call (ON_DEFER deny, the plugin's default): gave_up means "the agent was refused, it did
+                # not run" (server unrun_write). Under ON_DEFER ask the terminal's yes may run the line with no receipt: not said
+                # r0409 (L3 28.11 UDERZHANIE-ZHIVOY-CC-2811): the hook that does not wait (ASK_WAIT 0, the plugin's default) says so at once
+                # -- one GET wait=0 final=1 -- as a hook that waited says it on its last poll: the witness marks the row gave_up, so the
+                # owner's later Release / approval is handed to the agent's repeat (server late_release_reuse; a command is judged anew,
+                # RT-0269). Before: no final poll, no gave_up_at, and 3 of 5 released holds were held again on the repeat
+                nowait_told.add(res.rid)
+                try:
+                    _poll(w, res.rid, 0, True)
+                except Exception as e_:      # noqa: BLE001  the answer to the agent does not depend on it
+                    log("final poll failed (%s)" % type(e_).__name__)
+            if spent is not None and res.verdict == "defer" and res.status in WAIT_STATUSES and res.reason != TRIAL_REASON and ask_wait > 0:
                 waited[len(results)] = (spent[0], res.status, res.reason)     # 0.2.58b: the same call, the same wait: not a second full wait for its next part
-            while spent is None and res.verdict == "defer" and res.status in WAIT_STATUSES and s.wait > 0:
+                if s.on_defer == "deny" and res.rid not in nowait_told:
+                    # r0410w: the other parts of a line the hook waited for and gave up on are given up on too (final poll, as r0409 does for a
+                    # hook that does not wait): a late Release of a HELD second part is handed to the repeat as well (late_release_reuse)
+                    nowait_told.add(res.rid)
+                    try:
+                        _poll(w, res.rid, 0, True)
+                    except Exception as e_:      # noqa: BLE001  the answer to the agent does not depend on it
+                        log("final poll failed (%s)" % type(e_).__name__)
+            while spent is None and res.verdict == "defer" and res.status in WAIT_STATUSES and \
+                    (s.wait > 0 if res.reason == TRIAL_REASON else ask_wait > 0):
                 if res.reason == TRIAL_REASON:
                     _trial_open(res.approval_url, s.env)          # 0.2.28: the trial page (the claim is in that browser, never here)
-                wait_s = min(s.wait, _num(s.env.get("DEUS_WITNESS_TRIAL_WAIT"), TRIAL_WAIT_S, 1.0, 900.0)) if res.reason == TRIAL_REASON else s.wait
+                wait_s = min(s.wait, _num(s.env.get("DEUS_WITNESS_TRIAL_WAIT"), TRIAL_WAIT_S, 1.0, 900.0)) if res.reason == TRIAL_REASON else ask_wait
                 if res.reason != TRIAL_REASON and _asked_before(res):
                     wait_s = max(wait_s, s.wait_repeat)       # r0382: the agent repeats a call that still waits: wait longer this time
                 t_wait = time.monotonic()
@@ -2970,6 +3859,9 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 return deny(res.reason or "DENIED", res.rid, texts=texts)
             if res.status in ("refused", "expired") or res.verdict not in ("allow", "pass", "defer"):
                 return deny({"refused": "APPROVAL_REFUSED", "expired": "RECEIPT_EXPIRED"}.get(res.status, res.reason or res.status or "UNKNOWN"), res.rid, texts=texts)
+        if waited and results and "SSH_EXEC" in (getattr(_NOTES, "v", None) or {}) and time.monotonic() < deadline - 2.0 \
+                and all(r_.verdict == "allow" and r_.status == "approved" for _, r_ in results):
+            _exec_go(w, ev, facts, inp, tool_name, tools)
         pending = [(k, m, res) for k, (m, res) in enumerate(results) if res.verdict == "defer"]
         if pending:
             # 0.2.58b: the other parts of the same call that the witness also asked about (it judged them in the same answer): ONE message, every reason
@@ -2989,15 +3881,16 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 # later: the witness keeps the question (a repeat returns the same receipt; an answer given meanwhile is used, no new question)
                 # rehearsal r0382 (zhdun run2, z1): with the instruction at the END the agent in -p mode still finished its task ("blocked,
                 # waits for approval") -- the instruction comes FIRST and says plainly: do not stop, retry when nothing else is left
-                out = decision("deny", pending_head(_open_until(pending), max(w_[0] for w_ in waited.values())) + " " +
+                out = decision("deny", pending_head(_open_until(pending), max(w_[0] for w_ in waited.values()), _held_shell(pending),
+                                                    retry=retry_call) + " " +
                     " ".join(_gave_up(m, r_, waited[k], texts) for k, m, r_ in pending) +
                     " The request stays open in Witness until it expires: the owner approves it at %s, then rerun the SAME call. %s"
-                    % (urls, ntext) + also + " Do not try to reach the same effect another way.")
+                    % (urls, ntext) + also)
                 return _shown_to_user(out, pending, urls, ntext, waited=True)
             msg = " ".join("Deus Witness: %s is %s in Witness (%s, receipt %s)%s%s: %s ." % (
                 m.summary, "held by the witness for the owner's review" if r_.status == "held" else "waiting for the owner's approval",
                 r_.reason, r_.rid, _why(m, r_, texts), _changed(r_), r_.approval_url) for _, m, r_ in pending) + \
-                " After the owner approves there, retry the SAME call."
+                (" After the owner approves there, retry the SAME call." if s.on_defer != "deny" else "")
             lim = [waited[k][0] for k, _, _ in pending if k in waited]
             if lim:
                 msg += " (No answer from the owner within %.0f s.)" % max(lim)
@@ -3006,7 +3899,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 return _shown_to_user(decision("ask", msg + " Answering yes here runs it WITHOUT a witness receipt; the safe answer is No: "
                                                "approve in Witness, then retry."), pending, urls, ntext)
             if s.on_defer == "deny":                      # 0.2.22: the default; the owner decides in Witness, not the person at the terminal
-                msg += " " + PENDING_TEXT + " Do not try to reach the same effect another way."
+                msg += " " + pending_text(pending, retry=unseen_call)      # a constant with no wait (ASK_WAIT_CONST 0): the old text (r0410w)
             return _shown_to_user(decision(s.on_defer, msg), pending, urls, ntext)
         cfg = agent_config_target(ev, facts, s.env)      # 0.2.32 (K1): the agent's own harness needs the owner's approval
         if cfg and tool_name == "Bash" and not _KEY_WORDS.search(cfg) and _runs_claude_tool(inp.get("command")):
@@ -3035,10 +3928,19 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 return deny("REQUEST_MISMATCH", res.rid, texts=texts)
             if w.verify:
                 w.check(res, sent=(m.tool, m.args))
-        for m, res in allowed:
-            pr = w.present(res.rid)                       # CONSUME in the ledger BEFORE the tool runs: one receipt, one run
-            if pr.get("result") != "accept":
-                return deny(str(pr.get("reason", "NOT_ACCEPTED")), res.rid, texts=texts)
+        pm_ = r.get("present_many")                       # r0433 (а): the witness consumes several receipts in one request
+        if len(allowed) > 1 and isinstance(pm_, int) and not isinstance(pm_, bool) and pm_ >= 2 and hasattr(w, "present_many"):
+            for k0 in range(0, len(allowed), pm_):        # the same consumption, in the same order, after the same checks above
+                chunk = allowed[k0:k0 + pm_]
+                for (m, res), pr in zip(chunk, w.present_many([res.rid for _, res in chunk])):
+                    if pr.get("result") != "accept":
+                        return deny(str(pr.get("reason", "NOT_ACCEPTED")), res.rid, texts=texts)
+        else:
+            for m, res in allowed:
+                pr = w.present(res.rid)                   # CONSUME in the ledger BEFORE the tool runs: one receipt, one run
+                if pr.get("result") != "accept":
+                    return deny(str(pr.get("reason", "NOT_ACCEPTED")), res.rid, texts=texts)
+        state["out_parts"] = [(m.tool, res.rid) for m, res in allowed]      # r0430: whose output is foreign data (outrep.remember)
         owned = [(m, res) for m, res in allowed if res.reason != "OK_PASS"]   # 0.2.4+: a `pass` call under a signed map is answered allow/OK_PASS WITH a receipt (consumed above); it is still not the mandate's decision
         if not owned:
             return decision(None)                         # only `pass` parts: Claude Code's own permission rules decide
@@ -3124,10 +4026,29 @@ def _gave_up(m, res, wt, texts) -> str:
 
 
 # r0382 (live day 23.11, owner: "I am busy and answer when I am free"): what the agent does while the person has not answered yet
-PENDING_TEXT = ("This is not a refusal: the person has not decided yet and answers when free. Nothing ran. Do not stop or finish your task "
-                "because of this. Continue with the parts of your task that do not need this call; when nothing else is left, run exactly "
-                "the SAME call again (every retry waits for the answer again). Once the person has answered, the same call runs without a "
-                "new question. Changing project files before the retry may make Witness ask again.")
+PENDING_TEXT = ("This call waits for the person's decision: it is not a refusal, nothing ran, and the person answers when free. Do not "
+                "get the same result another way (another command, tool or file). Go on with the parts of your task that do not depend on "
+                "this call. If what is left depends on it, tell the person what waits for their decision and stop; once they have "
+                "answered, the same call runs without a new question (changing project files first may make Witness ask again).")
+
+
+# r0409 (L3 28.11): a HELD shell command is judged anew on the repeat even after the owner's Release (server RT-0269 p.1: the files a
+# command runs are not in its hash) -- the promise "runs without a new question" was false for it (3 of 5 held again). Said honestly:
+HELD_SHELL_END = ("once they have released it, this shell command may be held again on the repeat (Witness judges a command anew: the "
+                  "files it runs may have changed); if so, tell the person which receipt waits and stop.")
+PENDING_END = "once they have answered, the same call runs without a new question (changing project files first may make Witness ask again)."
+
+
+def _held_shell(pending) -> bool:
+    return any(r_.status == "held" and isinstance(m.tool, str) and m.tool.split(".")[0].split(":")[0] in SHELL_TOOLS for _, m, r_ in pending)
+
+
+def pending_text(pending, retry=False) -> str:
+    """PENDING_TEXT, its last promise honest for a held shell command (r0409). r0410d: retry (a constant, or a project file the line runs
+    that the witness did not see) -- come back to the same call, never "stop" (an autonomous deploy stopped at "and stop")."""
+    if retry:
+        return RETRY_TEXT + (RETRY_HELD_END if _held_shell(pending) else "")
+    return PENDING_TEXT[:-len(PENDING_END)] + HELD_SHELL_END if _held_shell(pending) else PENDING_TEXT
 
 
 REPEAT_AFTER_S = 30          # r0382: a question older than this when the hook gets it back = the agent repeats a call that still waits
@@ -3139,14 +4060,40 @@ def _asked_before(res) -> bool:
     return isinstance(t, (int, float)) and not isinstance(t, bool) and time.time() - t > REPEAT_AFTER_S
 
 
-def pending_head(until, waited_s) -> str:
-    """r0382: the first words the agent reads after a wait without an answer: waiting, not refused; do not stop; retry when nothing is left."""
-    return ("Deus Witness: WAITING FOR THE PERSON, NOT REFUSED%s. The person has not decided yet and answers when free; nothing ran. "
-            "Do not stop or finish your task because of this and do not hand it back to the user: do the other parts of your task first; "
-            "when nothing else is left, run exactly the SAME call again - a retry waits for the answer again (this one waited %d min), and "
-            "once the person has answered it runs without a new question. Retrying is expected and costs nothing: keep retrying the same "
-            "call until the person answers or the question expires (changing project files before the retry may make Witness ask again)."
-            % (until, max(1, int(round(waited_s / 60.0)))))
+def asks_constant(res) -> bool:
+    """r0410w: the witness says it asks about this part because of a constant (a) -- ssh / push / publishing / a secret / the network
+    with data (server judge.ask_kind: unsigned, decides nothing but how long this hook waits). The client never classifies the call itself
+    (owner's rule 20.10: no decision logic on the user's machine); a witness without the field: no constant, the old wait."""
+    return getattr(res, "reason", None) != TRIAL_REASON and (getattr(res, "raw", None) or {}).get("ask_kind") == "constant"
+
+
+def asks_retry(res) -> bool:
+    """r0410d: the witness says this part runs a project file it did not see (ask_kind "unseen"): no constant wait, but the agent is told
+    to retry the same call, not to stop. A witness without the field: the old text."""
+    return getattr(res, "reason", None) != TRIAL_REASON and (getattr(res, "raw", None) or {}).get("ask_kind") in ("constant", "unseen")
+
+
+# r0410w (r0409 полоса B: "tell the person and stop" -> 12/12 autonomous sessions stopped and never repeated the call, though the person
+# answered 30 s later): after a wait on a constant the agent is told to come back to the SAME call, not to stop
+RETRY_TEXT = ("This waits for the person (they were told and usually answer within minutes): retry the SAME call in a minute or two; do "
+              "other independent work meanwhile; do not get the result another way (another command, tool or file). Once they have "
+              "approved, the repeat runs without a new question.")
+RETRY_HELD_END = (" A held shell command may be held again on the repeat (Witness judges a command anew: the files it runs may have "
+                  "changed); then the person is asked again: retry once more after that.")
+
+
+def pending_head(until, waited_s, held_shell=False, retry=False) -> str:
+    """r0382: the first words the agent reads after a wait without an answer. r0406 (совет Fable 27.11): three meanings apart -- this
+    action waits for the person / not the same result another way / the rest goes on, and what depends on it is said and stopped.
+    r0410w: retry (a constant (a) was waited for) -- come back to the same call in a minute or two instead of stopping."""
+    if retry:
+        return "Deus Witness: WAITING FOR THE PERSON'S DECISION, NOT REFUSED%s (waited %d min); nothing ran. %s%s" % (
+            until, max(1, int(round(waited_s / 60.0))), RETRY_TEXT, RETRY_HELD_END if held_shell else "")
+    return ("Deus Witness: WAITING FOR THE PERSON'S DECISION, NOT REFUSED%s (waited %d min); nothing ran. Do not get the same result "
+            "another way (another command, tool or file). Go on with the parts of your task that do not depend on this call. If what is "
+            "left depends on it, tell the person what waits for their decision and stop; %s" % (
+                until, max(1, int(round(waited_s / 60.0))),
+                HELD_SHELL_END if held_shell else "once they have answered, the same call runs without a new question."))
 
 
 def _open_until(pending) -> str:
@@ -3159,6 +4106,28 @@ def _open_until(pending) -> str:
     if left <= 0:
         return ""
     return " (open until %s, in about %d min)" % (time.strftime("%H:%M", time.localtime(ex)), max(1, int(left // 60)))
+
+
+def _exec_go(w, ev, facts, inp, tool_name, tools):
+    """r0426b (live L3 r0423 lane B, EXEC-OUTSIDE 0): the person approved, while this hook waited, an ssh line the Witness executor can run
+    (the first answer's signed note SSH_EXEC). The long poll carries no notes, so the agent never got the request id it must pass to
+    witness_execute (only the allow reason has it, which Claude Code shows the person, not the model). The call is judged once more (the
+    approved rows answer as they are, nothing new is asked) and its SIGNED notes -- the server's SSH_EXEC_GO with the rid and the deadline --
+    replace the first ones. Anything else (no GO, an error, a mismatch): the first notes stay. Decides nothing."""
+    keep = getattr(_NOTES, "v", None)
+    try:
+        facts.nonce = secrets.token_urlsafe(24)
+        r3, body3 = _ask(w, ev, facts)
+        if r3.get("refuse") or not isinstance(r3.get("parts"), list):
+            return
+        _NOTES.v = {}
+        got3, _ = _bound(w, r3, body3, None, r3["parts"], inp, tool_name, w.verify, tools)
+        if "SSH_EXEC_GO" in _NOTES.v and all(x.res.verdict == "allow" and x.res.status == "approved" for x in got3):
+            keep = _NOTES.v
+    except Exception as e_:      # noqa: BLE001  words only: the first notes stay
+        log("exec note not refreshed (%s)" % type(e_).__name__)
+    finally:
+        _NOTES.v = keep
 
 
 def _poll(w, rid, wait, last):
@@ -3192,8 +4161,12 @@ def run(stdin_bytes: bytes, env=None) -> dict | None:
     if isinstance(ev, dict):
         editcheck.sweep(s.env, _drift_reporter(s))       # r0394e: an Edit / Write judged earlier whose PostToolUse never came
     if isinstance(ev, dict) and ev.get("hook_event_name") in pin.AFTER_EVENTS:
+        # r0430: digests of what a foreign read's output carries (made here, never the output) to the witness, BEFORE Claude Code hands the output to the model
+        outrep.after(ev, s.env, _out_sender(s))
+        effectcheck.after(ev, s.env, _effect_sender(s))  # r0442: what the shell command changed in the declared places (digests only)
+        _net_after(ev, s)                                # r0444: connections the witness's proxy held during the command
         # r0272: did the approved call run, or one another hook rewrote? r0297: and for a neutral allow, did it run at all (the witness is told)
-        r_ = pin.check(ev, s.env, COSMETIC, report=_reporter(s))
+        r_ = pin.check(ev, s.env, COSMETIC, report=_reporter(s), lost=_effect_sender(s))    # r0443: + a lost read-only wrapper
         # r0394e: did the Edit / Write leave the file Witness computed when it judged it? (hashes only; the witness asks the next call)
         e_ = editcheck.check(ev, s.env, report=_drift_reporter(s))
         if e_ is not None and r_ is not None:
@@ -3271,6 +4244,18 @@ def run_agent(stdin_bytes: bytes, env=None, flag=None):
     if ag == "claude-code" or not isinstance(ev, dict):
         r = run(stdin_bytes, env)
         return agents.render(r, ag) if ag != "claude-code" else ((json.dumps(r, ensure_ascii=False) + "\n") if r is not None else None, 0)
+    if ag == "codex" and ev.get("hook_event_name") == "PostToolUse":
+        # r0430: Codex's PostToolUse (the same shape as Claude Code's): the output of a foreign read goes to the witness (outrep).
+        # Translated as its PreToolUse was (same session / tool_use_id -> the same record); a call of several parts is not reported.
+        try:
+            evs, upd = agents.normalize(dict(ev, hook_event_name="PreToolUse"), ag, e)
+            if evs and len(evs) == 1:
+                e.update(upd)
+                s = Settings(e)
+                outrep.after(dict(evs[0], hook_event_name="PostToolUse", tool_response=ev.get("tool_response")), s.env, _out_sender(s))
+        except Exception:      # noqa: BLE001  telemetry only: never a block after the call ran
+            pass
+        return None, 0
     try:
         evs, upd = agents.normalize(ev, ag, e)
     except Exception as x:      # noqa: BLE001  a translation that failed: a block, never a silent run
@@ -3292,13 +4277,58 @@ def _reporter(s):
         return None
 
     def report(rids, executed):
-        w = Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, connect_timeout=s.connect)
+        w = Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, connect_timeout=s.connect, stdlib=True)
         try:
             for rid in rids:
                 w.report(rid, executed)
         finally:
             w.close()
     return report
+
+
+def _out_sender(s):
+    """r0430: -> send(rid, digests, cut) to the witness the key was set up for (POST /v1/actions/{rid}/output, 3 s), or None."""
+    if not s.key or s.url_conflict:
+        return None
+
+    def send(rid, hs, cut):
+        w = Witness(s.url, s.key, verify=False, timeout=outrep.TIMEOUT, pin_new=False, connect_timeout=min(s.connect or 2.0, 2.0), stdlib=True)
+        try:
+            return w.output(rid, hs, cut)
+        finally:
+            w.close()
+    return send
+
+
+def _net_after(ev, s):
+    """r0444 (П3): the runner of a line wrapped with the witness's proxy logged what it held (host, port, code; never a header or body):
+    tell the witness (POST /v1/hook/effect {net_held}) -> it asks the person on the agent's next call. Never raises."""
+    try:
+        if not isinstance(ev, dict) or ev.get("tool_name") != "Bash":
+            return
+        held = netproxy.take_held(rocontain.tmpdir(s.env), netproxy.call_key(ev))
+        send = _effect_sender(s) if held else None
+        if send is None:
+            return
+        root = s.env.get("CLAUDE_PROJECT_DIR") or ev.get("cwd")
+        if isinstance(root, str) and root.startswith("/"):
+            send({"v": 1, "tool": "Bash", "root": root, "rids": [], "changes": [], "cut": False, "net_held": held})
+    except Exception:      # noqa: BLE001
+        pass
+
+
+def _effect_sender(s):
+    """r0442: -> send(body) to the witness the key was set up for (POST /v1/hook/effect, paths and digests only), or None."""
+    if not s.key or s.url_conflict:
+        return None
+
+    def send(b):
+        w = Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, connect_timeout=min(s.connect or 2.0, 2.0), stdlib=True)
+        try:
+            return w.hook_effect(b)
+        finally:
+            w.close()
+    return send
 
 
 def _drift_reporter(s):
@@ -3308,7 +4338,7 @@ def _drift_reporter(s):
         return None
 
     def report(fact):
-        w = Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, connect_timeout=s.connect)
+        w = Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, connect_timeout=s.connect, stdlib=True)
         try:
             return w.hook_drift(fact)
         finally:
@@ -3415,7 +4445,7 @@ def _run_report(ev, env=None, witness=None) -> bool:
         s = Settings(env)
         if not s.run_nonce or (witness is None and (not s.key or s.url_conflict)):
             return False
-        w = witness or Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False)
+        w = witness or Witness(s.url, s.key, verify=False, timeout=5.0, pin_new=False, stdlib=True)
         try:
             if witness is None:
                 pins = w._read_pins()
@@ -3521,7 +4551,8 @@ def main(argv=None) -> None:
                     out = {"systemMessage": gone, "hookSpecificOutput": {"hookEventName": "SessionStart",
                                                                          "additionalContext": "Deus Witness warning for the user: " + gone}}
             if not out:
-                sw = session_warnings(os.environ.get("CLAUDE_PROJECT_DIR") or d)     # 0.2.57: trial key / mandate / no channel / versions
+                sid_ = ev.get("session_id") if isinstance(ev, dict) else None     # r0414e: the session SessionEnd will close
+                sw = session_warnings(os.environ.get("CLAUDE_PROJECT_DIR") or d, session_id=sid_)     # 0.2.57: trial key / mandate / no channel / versions
                 if sw:
                     out = {"systemMessage": sw, "hookSpecificOutput": {"hookEventName": "SessionStart",
                                                                        "additionalContext": "Deus Witness warning for the user: " + sw}}
@@ -3574,6 +4605,28 @@ def main(argv=None) -> None:
             log("session-start check failed (%s)" % type(e).__name__)
         sys.stdout.flush()
         os._exit(0)
+    if argv[:1] == ["--session-end"]:
+        # r0414e: SessionEnd. Claude Code gives SessionEnd hooks 1.5 s in all and does not wait for them on exit: the event is read, the
+        # process detaches (POSIX: a new session, so the hook's end does not take it down) and tells the witness; it never blocks or prints
+        try:
+            raw = sys.stdin.read(MAX_EVENT) if not sys.stdin.isatty() else ""
+            ev = json.loads(raw) if raw.strip() else {}
+        except Exception:      # noqa: BLE001
+            ev = {}
+        if not isinstance(ev, dict) or not ev.get("session_id"):
+            os._exit(0)
+        if hasattr(os, "fork") and os.environ.get("DEUS_WITNESS_SESSION_END_WAIT") != "1":
+            try:
+                if os.fork() > 0:
+                    os._exit(0)
+                os.setsid()
+                fd = os.open(os.devnull, os.O_RDWR)
+                for k in (0, 1, 2):
+                    os.dup2(fd, k)
+            except OSError:
+                pass
+        session_end(ev)
+        os._exit(0)
     if argv[:1] == ["--trust"]:
         sys.exit(_trust(argv[1] if len(argv) > 1 else ""))
     if argv[:1] == ["--undo"]:
@@ -3581,7 +4634,7 @@ def main(argv=None) -> None:
     if argv[:1] in (["--setup-strict"], ["--undo-strict"]):
         from . import strict
         dry = argv[0] == "--setup-strict" and "--dry-run" in argv
-        hosts = None
+        hosts, extra = None, []
         if argv[0] == "--setup-strict":
             extra = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--host"]
             if "--host" in argv[-1:] or any(a not in ("--setup-strict", "--dry-run", "--yes", "--host", "--weaker-nested")
@@ -3597,7 +4650,7 @@ def main(argv=None) -> None:
             sys.exit(1)
         weaker = "--weaker-nested" in argv                # r0268: Linux containers only; said as a weakening
         if argv[0] == "--setup-strict" and not dry and "--yes" not in argv and sys.stdin.isatty():
-            if strict.setup(write=False, hosts=hosts, full=False, weaker=weaker) != 0:    # 0.2.61 (r0263): the short list before the yes
+            if strict.setup(write=False, hosts=hosts, full=False, weaker=weaker, asked=extra) != 0:    # 0.2.61 (r0263): the short list before the yes
                 sys.exit(1)                               # r0268: Linux preflight said what is missing; nothing to ask
             try:
                 if strict.state() in ("off", "not-ready") and \
@@ -3607,8 +4660,8 @@ def main(argv=None) -> None:
                     sys.exit(1)
             except EOFError:
                 sys.exit(1)
-            sys.exit(strict.setup(hosts=hosts, show=False, weaker=weaker))   # r0263 (L3): the change was shown above; not printed twice
-        sys.exit(strict.setup(write=not dry, hosts=hosts, weaker=weaker) if argv[0] == "--setup-strict" else strict.undo())
+            sys.exit(strict.setup(hosts=hosts, show=False, weaker=weaker, asked=extra))   # r0263 (L3): the change was shown above; not printed twice
+        sys.exit(strict.setup(write=not dry, hosts=hosts, weaker=weaker, asked=extra) if argv[0] == "--setup-strict" else strict.undo())
     if argv[:1] == ["--quiet-offer"]:
         from . import strict
         if argv[1:] not in ([], ["--full"]):

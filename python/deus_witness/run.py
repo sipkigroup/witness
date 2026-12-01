@@ -54,7 +54,7 @@ ENV_NONCE = "DEUS_WITNESS_RUN_NONCE"          # RT-0.2.41: the witness' one-time
 NONCE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 # the tools the plugin's PreToolUse matcher covers (release/out/open-repo/plugins/deus-witness/hooks/hooks.json): only these are expected
 # to be judged; TodoWrite, Task and the like run without the hook by design
-COVERED = re.compile(r"(Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|"
+COVERED = re.compile(r"(Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|"
                      r"ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*)")
 RID_RE = re.compile(r"[0-9a-f]{32}")
 # Claude Code versions from which `claude -p` runs bare by default: (X, Y, Z) = that release and later. Empty: no release does yet

@@ -1,6 +1,6 @@
 """Tool-side acceptance of an AAR (draft-deus-aar-02 Section 8.4). Checks 1-8 are stateless except 6 (replay store, keyed by the
 CWT claims (iss, chain.ledger, sub), NEVER by the COSE bytes); check 9 (reservation active) is made by the witness when it appends CONSUME."""
-from . import cose
+from . import cde, cose
 from .checkpoint import verify_inclusion
 from .cose import sha256
 from .state import request_hash
@@ -14,7 +14,11 @@ def check_inclusion(aar_bytes, witness_keys, proof):
        INCLUSION_INVALID     the proof does not verify as a proof (bad signature/encoding, path or side labels, checkpoint not covering the entry);
        MISMATCH              the proof verifies but names another entry than this AAR (id, ledger, seq, hash, request, verdict): a tool answers
                              INCLUSION_INVALID, a third-party verifier OFFLOG_RECEIPT (-02, C-12)."""
-    if not proof or not proof.get("entry") or not proof.get("checkpoint"):
+    if not proof:
+        return "NO_INCLUSION", None
+    if not isinstance(proof, dict):                                        # r0435 (D-4): agent input of the wrong shape is a code, not an exception
+        return "INCLUSION_INVALID", None
+    if not proof.get("entry") or not proof.get("checkpoint"):
         return "NO_INCLUSION", None
     try:
         aar = cose.loads(cose.verify1(aar_bytes, witness_keys, cose.TYP_AAR)[0])          # an AAR that does not verify: INCLUSION_INVALID (-04, C3-6)
@@ -62,8 +66,8 @@ def check_inclusion(aar_bytes, witness_keys, proof):
             return "MISMATCH", None
         if aar["verdict"]["decision"] != "allow":                          # (e)
             return "MISMATCH", None
-    except (cose.CoseError, KeyError, TypeError, ValueError) as ex:
-        return "INCLUSION_INVALID", None
+    except (cose.CoseError, KeyError, TypeError, ValueError, AttributeError, IndexError):    # r0435 (D-4/D-5): any member missing or
+        return "INCLUSION_INVALID", None                                   # of the wrong shape (proof or signed payload) -> a code
     return None, cp
 
 
@@ -85,24 +89,38 @@ def tool_accept(aar_bytes, witness_keys, tool_id, request, now, proof=None, requ
         return {"result": "reject", "reason": "NO_RECEIPT"}                                  # 1
     try:
         payload, prot = cose.verify1(aar_bytes, witness_keys, cose.TYP_AAR)                  # 2
-        aar = cose.loads(payload)
-        cwt = prot[cose.H_CWT]
-        ident = (cwt[cose.CWT_ISS], aar["chain"]["ledger"], cwt[cose.CWT_SUB])      # -02 (C-15): (iss, chain.ledger, sub)
     except cose.CoseError as e:
         return {"result": "reject", "reason": str(e)}
-    except (KeyError, TypeError):
+    # r0435 (D-5, -06 12.2): a signed payload not of the receipt's shape answers MALFORMED (never an exception), checked lazily
+    # in the order of the steps (as the Rust verifier rust-proverka/src/accept.rs does)
+    aar = cose.loads(payload)
+    cwt = prot.get(cose.H_CWT)
+    chain = _member(aar, "chain")
+    if not (isinstance(cwt, dict) and cose.CWT_ISS in cwt and cose.CWT_SUB in cwt) or not isinstance(chain, dict) or "ledger" not in chain:
         return {"result": "reject", "reason": "MALFORMED"}
+    ident = cde.dumps([cwt[cose.CWT_ISS], chain["ledger"], cwt[cose.CWT_SUB]])   # -02 (C-15): (iss, chain.ledger, sub), as its CDE bytes
     if aar.get("independence") == "none":
         return {"result": "reject", "reason": "WITNESS_NOT_INDEPENDENT"}
-    if aar["verdict"]["decision"] != "allow":                                                 # 3
+    verdict = _member(aar, "verdict")
+    if not isinstance(verdict, dict) or "decision" not in verdict:
+        return {"result": "reject", "reason": "MALFORMED"}
+    if verdict["decision"] != "allow":                                                       # 3
         return {"result": "reject", "reason": "NOT_ALLOWED"}
+    if "audience" not in aar:
+        return {"result": "reject", "reason": "MALFORMED"}
     if aar["audience"] != tool_id:                                                            # 4
         return {"result": "reject", "reason": "AUDIENCE"}
-    if request is None or aar["action"]["binding_request_hash"] != request_hash(request):     # 5 (no request = nothing to bind to)
-        return {"result": "reject", "reason": "REQUEST_MISMATCH"}
+    action = _member(aar, "action")
+    if not isinstance(action, dict) or "binding_request_hash" not in action:
+        return {"result": "reject", "reason": "MALFORMED"}
+    if not isinstance(request, dict) or action["binding_request_hash"] != _request_hash_or_none(request):   # 5 (no request or not a map
+        return {"result": "reject", "reason": "REQUEST_MISMATCH"}                                         #    = nothing to bind to)
     if replay is not None and ident in replay:                                                # 6
         return {"result": "reject", "reason": "REPLAY"}
-    if now > aar["expires"]:                                                                  # 7
+    expires = aar.get("expires")
+    if not isinstance(expires, (int, float)):
+        return {"result": "reject", "reason": "MALFORMED"}
+    if now > expires:                                                                         # 7
         return {"result": "reject", "reason": "RECEIPT_EXPIRED"}
     if require_inclusion:                                                                     # 8
         why, _ = check_inclusion(aar_bytes, witness_keys, proof)
@@ -111,3 +129,15 @@ def tool_accept(aar_bytes, witness_keys, tool_id, request, now, proof=None, requ
     if replay is not None:
         replay.add(ident)
     return {"result": "accept"}
+
+
+def _member(m, k):
+    """m[k] if m is a map holding k, else None (r0435: shape faults become codes)."""
+    return m.get(k) if isinstance(m, dict) else None
+
+
+def _request_hash_or_none(request):
+    try:
+        return request_hash(request)
+    except (cde.CDEError, TypeError, ValueError):            # not encodable (too deep, ...): binds to nothing
+        return None

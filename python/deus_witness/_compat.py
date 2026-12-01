@@ -1,12 +1,23 @@
 """Platform helpers (0.2.21): everything that differs between POSIX and Windows lives here, so the rest of the code has one path.
 POSIX behaviour is unchanged; the Windows branches are exercised on POSIX by tests through the `windows` argument / env switches."""
-import asyncio
 import os
 import re
 import shutil
 import sys
 import threading
 from pathlib import Path
+
+class _LazyAsyncio:
+    """r0432: asyncio (12 ms to import) is needed only by the MCP proxy's stdin reader below; the hook imports this module on every call.
+    The first attribute asked for imports it and puts the real module in its place."""
+
+    def __getattr__(self, name):
+        import asyncio as m
+        globals()["asyncio"] = m
+        return getattr(m, name)
+
+
+asyncio = _LazyAsyncio()
 
 IS_WINDOWS = os.name == "nt"
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -90,7 +101,7 @@ class ThreadLineReader:
     A daemon thread reads lines and hands them to the loop, so a read that never returns cannot keep the process from exiting.
     readline() -> bytes, b"" at EOF; ValueError when a line is longer than `limit` (as asyncio.StreamReader does)."""
 
-    def __init__(self, fileobj, loop: asyncio.AbstractEventLoop, limit: int):
+    def __init__(self, fileobj, loop: "asyncio.AbstractEventLoop", limit: int):
         global READER_THREAD_STARTED
         READER_THREAD_STARTED = True
         self._q: asyncio.Queue = asyncio.Queue(maxsize=8)

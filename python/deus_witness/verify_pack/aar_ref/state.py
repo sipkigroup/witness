@@ -16,20 +16,20 @@ def request_map(action: dict) -> dict:
 
 def request_hash(action: dict) -> bytes:
     """binding_request_hash = SHA-256 over the Core Deterministic Encoding of the request map (-01 Section 5.7)."""
-    import cbor2
-    return cose.sha256(cbor2.dumps(request_map(action), canonical=True))
+    from . import cde
+    return cose.sha256(cde.dumps(request_map(action)))
 
 
 def params_hash(a: dict) -> bytes:
     """-02 Section 8.2 (minor): params_hash = SHA-256 over the CDE of {"data": action.data (absent = []), "amount": action.amount (absent = 0)}."""
-    import cbor2
-    return cose.sha256(cbor2.dumps({"data": a.get("data", []), "amount": a.get("amount", 0)}, canonical=True))
+    from . import cde
+    return cose.sha256(cde.dumps({"data": a.get("data", []), "amount": a.get("amount", 0)}))
 
 
 def mandate_hash(mandate: dict) -> bytes:
     """Hash of the mandate = SHA-256 of its CDE payload (not of the COSE bytes: ES256 signatures are not unique)."""
-    import cbor2
-    return cose.sha256(cbor2.dumps({k: v for k, v in mandate.items() if not k.startswith("_")}, canonical=True))
+    from . import cde
+    return cose.sha256(cde.dumps({k: v for k, v in mandate.items() if not k.startswith("_")}))
 
 
 V = "deus-aar-0.1"
@@ -37,8 +37,8 @@ V = "deus-aar-0.1"
 
 def ceiling_payload(principal, cid, amount, currency, window_s):
     """Principal-signed CEILING (typ application/aar-ceiling+cbor), -01 Section 6.3: the same map is the signed payload."""
-    import cbor2
-    return cbor2.dumps({"v": V, "id": cid, "principal": principal, "amount": amount, "currency": currency, "window_s": window_s}, canonical=True)
+    from . import cde
+    return cde.dumps({"v": V, "id": cid, "principal": principal, "amount": amount, "currency": currency, "window_s": window_s})
 
 
 def approval_payload(mandate: dict, action: dict, rid: str, approved: bool = True, view=None):
@@ -46,25 +46,25 @@ def approval_payload(mandate: dict, action: dict, rid: str, approved: bool = Tru
     and the id of the deferred receipt (so it cannot be reused for a second, identical request).
     pv2810 (presentation hash): view = SHA-256 of the JCS of the signing view (what the approval page showed), bstr 32; it is a member
     of the signed map only when given, so an approval without it is byte for byte the 0.1 payload."""
-    import cbor2
+    from . import cde
     p = {"v": V, "t": "approval", "receipt": rid, "mandate": mandate_hash(mandate), "action": request_hash(action), "approved": approved}
     if view is not None:
         if not (isinstance(view, bytes) and len(view) == 32):
             raise TypeError("view must be 32 bytes")
         p["view"] = view
-    return cbor2.dumps(p, canonical=True)
+    return cde.dumps(p)
 
 
 def revocation_payload(mandate: dict):
     """Principal-signed revocation (typ application/aar-revocation+cbor), -01 Section 6.7."""
-    import cbor2
-    return cbor2.dumps({"v": V, "t": "revocation", "mandate": mandate_hash(mandate)}, canonical=True)
+    from . import cde
+    return cde.dumps({"v": V, "t": "revocation", "mandate": mandate_hash(mandate)})
 
 
 def allowance_payload(allowance: dict):
     """extension: the principal signs the allowance map itself (typ application/aar-allowance+cbor), as a MANDATE signs its map."""
-    import cbor2
-    return cbor2.dumps(allowance, canonical=True)
+    from . import cde
+    return cde.dumps(allowance)
 
 
 RELEASE_CAUSES = ("expired", "tool_not_executed", "refused", "revoked")

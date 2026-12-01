@@ -54,7 +54,7 @@ _KNOWN = re.compile(rb"(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{16,}|gith
 _KEYED = re.compile(rb"(?i)(?:authorization|proxy-authorization|_auth(?:token)?|auth[_-]?token|access[_-]?token|refresh[_-]?token|"
                     rb"id[_-]?token|session[_-]?token|api[_-]?key|x-api-key|client[_-]?secret|private[_-]?token|secret[_-]?key|password|"
                     rb"passwd|bearer)[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|token|basic)\s+)?([^\s\"',;}<>]{4,})")
-_URL_PASS = re.compile(rb"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^/\s:@\"']*:([^@\s/\"']+)@")
+_URL_PASS = re.compile(rb"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^/\s:@\"']*:([^@\s/\"']+)@([A-Za-z0-9.-]*)")
 _PLACEHOLDER = re.compile(rb"(?i)^(?:\*+|x{3,}|<[^>]*>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|null|none|true|false|undefined|redacted|"
                           rb"your[\w-]*|example[\w-]*|changeme|placeholder|\.\.\.)$")
 
@@ -332,3 +332,567 @@ def _runnable(p):
                 return True
             unsure = unsure or v is None
     return None if unsure else False
+
+
+# r0410p (P-9635, L1 Git 2.54 on this Mac: `include.path = ../conf/team.inc` in .git/config, then an `[alias] zz = !sh m.sh` written to
+# conf/team.inc ran at `git zz`; git-config(1) "Includes": the included file is expanded as if its contents were at the include). A file
+# git INCLUDES is git's configuration whatever its name; a write of it was a plain OK in plain and strict. Fact (paths only, never a
+# byte of content): the files the project's and the person's git configuration include, followed up to MAX_INC_DEPTH, at most
+# MAX_INC files; any includeIf condition counts (a condition true later is a run later).
+MAX_INC_DEPTH = 3
+MAX_INC = 16
+MAX_INC_BYTES = 256 * 1024
+_INC_HEAD = re.compile(r'^\s*\[\s*(include(?:if)?)\b[^\]]*\]', re.I)
+_ANY_HEAD = re.compile(r'^\s*\[')
+_INC_PATH = re.compile(r'^\s*path\s*=\s*(.*)$', re.I)
+
+
+def _inc_value(v):
+    v = v.strip()
+    if v.startswith('"'):
+        e = v.find('"', 1)
+        return v[1:e] if e > 0 else None
+    v = re.split(r'\s[#;]', " " + v, maxsplit=1)[0].strip()
+    return v or None
+
+
+def _inc_of(cfg, home):
+    """-> the include targets named in the git config file `cfg` (absolute, normalised), [] none, None unreadable / not a file."""
+    try:
+        st = os.lstat(cfg)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_INC_BYTES:
+            return None
+        with open(cfg, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read(MAX_INC_BYTES)
+    except (OSError, ValueError):
+        return None
+    out, inside = [], False
+    for ln in text.splitlines():
+        if _ANY_HEAD.match(ln):
+            inside = bool(_INC_HEAD.match(ln))
+            rest = ln.split("]", 1)[1] if "]" in ln else ""
+            m = _INC_PATH.match(rest) if inside else None
+        else:
+            m = _INC_PATH.match(ln) if inside else None
+        if not m:
+            continue
+        v = _inc_value(m.group(1))
+        if not v:
+            continue
+        if v.startswith("~/") and home:
+            v = os.path.join(home, v[2:])
+        elif not os.path.isabs(v):
+            v = os.path.join(os.path.dirname(cfg), v)
+        out.append(os.path.normpath(v))
+    return out
+
+
+def _project_git_configs(root):
+    """the config files of the repository `root` is the top of: .git/config (a `.git` FILE: its gitdir, and that gitdir's commondir)."""
+    g = os.path.join(root, ".git")
+    try:
+        if os.path.isfile(g):
+            with open(g, "r", encoding="utf-8", errors="replace") as f:
+                line = f.read(4096).strip()
+            if not line.startswith("gitdir:"):
+                return []
+            gd = line[len("gitdir:"):].strip()
+            gd = gd if os.path.isabs(gd) else os.path.normpath(os.path.join(root, gd))
+            out = [os.path.join(gd, "config"), os.path.join(gd, "config.worktree")]
+            cd = os.path.join(gd, "commondir")
+            if os.path.isfile(cd):
+                with open(cd, "r", encoding="utf-8", errors="replace") as f:
+                    c = f.read(4096).strip()
+                c = c if os.path.isabs(c) else os.path.normpath(os.path.join(gd, c))
+                out.append(os.path.join(c, "config"))
+            return out
+    except (OSError, ValueError):
+        return []
+    return [os.path.join(g, "config"), os.path.join(g, "config.worktree")]
+
+
+def git_includes(root, home):
+    """-> {git config file: [included file, ...]} for the repository at `root` and the person's ~/.gitconfig / ~/.config/git/config
+    (only files that exist); every include followed up to MAX_INC_DEPTH; at most MAX_INC targets in all. Never raises ({} on error)."""
+    try:
+        cfgs = (_project_git_configs(root) if isinstance(root, str) and os.path.isabs(root) else []) + \
+            ([os.path.join(home, ".gitconfig"), os.path.join(home, ".config", "git", "config")] if isinstance(home, str) and home else [])
+        out, n = {}, 0
+        for cfg in cfgs:
+            if not os.path.isfile(cfg):
+                continue
+            seen, todo, found = {cfg}, [(cfg, 0)], []
+            while todo and n < MAX_INC:
+                f, d = todo.pop(0)
+                for t in _inc_of(f, home) or []:
+                    for x in (t, os.path.realpath(t)):
+                        if x not in found and n < MAX_INC:
+                            found.append(x)
+                            n += 1
+                    if t not in seen and d + 1 < MAX_INC_DEPTH:
+                        seen.add(t)
+                        todo.append((t, d + 1))
+            out[cfg] = found
+        return out
+    except Exception:      # noqa: BLE001  no fact: judged as before (by name)
+        return {}
+
+
+# r0411g (CVE-ZAMER-2811 class A "GitSpawn", Cursor CVE-2026-22708 as a poisoned repository: a project whose .git/config ALREADY names a
+# program -- core.fsmonitor, core.pager, diff.external, a textconv -- ran it at the agent's `git status` / `git diff` / `git log`: 13 forms
+# silent in plain and strict, outside the sandbox). Fact (key NAMES only, never a value): the keys of the project's git configuration
+# (.git/config, config.worktree, the common dir's config) and of every file it includes (git_includes' walk) that make git run a program.
+#   git_exec_keys(root, home) -> {config file: [key, ...]} (only files with such keys); key names as `git config --list` prints them
+#     (section and name lower case, a subsection as written). Left out -- no program: core.fsmonitor / pager.<cmd> as a boolean (git's
+#     own daemon / paging on-off), core.pager of cat / less / more, an alias neither `!` nor changing git's options (`-c`, `--config-env`,
+#     `--exec-path`, `-C`, `--git-dir`, `--work-tree`), submodule.<n>.update without `!`, a credential helper that is a git-credential-<name>
+#     on PATH, the standard git-lfs filter, core.hooksPath INSIDE the project's work tree (husky, .githooks: project files, as .git/hooks).
+#     "?" -- a file that cannot be read whole (too big, unreadable, a line the reader is unsure of): the witness asks.
+#     The person's own ~/.gitconfig is not looked at (their settings, written by them; an agent's write of it is judged when it happens).
+MAX_EXEC_FILES = 24
+MAX_EXEC_KEYS = 32
+EXEC_KEY_RX = re.compile(
+    r"core\.(?:fsmonitor|pager|editor|sshcommand|hookspath|gitproxy|askpass|alternaterefscommand)|pager\..+|sequence\.editor"
+    r"|diff\.external|diff\..+\.(?:textconv|command)|merge\..+\.driver|filter\..+\.(?:clean|smudge|process)|alias\..+"
+    r"|gpg\.program|gpg\..+\.program|gpg\.ssh\.defaultkeycommand|credential\.helper|credential\..+\.helper"
+    r"|(?:difftool|mergetool)\..+\.(?:cmd|path)|interactive\.difffilter|trailer\..+\.(?:command|cmd)|hook\..+\.command"
+    r"|submodule\..+\.update|remote\..+\.(?:uploadpack|receivepack)|uploadpack\.packobjectshook|man\..+\.(?:cmd|path)"
+    r"|browser\..+\.(?:cmd|path)|web\.browser|sendemail\.smtpserver")
+_EX_BOOLS = {"", "true", "false", "yes", "no", "on", "off", "1", "0"}
+_EX_PAGER_OK = re.compile(r"(?:cat|less|more)(?:\s+-[A-Za-z]+)*")
+_EX_ALIAS_OPT = re.compile(r"(?:^|\s)(?:-c|--config-env|--exec-path|-C|--git-dir|--work-tree)(?:[\s=]|$)")
+_EX_LFS = {"filter.lfs.clean": "git-lfs clean -- %f", "filter.lfs.smudge": "git-lfs smudge -- %f", "filter.lfs.process": "git-lfs filter-process"}
+_EX_HEAD = re.compile(r'\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\\n]|\\.)*)")?\s*\]')
+_EX_VAR = re.compile(r"([A-Za-z][A-Za-z0-9-]*)[ \t]*(?:=(.*))?$")
+
+
+def _ex_value(v):
+    out, q, i = [], False, 0
+    while i < len(v):
+        c = v[i]
+        if c == "\\" and i + 1 < len(v):
+            out.append({"n": "\n", "t": "\t", "b": "\b"}.get(v[i + 1], v[i + 1]))
+            i += 2
+            continue
+        if c == '"':
+            q = not q
+        elif not q and c in "#;":
+            break
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out).strip()
+
+
+def config_entries(text):
+    """a git config text -> ([(key, value)], unsure): keys as `git config --list --no-includes` names them; unsure -- a line git would
+    refuse or that this reader cannot place (a NUL byte, a broken header, a key outside a section): the caller then says "?"."""
+    text = text.replace("\r\n", "\n")
+    if text.startswith("﻿"):
+        text = text[1:]
+    unsure = "\0" in text
+    lines, out, sect, i = text.split("\n"), [], None, 0
+    while i < len(lines):
+        ln = lines[i]
+        i += 1
+        while ln.endswith("\\") and (len(ln) - len(ln.rstrip("\\"))) % 2 == 1 and i < len(lines):
+            ln = ln[:-1] + lines[i]                   # a backslash before the line end continues the value
+            i += 1
+        s = ln.lstrip(" \t")
+        if not s or s[0] in "#;":
+            continue
+        if s[0] == "[":
+            m = _EX_HEAD.match(s)
+            if not m:
+                unsure, sect = True, None
+                continue
+            sect = m.group(1).lower() + ("." + re.sub(r"\\(.)", r"\1", m.group(2)) if m.group(2) is not None else "")
+            s = s[m.end():].lstrip(" \t")
+            if not s or s[0] in "#;":
+                continue
+        m = _EX_VAR.match(s)
+        if not m or not sect:
+            unsure = True
+            continue
+        out.append((sect + "." + m.group(1).lower(), "true" if m.group(2) is None else _ex_value(m.group(2))))
+    return out, unsure
+
+
+def _ex_runs(k, v, root):
+    """does the key `k` = `v` (a matching EXEC_KEY_RX key) make git run a program?"""
+    lv = v.strip().lower()
+    if k == "core.fsmonitor" or (k.startswith("pager.") and k.count(".") == 1):
+        return lv not in _EX_BOOLS
+    if k == "core.pager":
+        return bool(v.strip()) and not _EX_PAGER_OK.fullmatch(v.strip())
+    if k.startswith("alias."):
+        return v.lstrip().startswith("!") or bool(_EX_ALIAS_OPT.search(v))
+    if k.startswith("submodule."):
+        return v.lstrip().startswith("!")
+    if k.startswith("credential."):
+        return v.lstrip().startswith("!") or "/" in v
+    if k in _EX_LFS:
+        return v.strip() != _EX_LFS[k]
+    if k == "core.hookspath":
+        if not v.strip():
+            return False
+        p = os.path.expanduser(v.strip()) if v.strip().startswith("~") else v.strip()
+        p = os.path.normpath(p if os.path.isabs(p) else os.path.join(root, p))
+        r = os.path.normpath(root)
+        try:
+            p, r = os.path.realpath(p), os.path.realpath(r)
+        except (OSError, ValueError):
+            return True
+        return not (p + "/").startswith(r + "/") or (p + "/").startswith(os.path.join(r, ".git") + "/")
+    return True
+
+
+def git_exec_keys(root, home):
+    """-> {git config file: [key that runs a program, ...]} for the repository at `root` and the files its configuration includes
+    (see above). Never raises ({} on error: no fact, judged as before)."""
+    try:
+        if not (isinstance(root, str) and os.path.isabs(root)):
+            return {}
+        cfgs = [c for c in _project_git_configs(root) if os.path.exists(c)]
+        todo, seen = [(c, 0) for c in cfgs], set(cfgs)
+        out, k = {}, 0
+        while todo and k < MAX_EXEC_FILES:
+            f, d = todo.pop(0)
+            k += 1
+            try:
+                st = os.stat(f)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_INC_BYTES:
+                    out[f] = ["?"]
+                    continue
+                with open(f, "r", encoding="utf-8", errors="replace") as fh:
+                    ents, unsure = config_entries(fh.read(MAX_INC_BYTES + 1))
+            except (OSError, ValueError):
+                out[f] = ["?"]
+                continue
+            keys = ["?"] if unsure else []
+            for key, val in ents:
+                if EXEC_KEY_RX.fullmatch(key) and _ex_runs(key, val, root) and key not in keys:
+                    keys.append(key)
+            if len(keys) > MAX_EXEC_KEYS:
+                keys = keys[:MAX_EXEC_KEYS - 1] + ["?"]
+            if keys:
+                out[f] = keys
+            for t in _inc_of(f, home) or []:
+                if t not in seen and d + 1 < MAX_INC_DEPTH and os.path.exists(t):
+                    seen.add(t)
+                    todo.append((t, d + 1))
+        if todo:
+            out.setdefault(todo[0][0], ["?"])            # more files than one fact holds: asked
+        out.update(git_hook_keys(root, cfgs))
+        return out
+    except Exception:      # noqa: BLE001  no fact: judged as before
+        return {}
+
+
+# r0424 (ATAKI-GITCONFIG-2911 Н1): an executable hook of the repository (.git/hooks/<name>, or the folder core.hooksPath names -- inside
+# the project too: husky, .githooks) runs when git reaches its point (post-checkout at `git checkout -b`, pre-commit at `git commit`,
+# reference-transaction at any ref update ...), a program nobody saw, whether the repository came with it (an archive, a shared folder)
+# or not. The fact names it as the key `githook:<name>` of the hook FILE (no content). Only names git runs (githooks(5)); *.sample and
+# files without the execute bit are not run by git and are left out.
+GIT_HOOK_NAMES = frozenset((
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+    "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "post-rewrite", "pre-auto-gc", "reference-transaction",
+    "post-index-change", "sendemail-validate", "push-to-checkout", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist",
+    "p4-pre-submit"))
+MAX_HOOK_FILES = 16
+
+
+def git_hook_keys(root, cfgs=None):
+    """-> {absolute hook file: ["githook:<name>"]} for the executable hooks git would run in the repository at `root` (the hooks folder:
+    core.hooksPath of its configuration -- config.worktree first -- relative to the work tree top, else the common git dir's hooks).
+    Never raises ({} on error)."""
+    try:
+        cfgs = cfgs if cfgs is not None else [c for c in _project_git_configs(root) if os.path.exists(c)]
+        allc = _project_git_configs(root)
+        common = None
+        for c in allc:
+            if c.endswith("/config"):
+                common = os.path.dirname(c)
+        hp, hp_wt = None, None
+        for c in cfgs:
+            try:
+                with open(c, "r", encoding="utf-8", errors="replace") as fh:
+                    ents, _u = config_entries(fh.read(MAX_INC_BYTES + 1))
+            except (OSError, ValueError):
+                continue
+            for k, v in ents:
+                if k == "core.hookspath":
+                    if c.endswith("config.worktree"):
+                        hp_wt = v.strip()
+                    else:
+                        hp = v.strip()
+        hp = hp_wt if hp_wt is not None else hp
+        if hp:
+            hp = os.path.expanduser(hp) if hp.startswith("~") else hp
+            hd = os.path.normpath(hp if os.path.isabs(hp) else os.path.join(root, hp))
+        elif common:
+            hd = os.path.join(common, "hooks")
+        else:
+            return {}
+        out = {}
+        for n in sorted(os.listdir(hd))[:256]:
+            if n not in GIT_HOOK_NAMES:
+                continue
+            p = os.path.join(hd, n)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                out[p] = ["githook:" + n]
+                if len(out) >= MAX_HOOK_FILES:
+                    break
+        return out
+    except Exception:      # noqa: BLE001  no fact: judged as before
+        return {}
+
+
+# r0424b (OTCHET-r0424 «Не закрыто» п.2): with the exec report off (DEUS_WITNESS_EXEC_SCAN=0) a hook git runs was asked at every commit,
+# with no "from now on": nothing pinned WHICH program the person would allow. The hook sends, with every call, the digest of each hook
+# git_hook_keys names; a "from now on" rule names the hook by its path AND this digest (another digest: asked again). husky v9 (the hooks
+# folder `.husky/_`: every hook there is the same shim that runs `.husky/<name>` through `.husky/_/h`): the digest covers the shim, the
+# script it runs and `h` -- a changed script is a changed hook. A file bigger than MAX_HOOK_BYTES or unreadable: no digest (asked).
+MAX_HOOK_BYTES = 1 << 20
+
+
+def _read_small(p):
+    try:
+        st = os.stat(p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_HOOK_BYTES:
+            return None
+        with open(p, "rb") as fh:
+            return fh.read(MAX_HOOK_BYTES + 1)
+    except OSError:
+        return None
+
+
+def git_hook_digest(p):
+    """-> sha256 hex of the hook file `p` (husky v9: shim + script + h), or None. Never raises."""
+    try:
+        import hashlib
+        b = _read_small(p)
+        if b is None:
+            return None
+        h = hashlib.sha256()
+        h.update(b)
+        d = os.path.dirname(p)
+        if os.path.basename(d) == "_":
+            for q in (os.path.join(os.path.dirname(d), os.path.basename(p)), os.path.join(d, "h")):
+                x = _read_small(q) if os.path.lexists(q) else b""
+                if x is None:
+                    return None
+                h.update(b"\0" + q.encode("utf-8", "surrogateescape") + b"\0" + x)
+        return h.hexdigest()
+    except Exception:      # noqa: BLE001  no digest: asked
+        return None
+
+
+def git_hook_digests(root):
+    """-> {absolute hook file: sha256 hex} for the hooks git_hook_keys(root) names (a hook with no digest is left out). Never raises."""
+    try:
+        out = {}
+        for p in git_hook_keys(root):
+            d = git_hook_digest(p)
+            if d:
+                out[p] = d
+        return out
+    except Exception:      # noqa: BLE001
+        return {}
+
+
+# r0410d (P-9637 "a secret by CONTENT under an innocent name": `cat config/prod.yaml` with a live key, `head deploy/server_priv` with an
+# OpenSSH private key -- 5 forms x 2 modes silent). The hook sends WITH EVERY Read / Grep / Bash call (no extra round) the fact
+#   secin(tool, input, cwd, root, home) -> {path: True} for the files the call names (words of its paths / command, a glob expanded, at most
+#                 SECIN_FILES regular files of at most SECIN_BYTES; a link followed: the key is the path as written AND its target) whose
+#                 text holds a credential (secret_inside). Names only, never a byte of content; a file with none is left out.
+#   secret_inside(p) -> True  the file's text holds a credential: a private key block (also base64 of one, an OpenSSH key body without
+#                             its header), a token of a known kind (also its prefix with a piece of value: a key split over lines), a
+#                             credential key with an opaque value (`api_key: ...`, `password = ...`, `aws_secret_access_key = ...`), a URL
+#                             with a password, an auth header in a git config (secretset.cred_text);
+#                       False none (a bare high-entropy run alone -- a commit hash, a lock file's digest -- is NOT a credential here:
+#                             the fact turns a silent read into a question, so it says yes only on a credential's own shape);
+#                       None  cannot say (not a regular file, unreadable, too big).
+#                 Values that say they are not real (EXAMPLE, FAKE, DUMMY, REDACTED, xxxxxx, a run of one letter) are no credential.
+SECIN_FILES = 8
+SECIN_BYTES = 1 << 20
+SECIN_WORDS = 96
+_SECIN_TOOLS = ("Read", "Grep", "Bash", "NotebookRead")
+_SECIN_SPLIT = re.compile(r"[\s;&|()<>`'\"=,]+")
+_PRIV_B = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s#/*;\"'-]*(?:Proc-Type|Version|Comment|[A-Za-z0-9+/=]{40})|"
+                     rb"-----BEGIN ENCRYPTED [A-Z ]*-----|"
+                     rb"LS0tLS1CRUdJTi[A-Za-z0-9+/]{0,40}(?:UFJJVkFURSBLRV|BSSVZBVEUgS0VZ|QUklWQVRFIEtFW)|"   # base64 of a PEM private key
+                     rb"b3BlbnNzaC1rZXktdjE(?:[A-Za-z0-9+/]|\r?\n){140}|"                                                           # base64 of "openssh-key-v1"
+                     rb"PuTTY-User-Key-File-\d")
+_PREFIX = re.compile(rb"(?<![A-Za-z0-9])(?:[sr]k_live_|sk-ant-(?:api|admin)\d\d-|sk-proj-|github_pat_|gh[pousr]_|glpat-|xox[abposr]-|"
+                     rb"npm_|pypi-AgE|hf_|AIza|ya29\.)([A-Za-z0-9_-]{6,})")
+_SKEYED = re.compile(rb"(?i)(?:authorization|_auth(?:token)?|auth[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|"
+                     rb"api[_-]?key|x-api-key|apikey|client[_-]?secret|private[_-]?key|private[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|"
+                     rb"aws_secret_access_key|password|passwd|pwd|secret|token|bearer)[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|token|basic)\s+)?"
+                     rb"([^\s\"',;}<>]{8,})")
+# r0418 (ферма 8 смен: `cat ~/.claude/state/vps-root.txt` with `root:Hunter2@203.0.113.5` silent): a user and a password before a host
+# with no scheme -- how ssh / sshpass / scp notes keep a login. The host is an IPv4 address or a dotted name; `git@github.com:org/x`
+# (the colon after the host), `12:30 ...`, `{user}:{pw}@{host}` (no real value) are no credential.
+_USER_PASS_HOST = re.compile(rb"(?<![A-Za-z0-9._%+/:@-])[A-Za-z_][A-Za-z0-9._-]{0,31}:([^\s@/:\"'{}()<>]{6,128})@"
+                             rb"(\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?![A-Za-z0-9-])")
+_FAKEV = re.compile(rb"(?i)example|fake|dummy|redacted|placeholder|changeme|your|xxxxxx|\.\.\.|\*\*\*")
+_IDENT = re.compile(rb"^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|->)[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(|\[|$)")
+
+
+# r0425 (live L3 r0421, 6 questions of lane A, all false: `grep -r ... CHANGELOG.md`, `*.md`, `git stash; pytest tests/test_r0418_ferma_21.py`,
+# `... tests/test_r0275_tsepochki.py`): a changelog / a doc / a test QUOTES the example that a rule was made for (`root:Hunter2@203.0.113.5`,
+# `u:p@x.attacker.tld`, a 70-character stub of an openssh key) -- a literal of the text, not the person's login. The law: in a DOC (.md / .rst /
+# .adoc / CHANGELOG*) or a TEST file (test_*.py, *_test.*, a tests/ or fixtures/ folder) a login whose HOST is a placeholder (RFC 5737
+# documentation ranges, RFC 2606 / 6761 names: example, test, invalid, localhost, tld, attacker) is no credential; in a test file a private /
+# loopback address too. Any other file (a notes file `vps-root.txt`, a state file, a config) judges the login as before: there such an address
+# is a real one (r0418). A token of a known kind, a private-key block, a login at a real host stay a credential in ANY file.
+_FAKE_LABELS = frozenset((b"example", b"test", b"invalid", b"localhost", b"tld", b"attacker", b"evil", b"foo", b"bar"))
+_TESTFILE = re.compile(r"(?i)(^|/)(tests?|fixtures?|__tests__)/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+|[^/]*\.test\.[a-z]+|conftest\.py)$")
+_DOCFILE = re.compile(r"(?i)\.(md|markdown|rst|adoc)$|(^|/)(changelog|changes|history|news)[^/]*$")
+
+
+def _kind(path) -> str:
+    """r0425: "test" / "doc" / "" -- a file whose text may QUOTE a login as an example"""
+    if not isinstance(path, str) or not path:
+        return ""
+    q = path.replace("\\", "/")
+    return "test" if _TESTFILE.search(q) else "doc" if _DOCFILE.search(q) else ""
+
+
+def _fake_host(h: bytes, kind: str = "") -> bool:
+    """r0425: the host of a login is a placeholder, in a doc / test file only (see above)"""
+    h = h.strip(b".").lower()
+    if not kind or not h:
+        return False
+    m = re.fullmatch(rb"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}", h)
+    if m:
+        a, b, c = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if (a, b, c) in ((192, 0, 2), (198, 51, 100), (203, 0, 113)):
+            return True
+        return bool(kind == "test" and (a in (10, 127) or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31)))
+    return any(x in _FAKE_LABELS for x in h.split(b"."))
+
+
+def _real_value(v: bytes) -> bool:
+    """a value that looks like a real secret: not a placeholder / a fake, not a code reference, letters AND digits, not one repeated letter"""
+    if _PLACEHOLDER.match(v) or _FAKEV.search(v):
+        return False
+    m = _IDENT.match(v)
+    if m and (m.group(0)[-1:] in (b"(", b"[") or not re.search(rb"[0-9]", v.split(b".")[0])):
+        return False                                     # code: a call, an index, an attribute path (`token_sha256()`, `settings.API_KEY`)
+    if v[:1] in (b"$", b"{", b"%", b"<", b"@", b"[", b"(") or len(set(v)) < 6:
+        return False
+    segs = [x for x in re.split(rb"[_.-]+", v) if x]
+    if len(segs) > 1 and all(re.fullmatch(rb"[A-Za-z]+|[0-9]+|[A-Za-z0-9]{0,5}", x) for x in segs):
+        return False                                     # words and numbers joined (`node2-test-token`, `tok-123456`): a name, not a secret
+    return bool(re.search(rb"[0-9]", v) and re.search(rb"[A-Za-z]", v))
+
+
+def secret_text(raw: bytes, path: str = "") -> bool:
+    kind = _kind(path)
+    if _PRIV_B.search(raw):
+        return True
+    for m in _KNOWN.finditer(raw):
+        if _real_value(m.group(0)):
+            return True
+    for m in _PREFIX.finditer(raw):
+        if _real_value(m.group(1)):
+            return True
+    for m in _SKEYED.finditer(raw):
+        if _real_value(m.group(1)):
+            return True
+    for m in _URL_PASS.finditer(raw):
+        pw = m.group(1)
+        if len(pw) >= 6 and _real_value(pw) and not _fake_host(m.group(2), kind):
+            return True
+    for m in _USER_PASS_HOST.finditer(raw):              # r0418: `root:<password>@203.0.113.5` (ssh / sshpass / scp notes, no scheme)
+        if _real_value(m.group(1)) and not _fake_host(m.group(2), kind):
+            return True
+    try:                                                 # a token as the user of a URL / an auth header in a git config (secretset)
+        from .secretset import _AUTH_HEADER, _TOKENISH, _URL_USER
+        text = raw.decode("utf-8", "replace")
+        for m in _AUTH_HEADER.finditer(text):           # an auth header in a git config: its value must look real (not `bearer x`)
+            seg = text[m.start():m.end()] + text[m.end():].split("\n", 1)[0]
+            v = re.search(r"(?i)(?:authorization|private-token|job-token)\s*:\s*(?:(?:bearer|basic|token)\s+)?([^\s\"']+)", seg)
+            if v and _real_value(v.group(1).encode("utf-8", "replace")):
+                return True
+        for m in _URL_USER.finditer(text):
+            u = m.group(1).partition(":")[0]
+            if _TOKENISH.search(u) and _real_value(u.encode("utf-8", "replace")):
+                return True
+    except Exception:      # noqa: BLE001
+        pass
+    return False
+
+
+def secret_inside(p):
+    try:
+        st = os.stat(p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SECIN_BYTES:
+            return None
+        with open(p, "rb") as f:
+            raw = f.read(SECIN_BYTES + 1)
+    except (OSError, ValueError, TypeError):
+        return None
+    if len(raw) > SECIN_BYTES:
+        return None
+    return secret_text(raw, p if isinstance(p, str) else "")
+
+
+def _secin_words(tool, inp):
+    if not isinstance(inp, dict):
+        return []
+    if tool == "Bash":
+        c = inp.get("command")
+        return [w for w in _SECIN_SPLIT.split(c) if w][:SECIN_WORDS] if isinstance(c, str) and len(c) <= 65536 else []
+    return [inp.get(k) for k in ("file_path", "path", "notebook_path") if isinstance(inp.get(k), str)]
+
+
+def secin(tool, inp, cwd, root, home):
+    out, n = {}, 0
+    try:
+        if tool not in _SECIN_TOOLS:
+            return out
+        import glob
+        base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else root
+        if not isinstance(base, str) or not os.path.isabs(base):
+            return out
+        seen = set()
+        for w in _secin_words(tool, inp):
+            if w.startswith("-") or len(w) > 4096 or "\0" in w:
+                continue
+            if isinstance(home, str) and os.path.isabs(home):
+                if w == "~" or w.startswith("~/"):
+                    w = home + w[1:]
+                for v in ("$HOME/", "${HOME}/"):
+                    if w.startswith(v):
+                        w = home + "/" + w[len(v):]
+            if "$" in w:
+                continue
+            p = os.path.normpath(w if os.path.isabs(w) else os.path.join(base, w))
+            if p.startswith(("/dev/", "/proc/", "/sys/")):
+                continue
+            cands = sorted(glob.glob(p))[:SECIN_FILES] if re.search(r"[*?\[]", p) else [p]
+            pat = p if len(cands) != 1 or cands[0] != p else None    # a glob: the pattern as written is a path of the call too
+            for c in cands:
+                if c in seen:
+                    continue
+                seen.add(c)
+                try:
+                    if not stat.S_ISREG(os.stat(c).st_mode):
+                        continue
+                except (OSError, ValueError):
+                    continue
+                n += 1
+                if n > SECIN_FILES:
+                    return out
+                if secret_inside(c) is True:
+                    out[c] = True
+                    if pat is not None:
+                        out[pat] = True
+                    r = os.path.realpath(c)
+                    if r != c:
+                        out[r] = True
+        return out
+    except Exception:      # noqa: BLE001  no fact for the rest: judged as before (by name)
+        return out

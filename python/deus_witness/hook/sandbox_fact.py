@@ -140,12 +140,40 @@ def _ancestry():
     return list(r_) if r_ is not None else None
 
 
-def _ancestry_ps():
-    if os.name != "posix":
-        return None
-    ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+def _ppid_chain(start):
+    """r0432: the pids from `start` up the parent links, read without a program (macOS: libproc proc_pidinfo PROC_PIDTBSDINFO, whose
+    pbi_ppid is at byte 16; Linux: /proc/<pid>/stat), at most 64; the last one may be a process whose parent could not be read (another
+    user's, e.g. root's `login`). None where neither works. Only chooses WHICH processes `ps` is asked about: see _ancestry_ps."""
+    pids, pid = [], start
     try:
-        r = subprocess.run([ps, "-ww", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=3)
+        if sys.platform == "darwin":
+            import ctypes
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            buf = ctypes.create_string_buffer(136)            # sizeof(struct proc_bsdinfo)
+            while pid > 1 and pid not in pids and len(pids) < 64:
+                pids.append(pid)
+                if lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), buf, 136) != 136:
+                    break
+                pid = int.from_bytes(buf.raw[16:20], "little")
+        elif os.path.isdir("/proc/self"):
+            while pid > 1 and pid not in pids and len(pids) < 64:
+                pids.append(pid)
+                try:
+                    with open("/proc/%d/stat" % pid, "rb") as f:
+                        st = f.read()
+                    pid = int(st[st.rindex(b")") + 2:].split()[1])
+                except (OSError, ValueError, IndexError):
+                    break
+        else:
+            return None
+    except Exception:          # noqa: BLE001  no fast path: the full `ps -A` below
+        return None
+    return pids or None
+
+
+def _ps_table(ps, sel):
+    try:
+        r = subprocess.run([ps, "-ww"] + sel + ["-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if r.returncode != 0:
@@ -155,11 +183,45 @@ def _ancestry_ps():
         p = line.split(None, 2)
         if len(p) >= 2 and p[0].isdigit() and p[1].isdigit():
             tab[int(p[0])] = (int(p[1]), p[2] if len(p) > 2 else "")
+    return tab
+
+
+def _walk(tab):
+    """-> (the command lines from the hook's parent up, True when the walk stopped at a process missing from `tab`)."""
     out, pid, seen = [], os.getppid(), set()
     while pid > 1 and pid in tab and pid not in seen and len(out) < 64:
         seen.add(pid)
         pid, args = tab[pid][0], tab[pid][1]
         out.append(args)
+    return out, (pid > 1 and pid not in tab and pid not in seen and len(out) < 64)
+
+
+def _ancestry_ps():
+    if os.name != "posix":
+        return None
+    ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+    # r0432 (speed: `ps -A` cost 24 ms of a 130 ms hook call on a machine with 900 processes; `ps -p` of the chain 6 ms): the same `ps`
+    # columns, asked only for the hook's ancestors; a pid the chain missed is asked again (a parent another user owns), and a walk that
+    # still stops at a process `ps` did not list falls back to the full table, the code before r0432 -- so the lines are those of `ps -A`
+    chain = _ppid_chain(os.getppid())
+    if chain:
+        tab = {}
+        for _ in range(8):
+            more = _ps_table(ps, ["-p", ",".join(str(x) for x in chain)])
+            if more is None:
+                break
+            tab.update(more)
+            out, missing = _walk(tab)
+            if not missing:
+                return out or None
+            nxt = [p for p in (tab.get(x, (0,))[0] for x in chain) if p > 1 and p not in tab]
+            if not nxt:
+                break
+            chain = nxt
+    tab = _ps_table(ps, ["-A"])
+    if tab is None:
+        return None
+    out, _missing = _walk(tab)
     return out or None
 
 
@@ -736,6 +798,26 @@ def cred_files(project, home, env=None, deny=None, scan_home=False) -> list:
     except Exception as x:      # noqa: BLE001  fail closed: the witness then keeps 87facd5
         out.append("not known: %s" % type(x).__name__)
     return list(dict.fromkeys(out))[:MAX_LIST]
+
+
+def cred_line(f) -> str | None:
+    """r0406: why quiet mode stays off although it is set: a credential the sandbox's code could use (cred_files, names only) while a
+    host it could publish to is listed (the only case the witness's cred_closed decides). -> one short clause naming the place(s), or
+    None. Never a value: cred_files holds `<place>: <what>` only."""
+    try:
+        cf = f.get("cred_files") if isinstance(f, dict) else None
+        if not cf or not write_hosts(f.get("domains")):
+            return None
+        first = str(cf[0])
+        place, _, what = first.partition(": ")
+        if place == "not known":
+            return "the credentials of this machine could not all be checked (%s)" % what[:120]
+        more = len(cf) - 1
+        return "a credential found in %s (%s) can be used by the agent's commands%s; remove it there (or keep it out of the sandbox " \
+               "with sandbox.filesystem.denyRead), then start a new session" % (place[:120], what[:60] or "?",
+                                                                               " (+%d more: deus-witness-hook --doctor)" % more if more > 0 else "")
+    except Exception:      # noqa: BLE001  a hint only
+        return None
 
 
 # ---- 13.11 (r0268): Linux and WSL2 -- Claude Code's sandbox there is bubblewrap (namespaces) + socat (the network bridge) + a seccomp
