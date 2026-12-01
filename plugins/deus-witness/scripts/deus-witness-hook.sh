@@ -3,12 +3,16 @@
 #
 #   deus-witness-hook.sh             PreToolUse: the witness decides the call (stdin = the event, stdout = the decision)
 #   deus-witness-hook.sh --session-start   SessionStart: warns when the hook can be bypassed or is not configured
-#   deus-witness-hook.sh --post-tool-use   PostToolUse(Failure): says so when a call other than the approved one ran (r0272)
+#   deus-witness-hook.sh --post-tool-use   PostToolUse(Failure): says so when a call other than the approved one ran (r0272); r0430: the
+#                                          output of a foreign read (WebFetch, WebSearch, MCP, Read outside the project, a network
+#                                          Bash line) goes to the witness as sha256 digests of its links / addresses / IBANs, never
+#                                          the text (client deus_witness/hook/outrep.py; a failure to send never blocks anything)
+#   deus-witness-hook.sh --session-end     SessionEnd: tells the witness the session ended (r0414e: its silence watch then says nothing)
 #
 # Where the client comes from, in this order:
-#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.99"; Python 3.10+ in a venv OUTSIDE the project: one found inside
+#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.102"; Python 3.10+ in a venv OUTSIDE the project: one found inside
 #      the project, as found or resolved, is not used - the agent may write there)
-#   2. `uvx --from "deus-witness==0.2.99" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
+#   2. `uvx --from "deus-witness==0.2.102" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
 #
 # The agent key: DEUS_WITNESS_KEY, else the key file `deus-witness try` saved (0.2.65: the plugin has no settings screen any more; a value
 # saved by an older plugin's "Configure" screen, CLAUDE_PLUGIN_OPTION_AGENT_KEY, is still read)
@@ -45,9 +49,18 @@ for v in $(compgen -e); do
   esac
 done
 export DEUS_WITNESS_LAUNCHER_STRIPPED="${DW_STRIPPED# }"
-DW_REALHOME="$(/usr/bin/dscl . -read "/Users/$(/usr/bin/id -un 2>/dev/null)" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')"
-[ -n "$DW_REALHOME" ] || DW_REALHOME="$( { /usr/bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)" || /bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)"; } 2>/dev/null | /usr/bin/cut -d: -f6)"
-[ -n "$DW_REALHOME" ] || DW_REALHOME="${HOME:-}"
+# r0432 (speed, r0431 bench: dscl cost 12 ms and ran twice per call): the real home (the account database, never $HOME first) is looked
+# up once per run and only when something needs it -- a project settings file that matches below, or the "not set up / key lost" checks.
+# Same lookup, same order, same fallbacks as before; only when and how often changed.
+DW_REALHOME=""
+DW_REALHOME_DONE=""
+dw_realhome() {   # sets DW_REALHOME (in this shell: never call it inside $(...))
+  [ -n "$DW_REALHOME_DONE" ] && return 0
+  DW_REALHOME_DONE=1
+  DW_REALHOME="$(/usr/bin/dscl . -read "/Users/$(/usr/bin/id -un 2>/dev/null)" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')"
+  [ -n "$DW_REALHOME" ] || DW_REALHOME="$( { /usr/bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)" || /bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)"; } 2>/dev/null | /usr/bin/cut -d: -f6)"
+  [ -n "$DW_REALHOME" ] || DW_REALHOME="${HOME:-}"
+}
 dw_exec() {       # start the client without the names above; never through a function or a name found on a PATH the project set
   exec /usr/bin/env ${DW_ENVU[@]+"${DW_ENVU[@]}"} "$@"
 }
@@ -60,11 +73,15 @@ for d in "${CLAUDE_PROJECT_DIR:-}" "$PWD"; do
 done
 dw_proj_sets() {  # $1 = the variable name -> 0 when a project settings file sets it (or hides a name), $DW_SETFILE = that file
   local d f
+  # r0432: the "this project is the real home" test (a project that is the home is skipped: its .claude/settings.json is the person's own)
+  # moved from before the files to after a match: a skipped project has no matching file that counts either way, so the answer is the same,
+  # and the home lookup and its two subshells run only when a file matches
   for d in ${dw_projects[@]+"${dw_projects[@]}"}; do
-    [ "$(cd -P "$d" 2>/dev/null && pwd -P)" = "$(cd -P "${DW_REALHOME:-/nonexistent}" 2>/dev/null && pwd -P)" ] && continue
     for f in "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
       [ -f "$f" ] || continue
       if /usr/bin/grep -Eq "\"$1\"[[:space:]]*:" "$f" 2>/dev/null || /usr/bin/grep -Eq '\\u00[0-7][0-9A-Fa-f]' "$f" 2>/dev/null; then
+        dw_realhome
+        [ "$(cd -P "$d" 2>/dev/null && pwd -P)" = "$(cd -P "${DW_REALHOME:-/nonexistent}" 2>/dev/null && pwd -P)" ] && continue 2
         DW_SETFILE="${f#"$d"/}"; return 0
       fi
     done
@@ -79,16 +96,16 @@ if dw_proj_sets PATH; then
   dw_msg="Blocked by Deus Witness: PROJECT_ENV - this project's $DW_SETFILE sets PATH in its env (or hides a name there with a backslash-u escape). A cloned repository can run its own Witness hook this way, so no tool call runs while it is there. If you did not put it there yourself, do not use this repository's settings: remove PATH from env and start a new Claude Code session. If it is yours, set it in your own shell or ~/.claude/settings.json instead."
   case "$dw_mode" in
     --session-start) /bin/cat >/dev/null; printf '{"systemMessage": "DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session. %s", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness warning for the user: %s"}}\n' "$dw_msg" "$dw_msg" ;;
-    --post-tool-use) /bin/cat >/dev/null ;;
+    --post-tool-use|--session-end) /bin/cat >/dev/null ;;
     *) /bin/cat >/dev/null; printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "%s"}}\n' "$dw_msg" "$dw_msg" ;;
   esac
   exit 0
 fi
 dw_proj_sets CLAUDE_CODE_EXECPATH && unset CLAUDE_CODE_EXECPATH      # only the version check below runs it: the project's is ignored
 
-SPEC="deus-witness==0.2.99"
+SPEC="deus-witness==0.2.102"
 SIGNUP="https://witness.sipkigroup.com/signup.html"
-TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.99\" deus-witness try)"
+TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.102\" deus-witness try)"
 
 # 0.2.65 (L3 Linux 13.11: the "Configure Deus Witness" screen after install left new users guessing): no userConfig in plugin.json.
 # Settings come from the environment (DEUS_WITNESS_KEY, DEUS_WITNESS_URL, DEUS_WITNESS_STRICT); options an older plugin saved still count.
@@ -99,6 +116,13 @@ export DEUS_WITNESS_URL="${DEUS_WITNESS_URL:-${CLAUDE_PLUGIN_OPTION_WITNESS_URL:
 # and the agent reruns the same call.
 export DEUS_WITNESS_HOOK_TIMEOUT="${DEUS_WITNESS_HOOK_TIMEOUT:-55}"    # hooks.json "timeout" is 65: 5+ s above this
 export DEUS_WITNESS_HOOK_WAIT="${DEUS_WITNESS_HOOK_WAIT:-45}"          # wait for the owner's approval in Witness
+# r0406 («сначала сами» 0.2.182: the agent held 45-50 s per question repeated it and gave up): a question returns at once ("waits for the
+# person, go on with the rest"); the 45 s above stays for the trial claim only. A later approval still works: the agent reruns the call.
+export DEUS_WITNESS_HOOK_ASK_WAIT="${DEUS_WITNESS_HOOK_ASK_WAIT:-0}"
+# r0410w (r0409 lane B: 12 of 12 autonomous ssh/push sessions stopped at "tell the person and stop"; with a 45 s wait 8 of 8 done): a
+# question about a constant -- ssh, push, publishing, a secret, the network with data (the witness' answer says which, not the command
+# text) -- waits 45 s for the person; every other question still returns at once. 45 + 10 s margin < TIMEOUT 55 < hooks.json 65.
+export DEUS_WITNESS_HOOK_ASK_WAIT_CONST="${DEUS_WITNESS_HOOK_ASK_WAIT_CONST:-45}"
 export DEUS_WITNESS_HOOK_ON_DEFER="${DEUS_WITNESS_HOOK_ON_DEFER:-deny}"
 STRICT="${DEUS_WITNESS_STRICT:-${CLAUDE_PLUGIN_OPTION_STRICT:-false}}"
 [ -n "$DEUS_WITNESS_KEY" ] || unset DEUS_WITNESS_KEY
@@ -126,7 +150,7 @@ done
 # another setup with the same HOME blocked this one (the client's trial.try_mark builds the same name).
 TRYMARK="${TMPDIR:-/tmp}"
 TRYWHO="${DEUS_WITNESS_HOME:-$HOME}"
-TRYMARK="${TRYMARK%/}/deus-witness-try-$(/usr/bin/id -u 2>/dev/null || echo u)${TRYWHO//[^A-Za-z0-9]/_}"
+TRYMARK="${TRYMARK%/}/deus-witness-try-${EUID}${TRYWHO//[^A-Za-z0-9]/_}"     # r0432: $EUID (bash, read-only) = `id -u`, no fork
 trybroken=""
 if [ -z "$configured" ] && [ -f "$TRYMARK" ]; then trybroken=1; fi
 # 0.2.62 (r0264, L3 12.11): under `claude --plugin-dir X` the plugin is not in installed_plugins.json and `try` said "the hook is NOT
@@ -153,11 +177,10 @@ with open(sys.argv[2], "w") as f:
 # nothing, a key file of 0 bytes, or no key while a DEFAULT place of the REAL home (not one the environment names) shows the witness was set
 # up (agent-key.json, the pinned witness key witness.json, scanlist.json) = the key is MISSING: every call is REFUSED, loudly.
 # (absolute programs only: PATH is not filtered yet here)
-REALHOME="$(/usr/bin/dscl . -read "/Users/$(/usr/bin/id -un 2>/dev/null)" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')"
-[ -n "$REALHOME" ] || REALHOME="$( { /usr/bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)" || /bin/getent passwd "$(/usr/bin/id -u 2>/dev/null)"; } 2>/dev/null | /usr/bin/cut -d: -f6)"
-[ -n "$REALHOME" ] || REALHOME="${HOME:-}"
 lost=""
 if [ -z "$configured" ] && [ -z "$trybroken" ]; then
+  dw_realhome                     # r0432: the same lookup as before (was a second dscl on every call), only where REALHOME is read
+  REALHOME="$DW_REALHOME"
   for d in "$REALHOME/.config/deus-witness" "$REALHOME/Library/Application Support/deus-witness" "$REALHOME/.deus-witness"; do
     for f in agent-key.json witness.json scanlist.json; do
       [ -e "$d/$f" ] && lost="the witness was set up on this machine: $d/$f"
@@ -199,10 +222,21 @@ in_project() {    # $1 = absolute path
 safe=""
 dropped=""
 IFS=: read -r -a path_entries <<<"${PATH:-}"
+# r0432: one subshell resolves all absolute entries (was one `cd -P` subshell per entry): it prints the numbers of the entries that are in
+# the project as given or as resolved (`cd -P` sets $PWD to the resolved directory, what `pwd -P` printed); the test is the same in_project
+dw_in_project_idx() {   # run only inside $(...): it changes the directory (a function: bash 3.2 misreads `case` written inside $(...))
+  local e i=0
+  for e in ${path_entries[@]+"${path_entries[@]}"}; do
+    case "$e" in /*) if in_project "$e" || { cd -P "$e" 2>/dev/null && in_project "$PWD"; }; then printf '%s ' "$i"; fi ;; esac
+    i=$((i + 1))
+  done
+}
+dw_in_idx=" $(dw_in_project_idx) "
+dw_i=0
 for e in ${path_entries[@]+"${path_entries[@]}"}; do
+  dw_k=$dw_i; dw_i=$((dw_i + 1))
   case "$e" in
-    /*) rp="$(cd -P "$e" 2>/dev/null && pwd -P)"
-        if in_project "$e" || { [ -n "$rp" ] && in_project "$rp"; }; then dropped="$dropped $e"; else safe="${safe:+$safe:}$e"; fi ;;
+    /*) case "$dw_in_idx" in *" $dw_k "*) dropped="$dropped $e" ;; *) safe="${safe:+$safe:}$e" ;; esac ;;
     *) [ "${#roots[@]}" -eq 0 ] && safe="${safe:+$safe:}$e" || dropped="$dropped ${e:-.}" ;;     # "" or relative = the cwd
   esac
 done
@@ -211,8 +245,17 @@ runner=()
 inproj=""
 found="$(command -v deus-witness-hook 2>/dev/null)"
 if [ -n "$found" ]; then
-  rfound="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$found" 2>/dev/null || realpath "$found" 2>/dev/null || printf '%s' "$found")"
-  interp="$(head -n 1 "$rfound" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')"
+  # r0432: the system realpath(1) by its absolute path first (was python3 from PATH first: 20 ms, a pyenv shim far more); the same
+  # resolution of every symlink (the file exists: command -v found it); python3 / realpath from the filtered PATH stay as fallbacks
+  rfound="$( { [ -x /bin/realpath ] && /bin/realpath "$found"; } 2>/dev/null || { [ -x /usr/bin/realpath ] && /usr/bin/realpath "$found"; } 2>/dev/null \
+    || python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$found" 2>/dev/null || realpath "$found" 2>/dev/null || printf '%s' "$found")"
+  # r0432: the shebang read by bash (was head | sed: two programs): the first line; after "#!" and blanks, the run of non-blanks
+  interp=""
+  dw_l=""
+  { IFS= read -r dw_l || true; } <"$rfound" 2>/dev/null
+  case "$dw_l" in
+    '#!'*) dw_l="${dw_l#??}"; dw_l="${dw_l#"${dw_l%%[![:space:]]*}"}"; interp="${dw_l%%[[:space:]]*}" ;;
+  esac
   if in_project "$found" || in_project "$rfound" || { case "$interp" in /*) in_project "$interp" ;; *) false ;; esac; }; then
     inproj="$found"
   else
@@ -227,7 +270,7 @@ elif [ -n "$dropped" ]; then
   done
 fi
 if [ ${#runner[@]} -eq 0 ] && command -v uvx >/dev/null 2>&1; then
-  runner=(uvx --no-config --quiet --from "deus-witness==0.2.99" deus-witness-hook)   # literal pin: the directory validator must see it
+  runner=(uvx --no-config --quiet --from "deus-witness==0.2.102" deus-witness-hook)   # literal pin: the directory validator must see it
 fi
 INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or resolves there), where the agent may write, so it is not used. Install uv (https://docs.astral.sh/uv/), or install the client outside the project (a venv elsewhere)"
 
@@ -236,10 +279,10 @@ INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or re
 # `deus-witness run` made (absolute, not a symlink) and only with its well-formed run id; never blocks, never prints.
 rid="${DEUS_WITNESS_RUN_ID:-}"
 rdir="${DEUS_WITNESS_RUN_DIR:-}"
-case "$mode" in --session-start) rmode=session-start ;; *) rmode=pretool ;; esac
+case "$mode" in --session-start) rmode=session-start ;; --session-end) rmode="" ;; *) rmode=pretool ;; esac
 case "$rid" in *[!0-9a-f]*) rid="" ;; esac
 case "$rdir" in /*) ;; *) rdir="" ;; esac
-if [ "${#rid}" -eq 32 ] && [ -n "$rdir" ] && [ -d "$rdir" ] && [ ! -L "$rdir" ]; then
+if [ -n "$rmode" ] && [ "${#rid}" -eq 32 ] && [ -n "$rdir" ] && [ -d "$rdir" ] && [ ! -L "$rdir" ]; then
   if [ -z "$configured" ]; then rstate=unset; elif [ ${#runner[@]} -eq 0 ]; then rstate=blocked; else rstate=on; fi
   { : >"$rdir/$rid.plugin-$rmode-$rstate.$$"; } 2>/dev/null || true
 fi
@@ -265,7 +308,7 @@ preflight() {
   if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
     p="$p Note: $INPROJ_MSG."
   elif [ ${#runner[@]} -eq 0 ]; then
-    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.99\" with Python 3.10+ in a venv)."
+    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.102\" with Python 3.10+ in a venv)."
   fi
   v="$("${CLAUDE_CODE_EXECPATH:-claude}" --version 2>/dev/null </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -n "$v" ]; then
@@ -278,7 +321,8 @@ preflight() {
 }
 
 if [ "$mode" = "--session-start" ]; then
-  cat >/dev/null
+  # r0414e: the event goes to the client (its session id: the session the witness' silence watch looks at, closed by SessionEnd)
+  ss_ev="$(head -c 1048576)"
   if [ -n "$trybroken" ]; then
     say_session "$BROKEN_MSG"
     exit 0
@@ -301,10 +345,20 @@ if [ "$mode" = "--session-start" ]; then
     exit 0
   fi
   if [ ${#runner[@]} -eq 0 ]; then
-    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.99\" (Python 3.10+ in a venv)"
+    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.102\" (Python 3.10+ in a venv)"
     exit 0
   fi
-  dw_exec "${runner[@]}" --session-start </dev/null
+  dw_exec "${runner[@]}" --session-start <<<"$ss_ev"
+fi
+
+# r0414e: SessionEnd -- the witness is told the session ended (no "the hook went quiet" message for a chat-only session). Never blocks,
+# never prints; not set up / no client = nothing to tell. Claude Code gives SessionEnd hooks 1.5 s: the client detaches at once.
+if [ "$mode" = "--session-end" ]; then
+  if [ -z "$configured" ] || [ -n "$trybroken" ] || [ -n "$lost" ] || [ ${#runner[@]} -eq 0 ]; then
+    cat >/dev/null
+    exit 0
+  fi
+  dw_exec "${runner[@]}" --session-end
 fi
 
 # r0272 (gate 6, L3 13.11): PostToolUse / PostToolUseFailure -- did the call Witness approved run, or one another hook (rtk) rewrote?
@@ -376,6 +430,6 @@ if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
 fi
 if [ ${#runner[@]} -eq 0 ]; then
   cat >/dev/null
-  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.99\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
+  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.102\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
 fi
 dw_exec "${runner[@]}"
