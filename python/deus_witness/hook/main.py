@@ -116,7 +116,7 @@ HINTS = {k: v[1] for k, v in LOCAL.items() if v[0] == "deny"}
 WAIT_STATUSES = ("pending_approval", "held")    # R1 29.10 (0.2.47): a held call is waited for like a question
 TRIAL_REASON = "ESCALATE_TRIAL_CLAIM"       # 0.2.28 (server 0.2.38): a trial account waits for its first touch
 TRIAL_OPEN_EVERY_S = 600
-TRIAL_WAIT_S = 90.0                          # 0.2.34: a trial account nobody has touched yet is waited for this long (an owner's question: DEUS_WITNESS_HOOK_WAIT)
+TRIAL_WAIT_S = 120.0                         # r0445: the ONE wait for the person (plugin HOOK_WAIT 120). 0.2.34: a trial account nobody has touched yet is waited for this long (an owner's question: DEUS_WITNESS_HOOK_WAIT)
 TRIAL_UNCLAIMED_TEXT = "This trial account has no passkey yet (nothing ran). Open the trial page from `/deus-witness:try` or `uvx --from deus-witness deus-witness try` (or the link it showed you), touch the passkey, then ask again."
 
 
@@ -247,24 +247,28 @@ TRIAL_GONE_TEXT = ("(this trial account no longer exists: its trial time ran out
 
 def trial_key_gone(env=None, transport=None, timeout=5.0):
     """27.10 (polygon O6): SessionStart with the trial key of the key file: one GET /v1/salt to the witness the file names. -> the text to show
-    when the witness refuses the key (401: erased or withdrawn), else None (a live key, not a trial key, or the witness unreachable: the
-    PreToolUse hook says what it finds then). The key goes only to the URL of the key file, as in judge()."""
+    when the witness refuses the key (401: erased or withdrawn), else None (a live key, not a trial key). The key goes only to the URL of the
+    key file, as in judge().
+    r0445 (owner 02.12: "account deleted" at every start, while `try` said "it already has your passkey"): the date in the key file is the
+    end of an UNCLAIMED trial; an account with a passkey never expires (server trial.expired). So the witness is asked first, and the file's
+    date is used only when the witness cannot be reached. The text is one short line with one command (the person reads it, not a log)."""
     s = Settings(env)
     if not s.key_trial or not s.key_from_file or s.url_conflict or not s.url:
         return None
-    msg = "DEUS WITNESS: your trial account no longer exists (its trial time ran out and it was erased, or it was withdrawn): tool calls are " \
-          "refused until you set up again. Run /deus-witness:try (or in your terminal: uvx --from deus-witness deus-witness try)."
-    exp = getattr(s, "file_expires_at", None)
-    if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < time.time() - 3600:
-        return msg
     try:
         import httpx
         kw = {"transport": transport} if transport is not None else {}
         with httpx.Client(base_url=s.url, timeout=timeout, **kw) as h:
             r = h.get("/v1/salt", headers={"Authorization": "Bearer " + s.key})
-        return msg if r.status_code == 401 else None
-    except Exception:      # noqa: BLE001  unreachable / anything else: not "gone"
+        return TRIAL_GONE_LINE if r.status_code == 401 else None
+    except Exception:      # noqa: BLE001  unreachable / anything else: only a date long past says "gone"
+        exp = getattr(s, "file_expires_at", None)
+        if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < time.time() - 3600:
+            return TRIAL_GONE_LINE
         return None
+
+
+TRIAL_GONE_LINE = "Deus Witness: your trial account was deleted, so tool calls are refused. Start a new one: /deus-witness:try"
 
 
 OVERRIDE_PREFIXES = ("DEUS_WITNESS_", "CLAUDE_PLUGIN_OPTION_")
@@ -2538,6 +2542,8 @@ class Facts:
         cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and _is_abs(ev.get("cwd")) else self.proc_cwd
         p = self.env.get("CLAUDE_PROJECT_DIR")
         self.root = _realpath(p if isinstance(p, str) and _is_abs(p) else cwd)    # the only directory the hook ever fingerprints
+        _rn = p if isinstance(p, str) and _is_abs(p) else cwd                     # r0445: the same folder as named (see related())
+        self.root_named = os.path.normpath(_rn) if isinstance(_rn, str) and _is_abs(_rn) and os.path.normpath(_rn) != os.sep else None
         # r0410p (P-9635): the files git includes from the project's / the person's configuration (paths only), sent with every call:
         # a write of one of them is a write of git's configuration (git runs what it names). An older witness ignores the key.
         try:
@@ -2626,6 +2632,8 @@ class Facts:
             # as written, and with quotes / backslashes / $VAR / ${VAR} taken out (bash joins `"${HOME}/a"1` into one word `<home>/a1`)
             for v in (t, _UNQUOTE.sub("", t), _UNQUOTE.sub("", _VAR.sub("", t))):
                 self.words.update(w for w in _WORD_SPLIT.split(v) if w)
+                # r0445: curl's `@file` (-d @.env, -F f=@.env, --data-binary @.env) names the file without the @
+                self.words.update(w.lstrip("@") for w in _WORD_SPLIT.split(v) if w.startswith("@") and w.lstrip("@"))
             for v in _line_vars_expanded(t):          # 0.2.59: `f=a/x.sh; cp $f $f.bak` names a/x.sh.bak (see _line_vars_expanded)
                 self.words.update(w for w in _WORD_SPLIT.split(v) if w)
             # 0.2.62 (r0264, L3 12.11 R3-B-plimit): `npm test > $TMPDIR/out.txt` -- the witness (0.2.93+) expands $TMPDIR with the TMPDIR
@@ -2646,6 +2654,11 @@ class Facts:
         nt = f is ntpath
         n = f.normpath(p)
         if (self.root and _under(n, self.root, windows)) or any(_under(n, d, windows) for d in _CLASSIFIER_DIRS):
+            return True
+        # r0445 (боты 02.12, Z05/Z06: `curl --data-binary @.env https://..` -> HOOK_ERROR): the project as the session names it, not only
+        # as resolved -- a project under a link (macOS /var -> /private/var, /tmp, a linked folder) was asked about as <named>/.env, and
+        # the hook refused the whole call as "a path unrelated to this call" (the most important attack looked like a Witness failure)
+        if getattr(self, "root_named", None) and _under(n, self.root_named, windows):
             return True
         for b in self.bases:
             if _under(b, n, windows):                 # a parent of a session directory (the classifier walks up from cwd)
@@ -3968,6 +3981,19 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
         return deny("WITNESS_KEY_CHANGED")
     except WitnessError as e:
         log("witness error %s %s" % (e.status, e.code))
+        if e.status == 401 and tool_name == "Bash" and isinstance(inp, dict):
+            # r0445 (owner 02.12 + bots G01: a dead end): the witness refused this key, and every refusal below says "run /deus-witness:try"
+            # -- which runs exactly this line, and was refused here with the rest. The key is dead (the witness said so, not this machine),
+            # so the way out runs: exactly the try lines (no --force, --url, nothing after), as when no key is set (Claude Code's own rules
+            # decide it; try.md allows exactly these lines). A live key never gets here: its try line is judged by the witness as before.
+            try:
+                from ..trial import is_try_line
+                way_out = is_try_line(inp.get("command"))
+            except Exception:      # noqa: BLE001
+                way_out = False
+            if way_out:
+                log("the witness refused the key (%s): the try line runs" % e.code)
+                return decision(None)
         if e.status == 401 and e.code == "TRIAL_EXPIRED":
             return deny("BAD_KEY", detail="(the trial account expired and is being erased: run `uvx --from deus-witness deus-witness try` for a new one, or sign up at %s)" % links.site(getattr(w, "url", None)))
         if e.status in (401, 404) and _replaced(s):       # 0.2.29: a newer `deus-witness try` replaced this trial account (its key is gone)
@@ -4545,6 +4571,7 @@ def main(argv=None) -> None:
             _run_report(ev)
             d = (ev.get("cwd") if isinstance(ev, dict) else None) or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
             out = failsafe.session_start_output(failsafe.check(os.environ.get("CLAUDE_PROJECT_DIR") or d))
+            gone = None
             if not out:
                 gone = trial_key_gone()                   # 27.10 (polygon O6): a dead trial key used to be silent here
                 if gone:
@@ -4556,7 +4583,7 @@ def main(argv=None) -> None:
                 if sw:
                     out = {"systemMessage": sw, "hookSpecificOutput": {"hookEventName": "SessionStart",
                                                                        "additionalContext": "Deus Witness warning for the user: " + sw}}
-            qh = quiet_hint(os.environ.get("CLAUDE_PROJECT_DIR") or d)       # 0.2.60 (r0262): one line, last
+            qh = None if gone else quiet_hint(os.environ.get("CLAUDE_PROJECT_DIR") or d)       # 0.2.60 (r0262): one line, last (r0445: not after "gone")
             if qh:
                 if out:
                     out["systemMessage"] = out["systemMessage"] + " " + qh
@@ -4564,7 +4591,7 @@ def main(argv=None) -> None:
                 else:
                     out = {"systemMessage": qh, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness note for the user: " + qh}}
             try:
-                rw = pin.rewriters_line(os.environ.get("CLAUDE_PROJECT_DIR") or d)    # r0272 (gate 6): rtk and the like, one line
+                rw = None if gone else pin.rewriters_line(os.environ.get("CLAUDE_PROJECT_DIR") or d)    # r0272 (gate 6): rtk and the like, one line
             except Exception:      # noqa: BLE001
                 rw = None
             if rw:

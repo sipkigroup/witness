@@ -399,6 +399,25 @@ def _status(old, url, transport):
     return None
 
 
+def _long_past(exp, now=None) -> bool:
+    """r0445: the key file's expires_at (the end of an UNCLAIMED trial) passed more than an hour ago."""
+    return isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < (time.time() if now is None else now) - 3600
+
+
+def _backup(path):
+    """r0445: a copy of the key file of a trial account that no longer exists, next to it (<name>.<time>.bak, mode 600). -> its path or None."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        bak = "%s.%s.bak" % (path, time.strftime("%Y%m%d-%H%M%S"))
+        fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return bak
+    except OSError:
+        return None
+
+
 def _withdraw(key, url, transport) -> bool:
     """0.2.34: POST /v1/trial/retire for a trial account nobody can claim. -> True when the witness erased it."""
     import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
@@ -499,6 +518,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
     url = o.url.rstrip("/")
     retired = []
     later = False                              # 2710u: retire the previous trial only once the new one exists and its link was shown
+    gone = False                               # r0445: the previous trial account no longer exists (the witness refused its key)
     if old is not None and old.get("trial"):
         # 0.2.39: the same person runs `try` again: the previous trial account goes if it has no passkey yet (else an older page could
         # claim an account the hook no longer uses: the hook would wait for nobody). 2710u: a refusal must not cost the working one, so
@@ -510,6 +530,10 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
             return 2
         if st in ("claimed", "unclaimed"):
             later = True
+        elif st == "gone":                     # r0445: erased or withdrawn (401): a new one is made, no --force (its key is backed up)
+            gone = True
+        elif st is None and _long_past(old.get("expires_at")):
+            gone = True                        # r0445: the witness cannot say, and the date of an unclaimed trial is long past
         elif st is None:                       # an older witness: the old order (retire first), with the honest text on a refusal
             rc = _retire(old, url, transport, o.force, old_path, out, retired)
             if rc is not None:
@@ -585,6 +609,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
             _withdraw(j["api_key"], url, transport)
             print("The page that just opened belongs to a new trial account that was withdrawn again: close it.", file=out)
             return rc
+    bak = _backup(old_path) if gone else None   # r0445: the old key is not lost, even though its account is (the person may ask)
     try:
         _save(path, {"key": j["api_key"], "url": url, "agent_id": j.get("agent_id"), "trial": True, "expires_at": j.get("expires_at"),
                      "project": os.path.realpath(o.project), "created_at": int(time.time())})
@@ -599,6 +624,9 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
         _mark_opened(e)                        # 0.2.39: the hook does not open a second tab for the same account right away
     if retired:
         print(REPLACED_TEXT, file=out)         # N3 (27.10): said only now that the new account exists
+    if gone:
+        print("Your previous trial account no longer exists (the witness refused its key), so a new one was made." +
+              (" Its old key file is kept as %s." % _tilde(bak, e) if bak else ""), file=out)
     print("Trial account ready (expires %s; %d calls a day)." % (time.strftime("%Y-%m-%d", time.gmtime(j.get("expires_at") or 0)), j.get("quota_per_day") or 0), file=out)
     print("Agent key saved to %s (mode 600). The Claude Code plugin and deus-witness-hook use it when DEUS_WITNESS_KEY is not set." % path, file=out)
     if skipped:                                # 0.2.50 (N22): said, never silent: where it could not go, and where it went

@@ -648,55 +648,103 @@ def _git_common_config(root):
 # registry files of its root (.npmrc / .yarnrc.yml / .pypirc: the same tests as the project's) and its .env files (a FORGE-shaped value
 # only: a token a listed forge / registry takes). Cost (L1 27.11, this Mac, 2835 folders, 193 checkouts): 0.15-0.3 s; run only while a
 # write host is listed (the only case cred_closed decides). Past HOME_SCAN_BUDGET folders: "not known" (fail closed: not closed).
-# Not covered (said in the report): a token in any other readable file (notes, shell history, a checkout deeper or in a hidden folder).
+# Not covered (said in the report): a token in any other readable file (notes, shell history, a checkout deeper or in a hidden folder,
+# r0447: a checkout in the macOS-protected ~/Desktop, ~/Documents, ~/Downloads -- never opened, see below).
 HOME_SCAN_DEPTH = 4
 HOME_SCAN_BUDGET = 8000
 HOME_SCAN_SKIP = frozenset({"Library", "node_modules", "__pycache__", "site-packages", "Applications", "Movies", "Music", "Pictures"})
+# r0447 (L1 02.12, this Mac: the strict setup hung 10-20+ min at 0 % CPU in __opendir2 -> __open_nocancel on ~/Documents; a hook that
+# scans while a write host is listed would hang every tool call the same way). macOS: opening a folder TCC protects (Desktop, Documents,
+# Downloads of the home) asks the person (a consent prompt the hook's process cannot show) or waits for iCloud's File Provider
+# ("Desktop & Documents in iCloud"); a network / FUSE / cloud folder can block open() the same way. So: (1) on macOS the home's three
+# protected folders are not opened at all (never a prompt; not covered: said here and in the report's limits); (2) every folder is
+# opened by one worker thread the caller watches: a folder that does not open in HOME_SCAN_OPEN_S, or a scan longer than
+# HOME_SCAN_SECONDS, ends the scan "not known" (fail closed, like the budget); the stuck thread is a daemon and is left behind.
+HOME_SCAN_TCC_DARWIN = ("Desktop", "Documents", "Downloads")
+HOME_SCAN_OPEN_S = 1.0
+HOME_SCAN_SECONDS = 4.0
 
 
-def home_checkouts(home, skip=(), deny=(), depth=None, budget=None):
+def home_checkouts(home, skip=(), deny=(), depth=None, budget=None, info=None):
     """-> (roots, complete): the folders below `home` that hold a `.git` (a folder or a worktree's file), breadth first; not descended
-    into; `skip` = roots already scanned (the project). complete False = the budget of folders ran out."""
+    into; `skip` = roots already scanned (the project). complete False = the budget of folders ran out, or a folder did not open in
+    time / the scan ran out of time (r0447: never hangs); `info` (a dict) gets "why" and "stuck" (the folder) then."""
+    import threading
+    import time
     depth = HOME_SCAN_DEPTH if depth is None else depth
     budget = HOME_SCAN_BUDGET if budget is None else budget
-    roots, seen, q, i = [], 0, [(home, 0)], 0
+    info = info if isinstance(info, dict) else {}
     skip = {os.path.normpath(x) for x in skip if isinstance(x, str)}
     deny = [x for x in deny if isinstance(x, str) and x.startswith("/")]
-    while i < len(q):
-        d, k = q[i]
-        i += 1
-        try:
-            with os.scandir(d) as it:
-                ents = list(it)
-        except OSError:
-            continue
-        seen += 1
-        if seen > budget:
-            return roots, False
-        if k > 0 and any(x.name == ".git" for x in ents):
-            if os.path.normpath(d) not in skip:
-                roots.append(d)
-            continue
-        if k >= depth:
-            continue
-        for x in ents:
-            if x.name.startswith(".") or x.name in HOME_SCAN_SKIP:
-                continue
+    tcc = {os.path.join(home, n) for n in HOME_SCAN_TCC_DARWIN} if sys.platform == "darwin" else set()
+    st = {"roots": [], "done": False, "complete": True, "cur": None, "t": 0.0, "stop": False}
+
+    def work():
+        q, i, seen = [(home, 0)], 0, 0
+        while i < len(q) and not st["stop"]:
+            d, k = q[i]
+            i += 1
+            st["cur"], st["t"] = d, time.monotonic()
             try:
-                if not x.is_dir(follow_symlinks=False):
-                    continue
+                with os.scandir(d) as it:
+                    ents = list(it)
             except OSError:
                 continue
-            if any(_covered(dn, x.path) for dn in deny):
-                continue                              # the sandbox cannot read it: no way for code to the token
-            q.append((x.path, k + 1))
-    return roots, True
+            finally:
+                st["cur"] = None
+            seen += 1
+            if seen > budget:
+                st["complete"] = False
+                info.setdefault("why", "budget")
+                break
+            if k > 0 and any(x.name == ".git" for x in ents):
+                if os.path.normpath(d) not in skip:
+                    st["roots"].append(d)
+                continue
+            if k >= depth:
+                continue
+            for x in ents:
+                if x.name.startswith(".") or x.name in HOME_SCAN_SKIP or (k == 0 and x.path in tcc):
+                    continue
+                try:
+                    if not x.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if any(_covered(dn, x.path) for dn in deny):
+                    continue                              # the sandbox cannot read it: no way for code to the token
+                q.append((x.path, k + 1))
+        st["done"] = True
+
+    th = threading.Thread(target=work, name="witness-home-scan", daemon=True)
+    t0 = time.monotonic()
+    th.start()
+    while True:
+        th.join(0.05)
+        if st["done"]:
+            return list(st["roots"]), st["complete"]
+        now, cur = time.monotonic(), st["cur"]
+        if cur is not None and now - st["t"] > HOME_SCAN_OPEN_S:
+            info["why"], info["stuck"] = "open", cur
+        elif now - t0 > HOME_SCAN_SECONDS:
+            info["why"] = "time"
+        else:
+            continue
+        st["stop"] = True
+        return list(st["roots"]), False
 
 
 def _home_creds(project, home, deny, out):
     roots = [project, _git_root(project)] if project else []
-    found, complete = home_checkouts(home, skip=[r for r in roots if r], deny=deny)
-    if not complete:
+    info = {}
+    found, complete = home_checkouts(home, skip=[r for r in roots if r], deny=deny, info=info)
+    if not complete and info.get("why") == "open":
+        st_ = str(info.get("stuck") or "?")
+        st_ = "~" + st_[len(home):] if st_.startswith(home + "/") else st_
+        out.append("not known: the folder %s did not open in %ss (other checkouts not searched for credentials)" % (st_[:120], HOME_SCAN_OPEN_S))
+    elif not complete and info.get("why") == "time":
+        out.append("not known: the home took longer than %ss to search (other checkouts not searched for credentials)" % HOME_SCAN_SECONDS)
+    elif not complete:
         out.append("not known: the home has more than %d folders (other checkouts not searched for credentials)" % HOME_SCAN_BUDGET)
     done = set()
     for r in found:
