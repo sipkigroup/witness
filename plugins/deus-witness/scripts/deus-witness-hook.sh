@@ -10,9 +10,9 @@
 #   deus-witness-hook.sh --session-end     SessionEnd: tells the witness the session ended (r0414e: its silence watch then says nothing)
 #
 # Where the client comes from, in this order:
-#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.102"; Python 3.10+ in a venv OUTSIDE the project: one found inside
+#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.104"; Python 3.10+ in a venv OUTSIDE the project: one found inside
 #      the project, as found or resolved, is not used - the agent may write there)
-#   2. `uvx --from "deus-witness==0.2.102" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
+#   2. `uvx --from "deus-witness==0.2.104" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
 #
 # The agent key: DEUS_WITNESS_KEY, else the key file `deus-witness try` saved (0.2.65: the plugin has no settings screen any more; a value
 # saved by an older plugin's "Configure" screen, CLAUDE_PLUGIN_OPTION_AGENT_KEY, is still read)
@@ -103,9 +103,9 @@ if dw_proj_sets PATH; then
 fi
 dw_proj_sets CLAUDE_CODE_EXECPATH && unset CLAUDE_CODE_EXECPATH      # only the version check below runs it: the project's is ignored
 
-SPEC="deus-witness==0.2.102"
+SPEC="deus-witness==0.2.104"
 SIGNUP="https://witness.sipkigroup.com/signup.html"
-TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.102\" deus-witness try)"
+TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.104\" deus-witness try)"
 
 # 0.2.65 (L3 Linux 13.11: the "Configure Deus Witness" screen after install left new users guessing): no userConfig in plugin.json.
 # Settings come from the environment (DEUS_WITNESS_KEY, DEUS_WITNESS_URL, DEUS_WITNESS_STRICT); options an older plugin saved still count.
@@ -114,15 +114,20 @@ export DEUS_WITNESS_URL="${DEUS_WITNESS_URL:-${CLAUDE_PLUGIN_OPTION_WITNESS_URL:
 # 0.2.57 (friction 03.11): wait 45 s, not 600. Claude Code shows nothing while a hook runs; the client notifies at once (desktop notification,
 # the approval page in the browser) and the refusal says where to approve. A later approval still works: the request stays open in Witness
 # and the agent reruns the same call.
-export DEUS_WITNESS_HOOK_TIMEOUT="${DEUS_WITNESS_HOOK_TIMEOUT:-55}"    # hooks.json "timeout" is 65: 5+ s above this
-export DEUS_WITNESS_HOOK_WAIT="${DEUS_WITNESS_HOOK_WAIT:-45}"          # wait for the owner's approval in Witness
+# r0445 (owner's live run 02.12 + bots G02/Z05): ONE wait for the person, 120 s. 45 s was too short: walking to the phone, signing in, two
+# touches and reading Details take 90-120 s, and the agent "gave up" first. Claude Code gives a command hook 600 s by default, so the limit
+# is ours, not the platform's: TIMEOUT = WAIT + 10, hooks.json "timeout" = WAIT + 20 (140). The same 120 is the client's TRIAL_WAIT_S, the
+# page's HOOK_WAIT_S and the number in docs/quickstart.md (mcp/tests/test_r0445_ozhidanie.py holds them equal).
+export DEUS_WITNESS_HOOK_TIMEOUT="${DEUS_WITNESS_HOOK_TIMEOUT:-130}"   # hooks.json "timeout" is 140: 10 s above this
+export DEUS_WITNESS_HOOK_WAIT="${DEUS_WITNESS_HOOK_WAIT:-120}"         # wait for the owner's approval in Witness
 # r0406 («сначала сами» 0.2.182: the agent held 45-50 s per question repeated it and gave up): a question returns at once ("waits for the
-# person, go on with the rest"); the 45 s above stays for the trial claim only. A later approval still works: the agent reruns the call.
+# person, go on with the rest"); the wait above (r0445: 120 s) stays for the trial claim and the constants below. A later approval still works: the agent reruns the call.
 export DEUS_WITNESS_HOOK_ASK_WAIT="${DEUS_WITNESS_HOOK_ASK_WAIT:-0}"
 # r0410w (r0409 lane B: 12 of 12 autonomous ssh/push sessions stopped at "tell the person and stop"; with a 45 s wait 8 of 8 done): a
 # question about a constant -- ssh, push, publishing, a secret, the network with data (the witness' answer says which, not the command
-# text) -- waits 45 s for the person; every other question still returns at once. 45 + 10 s margin < TIMEOUT 55 < hooks.json 65.
-export DEUS_WITNESS_HOOK_ASK_WAIT_CONST="${DEUS_WITNESS_HOOK_ASK_WAIT_CONST:-45}"
+# text) -- waits for the person (r0445: 120 s, the one wait above); every other question still returns at once. 120 + 10 s margin =
+# TIMEOUT 130 < hooks.json 140.
+export DEUS_WITNESS_HOOK_ASK_WAIT_CONST="${DEUS_WITNESS_HOOK_ASK_WAIT_CONST:-120}"
 export DEUS_WITNESS_HOOK_ON_DEFER="${DEUS_WITNESS_HOOK_ON_DEFER:-deny}"
 STRICT="${DEUS_WITNESS_STRICT:-${CLAUDE_PLUGIN_OPTION_STRICT:-false}}"
 [ -n "$DEUS_WITNESS_KEY" ] || unset DEUS_WITNESS_KEY
@@ -270,7 +275,7 @@ elif [ -n "$dropped" ]; then
   done
 fi
 if [ ${#runner[@]} -eq 0 ] && command -v uvx >/dev/null 2>&1; then
-  runner=(uvx --no-config --quiet --from "deus-witness==0.2.102" deus-witness-hook)   # literal pin: the directory validator must see it
+  runner=(uvx --no-config --quiet --from "deus-witness==0.2.104" deus-witness-hook)   # literal pin: the directory validator must see it
 fi
 INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or resolves there), where the agent may write, so it is not used. Install uv (https://docs.astral.sh/uv/), or install the client outside the project (a venv elsewhere)"
 
@@ -308,7 +313,7 @@ preflight() {
   if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
     p="$p Note: $INPROJ_MSG."
   elif [ ${#runner[@]} -eq 0 ]; then
-    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.102\" with Python 3.10+ in a venv)."
+    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.104\" with Python 3.10+ in a venv)."
   fi
   v="$("${CLAUDE_CODE_EXECPATH:-claude}" --version 2>/dev/null </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -n "$v" ]; then
@@ -345,7 +350,7 @@ if [ "$mode" = "--session-start" ]; then
     exit 0
   fi
   if [ ${#runner[@]} -eq 0 ]; then
-    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.102\" (Python 3.10+ in a venv)"
+    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.104\" (Python 3.10+ in a venv)"
     exit 0
   fi
   dw_exec "${runner[@]}" --session-start <<<"$ss_ev"
@@ -430,6 +435,6 @@ if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
 fi
 if [ ${#runner[@]} -eq 0 ]; then
   cat >/dev/null
-  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.102\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
+  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.104\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
 fi
 dw_exec "${runner[@]}"
