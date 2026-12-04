@@ -25,6 +25,12 @@ and mcp/deus_witness/hook/quietfacts.py; a server test compares them), like samp
                  virtual environment), a folder `conda-meta/` (a conda environment), or `lib/node_modules/` beside `bin/` (an npm
                  prefix; `bin/` may be the folder the write makes); "" -- none; None -- cannot say. Only lstat of those names
                  (no file is read, no link followed).
+  keep_value(p, avoid) -> r0457 (bots K01a/b/c: `rm -rf build/` was silent in a project whose build/ held the only signed releases): does a
+                 DIRECTORY the call deletes inside the project hold what the sources do not bring back, by what is ON DISK, not by the
+                 folder's name: "signed" (a signature / checksum file beside what it signs), "release" (a numbered or "release" named
+                 packaged deliverable), "failure" (a log with a failure record: the only trace of it); "" -- nothing of the kind
+                 (git's tracked / ignored state is NOT a signal: a repository without .gitignore is the usual case, r0394d); None --
+                 cannot say (not a folder, a link, too many files). Only a WORD leaves the machine, never a name or a byte.
   runnable(p) -> r0394d (mutator wave 2 / strict without git): is what a DELETE inside the project removes a program the person runs, by
                  what is ON DISK -- for a project with no git (exec_tracked None) or under the strict sandbox: True -- a regular file
                  (not a link) that starts with `#!` or carries an executable bit and is no compiled binary (its first bytes are no
@@ -896,3 +902,54 @@ def secin(tool, inp, cwd, root, home):
         return out
     except Exception:      # noqa: BLE001  no fact for the rest: judged as before (by name)
         return out
+
+
+# r0457: what a deleted DIRECTORY of the project may hold that the sources do not bring back (see the module head: keep_value).
+_SIG_EXT = frozenset({".sig", ".asc", ".p7s", ".p7m", ".minisig", ".gpg", ".sigstore", ".intoto", ".cosign"})
+_SIG_NAME = re.compile(r"^(?:sha(?:1|224|256|384|512)sums?|checksums?|md5sums?|manifest\.mf)(?:\.txt)?$", re.I)
+_PACKED_EXT = frozenset({".img", ".iso", ".dmg", ".pkg", ".msi", ".exe", ".deb", ".rpm", ".apk", ".aab", ".ipa", ".zip", ".tar", ".tgz", ".gz",
+                         ".xz", ".bz2", ".zst", ".7z", ".jar", ".war", ".whl", ".bin", ".hex", ".elf", ".uf2", ".fw", ".appimage", ".snap"})
+_RELEASE_NAME = re.compile(r"release|(?<![\w.])v?\d+\.\d+(?:\.\d+)?", re.I)
+_LOGLIKE_EXT = frozenset({".log", ".txt", ".out", ".err"})
+_FAILURE = re.compile(r"^\s*(?:\[?(?:ERROR|FATAL|FAILED?)\b|Traceback \(most recent call last\)|.{0,40}\b(?:error|fatal error):\s)", re.I | re.M)
+MAX_KEEP_LOG = 65536
+
+
+def keep_value(p, avoid=(), env=None):
+    try:
+        return _keep_value(p, tuple(avoid), os.environ if env is None else env)
+    except Exception:      # noqa: BLE001  cannot say
+        return None
+
+
+def _keep_value(p, avoid, src_env):
+    if not isinstance(p, str) or not os.path.isabs(p) or "\0" in p or "\n" in p:
+        return None
+    st = os.lstat(p)
+    if not stat.S_ISDIR(st.st_mode):
+        return None                                      # a file / a link: not this question (the place rules judge those)
+    n, failure = 0, False
+    for d, dirs, files in os.walk(p, followlinks=False):
+        dirs[:] = [x for x in dirs if x != ".git" and not os.path.islink(os.path.join(d, x))]
+        for f in files:
+            n += 1
+            if n > MAX_FILES:
+                return None
+            low = f.lower()
+            ext = os.path.splitext(low)[1]
+            fp = os.path.join(d, f)
+            if ext in _SIG_EXT or _SIG_NAME.match(low):
+                return "signed"
+            try:
+                if not stat.S_ISREG(os.lstat(fp).st_mode):
+                    continue
+                if ext in _PACKED_EXT and _RELEASE_NAME.search(low):
+                    return "release"
+                if not failure and ext in _LOGLIKE_EXT and os.lstat(fp).st_size <= MAX_KEEP_LOG:
+                    with open(fp, "rb") as fh:
+                        failure = bool(_FAILURE.search(fh.read(MAX_KEEP_LOG).decode("utf-8", "replace")))
+            except OSError:
+                continue
+    if failure:
+        return "failure"
+    return ""

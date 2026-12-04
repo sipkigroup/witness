@@ -907,6 +907,11 @@ class Witness:
         a file) -> {"v": 1, "ask_next": the agent's next call is asked, "cls": {path: kind of place}}."""
         return self._call("POST", "/v1/hook/effect", json=body)
 
+    def hook_task(self, body: dict) -> dict:
+        """r0456: POST /v1/hook/task -- the person's last request (cut, masked; or only its salted hash) and the project's name and first
+        README line, for the questions this call just became. Never for a call the witness let run without asking."""
+        return self._call("POST", "/v1/hook/task", json=body)
+
     # ---- 0.2.16: the thin Claude Code hook ----
     def hook_judge(self, body: dict) -> dict:
         """POST /v1/hook/judge: raw facts in, the witness' classification and decisions out (see deus_witness/hook/main.py)."""

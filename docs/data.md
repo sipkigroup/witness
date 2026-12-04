@@ -10,8 +10,11 @@ paths; the Claude Code session id; answers to the witness's questions about path
 SHA-256 hashes, sizes and paths of project files the call could execute; the git branch of the project; masked values of git settings
 that start programs; a digest of Claude Code's settings; and, for shell calls, a summary of Claude Code's sandbox settings with your
 permission mode and the names (never the values) of the project's `.env` files and of token-like environment variables. Requests about
-your calls carry your agent key (`Authorization`). Not sent: your conversation (prompts and replies), tool outputs, the contents of
-files the agent reads, the values of other environment variables. The plugin's `uvx` downloads the client from PyPI. What the witness
+your calls carry your agent key (`Authorization`). Since client 0.2.104, when a call becomes a QUESTION to you, your last request in the
+session (cut to 200 characters, secret shapes masked) and the project's folder name and first README line go with it, so the question
+can show what you asked for (`DEUS_WITNESS_TASK=off`: only a salted hash of the request). Not sent: the rest of your conversation
+(Claude's replies, earlier prompts), your request for a call that runs without a question, tool outputs, the contents of files the
+agent reads, the values of other environment variables. The plugin's `uvx` downloads the client from PyPI. What the witness
 keeps and for how long: <https://witness.sipkigroup.com/privacy.html>.
 
 The details follow.
@@ -22,7 +25,7 @@ The details follow.
   for). HTTPS. The requests under `/v1/hook/`, `/v1/actions`, `/v1/salt`, `/v1/catalog` and `/v1/coverage` carry the agent key as
   `Authorization: Bearer <key>`: the key from `DEUS_WITNESS_KEY` or from the key file `deus-witness try` saved
   (`~/.config/deus-witness/agent-key.json`); `try` sends the previous trial key the same way when it replaces it. The witness sees your IP address, as any server does.
-- **PyPI:** the plugin runs `uvx --from deus-witness==0.2.102 deus-witness-hook`. The first time (and whenever uv's cache does not hold
+- **PyPI:** the plugin runs `uvx --from deus-witness==0.2.104 deus-witness-hook`. The first time (and whenever uv's cache does not hold
   that version) uv downloads the package and its dependencies, about 30 packages, from `pypi.org` and `files.pythonhosted.org`, uv's
   default index. PyPI sees your IP address and which versions you download. Whether uv contacts PyPI again on later runs depends on uv's
   cache; we have not measured it. With `pip install` into your own venv there is no download at hook time.
@@ -44,6 +47,7 @@ The details follow.
 | `GET /v1/actions/{id}` | while a call waits for your approval | the request id |
 | `POST /v1/actions/{id}/present` | an approved call is about to run (the receipt is used once) | the request id |
 | `POST /v1/actions/{id}/report` | after a call the witness allowed with no decision in auto mode | whether the call ran (`executed`: true or false) |
+| `POST /v1/hook/task` | since client 0.2.104, only right after a call became a question to you (never for a call that runs without one) | the request ids of that question; your last request in this Claude Code session as typed, cut to 200 characters with secret shapes masked, with a random salt and the SHA-256 of salt + text (`DEUS_WITNESS_TASK=off`: only that hash); the project's folder name and the first line of its README.md / README / CLAUDE.md (masked, at most 100 characters). Details below, "Your task beside a question" |
 | `GET /v1/hook/status` | session start | the client version, the plugin version, the project path |
 | `POST /v1/trial` | `deus-witness try` (`/deus-witness:try`) | the recommended rules drafted for your project: the project and temp paths, the command and domain lists; the client version |
 | `GET /v1/trial/status`, `POST /v1/trial/retire` | `try` again: the previous trial key is checked, then withdrawn | nothing but that key |
@@ -149,9 +153,34 @@ answers only about paths inside the project, the session's folders and their par
 | `nonce` | a fresh random value for this call (192 bits) | always |
 | `session_id` | the Claude Code session id | when Claude Code gives one |
 
+## Your task beside a question
+
+Since client 0.2.104. What it is for: the question on your phone
+shows "Your task, in your own words: “…”", "Project: …" and, when the step goes to a site (or writes a file outside the project) that
+your request does not name, "Your task does not name … — is this part of it?".
+
+- **Where it comes from.** The hook reads the transcript file Claude Code names in every hook event (`transcript_path`, on your
+  computer) and takes the LAST record that is yours: a user message typed by you. Never a tool output (a web page, a file the agent read,
+  where an injected instruction would sit), a prompt the AI wrote to a subagent, a hook's output, the summary after compaction or a line
+  Claude Code adds itself. No such record (a scheduled run, `claude -p` with no prompt): the question says "There is no request from you
+  in this session."
+- **When it leaves your computer.** Only in `POST /v1/hook/task`, only for a call the witness has just turned into a question. A call
+  that runs without asking sends nothing of it.
+- **What leaves.** At most 200 characters of the request (longer: cut, with "…"), after the same masking of keys, tokens and
+  `NAME=secret` shapes as file previews; a random salt and SHA-256(salt + newline + text); the project folder's name (not its path) and
+  the first line of README.md / README / CLAUDE.md, masked, at most 100 characters.
+- **Switching it off.** `DEUS_WITNESS_TASK=off` in the environment of Claude Code: only the salted hash goes; the question says "Your task
+  is hidden by a setting on your computer."
+- **What is kept.** The witness keeps the text with the question; it is part of what your passkey signs (the signed view) and so of the
+  evidence pack (`views/<id>.json`: the text, the salt and the hash), so an auditor sees why the step was allowed. With the setting off,
+  only the hash is there. The hook writes the text, the salt and the hash to `tasks.jsonl` in the client's folder (`~/.config/deus-witness`)
+  on your computer: someone with your computer can match a hash in a receipt to the request.
+- **What it does not do.** It changes no verdict and no level. The line "does not name" is a plain text rule (is the site, or its
+  main name, or the file's name in your request; a file inside the project needs no line), not a judgement that the step is needed.
+
 ## Not sent
 
-- Your conversation: prompts, Claude's replies, tool outputs.
+- Your conversation: Claude's replies, your earlier prompts, your request for a call that runs without a question, tool outputs.
 - The contents of the files the agent reads. A file's text leaves only inside the tool input of a Write or an Edit (the new text and,
   for an Edit, the text it replaces), and as `facts.exec.preview` above (a changed project file the call executes, masked, at most 4096
   characters, for the approval page).
@@ -159,5 +188,5 @@ answers only about paths inside the project, the session's folders and their par
   (`DEUS_WITNESS_KEY`, sent as `Authorization`). Of token-like variables and `.env` files only the names go.
 - Git remote URLs and the contents of credential files.
 
-The plugin needs uv; it runs `uvx --from deus-witness==0.2.102 deus-witness-hook` (a pinned PyPI package whose source is in this
+The plugin needs uv; it runs `uvx --from deus-witness==0.2.104 deus-witness-hook` (a pinned PyPI package whose source is in this
 repository under `python/`).

@@ -107,7 +107,7 @@ ENV_KEYS = ("CLAUDE_PROJECT_DIR", "HOME", "DEUS_WITNESS_EXEC_SCAN", "TMPDIR")   
 MAX_ROUNDS = 8                 # fact rounds per call; the witness asks what its classifier needs (usually one round, two with a project scan)
 MAX_ASKED = 4096               # paths answered per round
 # 0.2.43 (server 0.2.43b): "preview" = answers need.preview (a changed executed file's masked text), "final" = marks its last long poll
-CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1", "runfile", "copysha", "runfile2", "gitcredh", "effect", "rocontain"]}   # effect: r0442 (effectcheck.py)   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
+CLIENT = {"name": "deus-witness-hook", "version": VERSION, "caps": ["preview", "final", "tmpdir", "local1", "runfile", "copysha", "runfile2", "gitcredh", "effect", "rocontain", "task"]}   # effect: r0442 (effectcheck.py)   # tmpdir: 0.2.62 (r0264); local1: 0.2.84 (localread.py)
 if str(os.environ.get("DEUS_WITNESS_NETWATCH", "")).strip().lower() in ("1", "on", "yes", "true"):
     CLIENT["caps"].append("netwatch")     # r0444 (П3, netproxy.py): opt-in -- every allowed line's network only through the witness's proxy
 PREVIEW_MAX = 4096             # characters of a previewed file (the witness shows them; secrets masked here first, mask.py)
@@ -2531,6 +2531,7 @@ class Facts:
         self.fs["tokens"], self.fs["xgit"] = {}, {}
         self.fs["inst"] = {}                          # r0393 round 3: {a project path the call writes: quietfacts.install_root(...)} (sent empty)
         self.fs["venv"] = {}                          # r0398: {the target of a link the line makes: quietfacts.venv_cfg(...)} (sent empty)
+        self.fs["xkeep"] = {}                         # r0457: {a project folder the call deletes: quietfacts.keep_value(...)} (sent empty)
         self.fs["xdisk"] = {}                         # r0394d: {a project path the call deletes, git silent: quietfacts.runnable(...)} (sent empty)
         # r0366: {folder: secretset.under(...)} (the credential files a walk of it reads: names only) and {git config file: yes / no on a
         # password / token in a remote address} -- sent empty: the witness asks (an older hook, which sends neither, is never asked)
@@ -2992,6 +2993,13 @@ class Facts:
             raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
         for p in xd:
             self.fs["xdisk"][p] = quietfacts.runnable(p)
+        xk = need.get("xkeep") or []                  # r0457: does this deleted project folder hold what the sources do not bring back (a word only)
+        if not isinstance(xk, list) or len(xk) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in xk):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) and self.root and _under(os.path.normpath(p), self.root, None) for p in xk):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in xk:
+            self.fs["xkeep"][p] = quietfacts.keep_value(p, avoid=(self.root,))
         ins = need.get("inst") or []                  # r0393 round 3: is this project path in an install place (pyvenv.cfg, conda-meta/, an npm prefix)
         if not isinstance(ins, list) or len(ins) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in ins):
             raise Fail("HOOK_ERROR", "(bad witness answer)")
@@ -3767,6 +3775,14 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
         unseen_call = any(asks_retry(x.res) and not asks_constant(x.res) for x in got if x.res in asked_all)
         retry_call = const_call or unseen_call
         ask_wait = s.ask_wait_const if const_call else s.ask_wait
+        if asked_all:
+            # r0456 (owner 03.12): a QUESTION carries the person's task and the project (task.py), before it is announced; a call let
+            # through silently sends nothing of the task
+            try:
+                from . import task as _task
+                _task.send(w, ev, s.env, list(dict.fromkeys(x.rid for x in asked_all if isinstance(x.rid, str))))
+            except Exception as e_:      # noqa: BLE001  the question stands without it (the screen says the request did not arrive)
+                log("task not sent (%s)" % type(e_).__name__)
         for m in got:
             res = m.res
             rejudged = 0

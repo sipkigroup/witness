@@ -35,8 +35,52 @@ def os_kind(platform=None):
     return "darwin" if p == "darwin" else "linux" if p.startswith("linux") else None
 
 
+PROBE_TIMEOUT = 5.0
+PROBE_TTL = 3600
+PROBE_ARGS = ("--ro-bind", "/", "/", "--dev", "/dev", "true")
+_BW_PROBE = {}
+
+
+def _probe(bw):
+    """r0452: bwrap found != bwrap works (Ubuntu 24.04 without an AppArmor profile: "setting up uid map: Permission denied"). One real
+    start of the smallest profile; the answer is kept for the process and (an hour) in the hook's private folder, so a session probes
+    once, not on every call. Any doubt (no start, rc != 0, timeout) = does not work = as before r0443 (no `contain`, no wrapper)."""
+    import subprocess
+    import time
+    try:
+        key = "%s\t%s" % (bw, int(os.stat(bw).st_mtime))
+    except OSError:
+        return False
+    if key in _BW_PROBE:
+        return _BW_PROBE[key]
+    cache = None
+    try:
+        cache = os.path.join(tmpdir(os.environ), "bwrap-probe")
+        with open(cache) as f:
+            k, ok, ts = f.read().strip().split("|")
+        if k == key and time.time() - float(ts) < PROBE_TTL and ok in ("0", "1"):
+            _BW_PROBE[key] = ok == "1"
+            return _BW_PROBE[key]
+    except Exception:      # noqa: BLE001
+        pass
+    try:
+        r = subprocess.run([bw, *PROBE_ARGS], stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT)
+        ok = r.returncode == 0
+    except Exception:      # noqa: BLE001
+        ok = False
+    _BW_PROBE[key] = ok
+    try:
+        if cache:
+            with open(cache, "w") as f:
+                f.write("%s|%d|%s" % (key, 1 if ok else 0, time.time()))
+    except Exception:      # noqa: BLE001
+        pass
+    return ok
+
+
 def bwrap_path():
-    return shutil.which("bwrap", path=SAFE_PATH)
+    bw = shutil.which("bwrap", path=SAFE_PATH)
+    return bw if bw and _probe(bw) else None
 
 
 def fact(ev, env, sandbox, neutral, platform=None, agent_sandbox=None):
