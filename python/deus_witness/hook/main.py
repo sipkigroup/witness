@@ -156,8 +156,8 @@ ANNOUNCE_REPEAT_S = 120.0        # 0.2.58: the same rid is announced again when 
 
 def _announce(res, s, reasons=None) -> list:
     """0.2.57 (friction 03.11): the owner learns of a question at once, on THIS computer: a desktop notification (macOS: osascript; Linux:
-    notify-send) and the approval page opened in the browser, once per receipt id. Claude Code shows nothing while a hook runs, so this is
-    the only signal before the hook answers. Only for an https approval URL of the witness this hook asks (a local or test witness: never,
+    notify-send) and the approval page opened in the browser, once per receipt id. Claude Code shows only the hook's statusMessage while a
+    hook runs (r0460: the plugin's hooks.json says there to answer on the phone or the opened page), so this is the only signal with the page. Only for an https approval URL of the witness this hook asks (a local or test witness: never,
     unless DEUS_WITNESS_OPEN_BROWSER=1). The notification names no argument of the call (the screen may be shared). DEUS_WITNESS_OPEN_BROWSER=0
     / DEUS_WITNESS_NOTIFY=0: off. -> the local channels used, e.g. ["notification", "browser"]; never raises."""
     url, done = getattr(res, "approval_url", None), []
@@ -733,10 +733,23 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
         lat = st.get("latest") if isinstance(st.get("latest"), dict) else {}
         warn += version_warnings(e, lat.get("client"))
         if not warn:
+            if isinstance(m, dict) and m.get("active") is True and cov is not False and st.get("frozen") is not True:
+                SS_ON[:] = [pj or ""]                     # r0459: the witness confirmed a signed mandate for this folder: say "on"
             return None
         return "DEUS WITNESS: " + "; ".join("(%d) %s" % (k + 1, t) for k, t in enumerate(warn)) + "."
     except Exception:      # noqa: BLE001  a warning only
         return None
+
+
+# r0459 (bot N01, PUT-NOVICHKA-0412 dead end 6): a session with Witness working said nothing at its start, exactly like a session without
+# Witness at all, so a person who skipped a step could not tell. One short line for the person (systemMessage only, nothing for the model)
+# when the witness confirmed a signed mandate for this folder; a session without the plugin has no such line.
+SS_ON: list = []
+ON_LINE = "Deus Witness is on: Claude Code's tool calls in %s are checked before they run."
+
+
+def on_line() -> str | None:
+    return (ON_LINE % (SS_ON[0] or "this project")) if SS_ON else None
 
 
 QUIET_OFF = ("Deus Witness: fewer questions with quiet mode (Claude Code's strict sandbox). See what it changes: /deus-witness:quiet. "
@@ -864,9 +877,66 @@ def trial_deny(res) -> dict:
     The page URL holds only the receipt id (the claim stays in the browser `try` opened)."""
     url = res.approval_url if isinstance(res.approval_url, str) and res.approval_url.startswith(("https://", "http://localhost", "http://127.0.0.1")) else ""
     out = deny("TRIAL_NOT_CLAIMED", res.rid, detail=TRIAL_UNCLAIMED_TEXT + (" Trial page: %s" % url if url else ""), hint=False)
-    out["systemMessage"] = ("Deus Witness: finish the setup first - the trial account has no passkey yet, so nothing runs. Open %s and touch "
-                            "the passkey (or run /deus-witness:try again), then ask the agent to retry." % (url or "the trial page from /deus-witness:try"))
+    # r0459 (bot N01 dead end 3): the model was told "Do not retry it" next to "then ask again", and the person's task was simply lost. Now
+    # one instruction: tell the user it did not run and why; once they say the passkey is done, send this same call again (the rules decide)
+    h = out["hookSpecificOutput"]
+    h["permissionDecisionReason"] = h["permissionDecisionReason"].replace(NOT_RUN_DENY, TRIAL_NOT_RUN).replace(NOT_RUN_DENY_RETRY, TRIAL_NOT_RUN)
+    out["systemMessage"] = ("Deus Witness: finish the setup first - your request did not run, the quick start account has no passkey yet. Open %s, touch the passkey "
+                            "(make it, then sign the rules), then ask the agent again." % (url or "the trial page from /deus-witness:try"))
     return out
+
+
+# r0467 (bots N01 pozhiloy-131, novichok-133): after the person's No the terminal must not look broken. The setup check (a bare
+# `deus-witness try` over a claimed trial) changes nothing either way: Witness stays on. A refused task call: nothing ran; the agent does
+# not retry by itself, but when the person asks again it sends the same call and Witness asks again (server: the first plain Deny of an act
+# is "once"; a second refusal of the same act is refused without a question for a while, and the agent is told until when).
+SETUP_LINE = re.compile(r"(?:uvx --from deus-witness )?deus-witness try")
+SETUP_DECLINED = "You declined the setup check. Nothing ran. Witness is on: give your agent a task."
+REFUSED_NOT_RUN = ("This step was NOT executed. Do not retry it on your own. If the user asks for it again, send the same call again: Witness "
+                   "asks them again. Continue with the rest of the user's original request.")
+REFUSED_SAY = "Declined. Nothing ran. Ask your agent again if you change your mind."
+APPROVED_SAY = "Approved \u2014 the agent goes on."
+WAIT_SAY = "Witness is waiting for your answer on the page that just opened."
+WAIT_SAY_SETUP = "Witness is waiting for your answer on the page that just opened: the setup check you started."
+WAIT_REASON = "Not run yet: waiting for your answer in Witness."
+DECLINED_REASON = "Not run: declined in Witness."      # the reason line (shown first); the outcome itself is the systemMessage (shown last)
+
+
+def _for_model(out, shown, model) -> dict:
+    """r0470 (bots N01 26979/26988: a wall of hook text in the terminal): Claude Code shows the person the deny reason AND the
+    systemMessage, and hands the model the reason AND hookSpecificOutput.additionalContext (measured on Claude Code 2.1.337, tmux: the
+    reason under "Reason: PreToolUse:Bash hook error:", the systemMessage as "PreToolUse:Bash says:", additionalContext not shown and
+    read by the model on a deny; stderr shown to neither). So the reason is one plain line, and the codes, receipts, links, the
+    notification state and the instructions to the model go to additionalContext. Other agents (agents.render) get both joined."""
+    h = out.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})
+    h["permissionDecisionReason"] = shown
+    prev = h.get("additionalContext")
+    h["additionalContext"] = (model + " " + prev) if prev else model
+    return out
+
+
+def _approved_said(out, approved_now) -> dict:
+    if not approved_now:
+        return out
+    out = out if out else {}
+    h = out.get("hookSpecificOutput")
+    if isinstance(h, dict) and h.get("permissionDecision") == "allow" and h.get("permissionDecisionReason"):
+        _for_model(out, "Approved in Witness.", h["permissionDecisionReason"])
+        h["permissionDecision"] = "allow"
+    out["systemMessage"] = APPROVED_SAY
+    return out
+
+
+def setup_declined(rid) -> dict:
+    out = decision("deny", DECLINED_REASON)
+    _for_model(out, DECLINED_REASON, "Deus Witness: the person declined the setup check (receipt %s). The step did not run and nothing "
+               "changed; Witness stays on. Do not retry it. Tell the user in one line: Witness is on - give me your task." % (rid or "none"))
+    out["systemMessage"] = SETUP_DECLINED
+    return out
+
+
+TRIAL_NOT_RUN = ("This step was NOT executed. Tell the user it did not run because the Witness setup is not finished (the passkey on the trial "
+                 "page); when the user says it is done, run this same call again: their signed rules decide it then.")
 
 
 def down_deny(code, detail, env) -> dict:
@@ -3773,8 +3843,11 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
         const_call = any(asks_constant(x.res) for x in got if x.res in asked_all)
         # r0410d: a project file the line runs that the witness did not see ("unseen"): no wait, and the agent is not told to stop
         unseen_call = any(asks_retry(x.res) and not asks_constant(x.res) for x in got if x.res in asked_all)
-        retry_call = const_call or unseen_call
-        ask_wait = s.ask_wait_const if const_call else s.ask_wait
+        # r0470: the setup check the person started (the witness says so: ask_kind "setup", the server fact of the short card) waits like a
+        # constant -- the person is on the page that just opened, and only a hook that is still running can put the answer in the terminal
+        setup_q = any(asks_setup(x.res) for x in got if x.res in asked_all)
+        retry_call = const_call or unseen_call or setup_q
+        ask_wait = s.ask_wait_const if (const_call or setup_q) else s.ask_wait
         if asked_all:
             # r0456 (owner 03.12): a QUESTION carries the person's task and the project (task.py), before it is announced; a call let
             # through silently sends nothing of the task
@@ -3882,8 +3955,17 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             if k in waited and (res.status == "refused" or res.reason == "ADVISORY_REJECTED"):
                 # R1 29.10: the owner answered No while the hook waited: say so (the code stays for the logs)
                 code = "APPROVAL_REFUSED" if res.status == "refused" else res.reason
-                return deny(code, res.rid, detail="- %s was refused by the owner in Witness (%s %s)" % (
+                if res.status == "refused" and tool_name == "Bash" and (SETUP_LINE.fullmatch(str(inp.get("command") or "").strip())
+                                                                         or asks_setup(m.res)):
+                    return setup_declined(res.rid)       # r0467 (bot N01 pozhiloy-131): not a breakage -- Witness stays on
+                out_ = deny(code, res.rid, detail="- %s was refused by the owner in Witness (%s %s)" % (
                     m.summary, "held by the witness:" if waited[k][1] == "held" else "asked:", waited[k][2]), texts=texts, hint=False)
+                if res.status == "refused":              # r0467 (bot N01 novichok-133): the person may change their mind
+                    h_ = out_["hookSpecificOutput"]
+                    # r0470: the person sees one plain line (the reason is shown too); the code, the receipt and the instruction: the model's part
+                    _for_model(out_, DECLINED_REASON, h_["permissionDecisionReason"].replace(NOT_RUN_DENY, REFUSED_NOT_RUN))
+                    out_["systemMessage"] = REFUSED_SAY
+                return out_
             if res.verdict == "deny":
                 return deny(res.reason or "DENIED", res.rid, texts=texts)
             if res.status in ("refused", "expired") or res.verdict not in ("allow", "pass", "defer"):
@@ -3915,7 +3997,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                     " ".join(_gave_up(m, r_, waited[k], texts) for k, m, r_ in pending) +
                     " The request stays open in Witness until it expires: the owner approves it at %s, then rerun the SAME call. %s"
                     % (urls, ntext) + also)
-                return _shown_to_user(out, pending, urls, ntext, waited=True)
+                return _shown_to_user(out, pending, urls, ntext, waited=True, local=local)
             msg = " ".join("Deus Witness: %s is %s in Witness (%s, receipt %s)%s%s: %s ." % (
                 m.summary, "held by the witness for the owner's review" if r_.status == "held" else "waiting for the owner's approval",
                 r_.reason, r_.rid, _why(m, r_, texts), _changed(r_), r_.approval_url) for _, m, r_ in pending) + \
@@ -3929,7 +4011,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                                                "approve in Witness, then retry."), pending, urls, ntext)
             if s.on_defer == "deny":                      # 0.2.22: the default; the owner decides in Witness, not the person at the terminal
                 msg += " " + pending_text(pending, retry=unseen_call)      # a constant with no wait (ASK_WAIT_CONST 0): the old text (r0410w)
-            return _shown_to_user(decision(s.on_defer, msg), pending, urls, ntext)
+            return _shown_to_user(decision(s.on_defer, msg), pending, urls, ntext, local=local)
         cfg = agent_config_target(ev, facts, s.env)      # 0.2.32 (K1): the agent's own harness needs the owner's approval
         if cfg and tool_name == "Bash" and not _KEY_WORDS.search(cfg) and _runs_claude_tool(inp.get("command")):
             cfg = None                                    # 0.2.58: `bash ~/.claude/tools/x.sh` runs the owner's own tool; it changes nothing there
@@ -3971,17 +4053,20 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                     return deny(str(pr.get("reason", "NOT_ACCEPTED")), res.rid, texts=texts)
         state["out_parts"] = [(m.tool, res.rid) for m, res in allowed]      # r0430: whose output is foreign data (outrep.remember)
         owned = [(m, res) for m, res in allowed if res.reason != "OK_PASS"]   # 0.2.4+: a `pass` call under a signed map is answered allow/OK_PASS WITH a receipt (consumed above); it is still not the mandate's decision
+        # r0470: the person's approval is used now (approved while this hook waited, or before the agent's repeat): the terminal says so in
+        # plain words (the hook's output is the only thing that reaches it); the receipts go to the model's part
+        approved_now = any(res.status == "approved" for _, res in results)
         if not owned:
-            return decision(None)                         # only `pass` parts: Claude Code's own permission rules decide
+            return _approved_said(decision(None), approved_now)     # only `pass` parts: Claude Code's own permission rules decide
         if neutral_allow(s, ev, [res for _, res in owned]):
             # r0297: allowed by the witness (receipts consumed above), and Claude Code's own check still decides: in auto mode its
             # classifier. The record lets the check after the call tell the witness whether the call ran (pin.pin_neutral / pin.check)
             state["neutral"] = [res.rid for _, res in owned]
             log("tool=%s allowed by the witness (%s); no decision: Claude Code's own check decides" % (
                 tool_name, ", ".join(res.rid for _, res in owned)))
-            return decision(None)
-        return decision("allow", "Deus Witness: allowed by the owner's mandate (%s)" % ", ".join(
-            "%s, receipt %s" % (res.reason, res.rid) for _, res in owned))
+            return _approved_said(decision(None), approved_now)
+        return _approved_said(decision("allow", "Deus Witness: allowed by the owner's mandate (%s)" % ", ".join(
+            "%s, receipt %s" % (res.reason, res.rid) for _, res in owned)), approved_now)
     except Fail as e:
         log("refused: %s" % e.code)
         return deny(e.code, detail=e.detail, texts=texts)
@@ -4047,12 +4132,27 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 pass
 
 
-def _shown_to_user(out, pending, urls, ntext, waited=False) -> dict:
-    """0.2.57: the person at Claude Code sees a question too (systemMessage: shown in the window; permissionDecisionReason goes to the model).
-    One line: what waits, where to approve, who was told."""
+def _shown_to_user(out, pending, urls, ntext, waited=False, local=()) -> dict:
+    """0.2.57: the person at Claude Code sees a question too. r0470 (bots N01 26979/26988): what the person sees is one or two plain
+    lines -- the reason (Claude Code shows it on a deny) and the systemMessage; the codes, receipts, the notification state and the
+    instructions to the model go to the model's part (_for_model). A question (on_defer "ask") keeps its text: it is the prompt."""
     what = ", ".join(m.summary for _, m, _ in pending)[:200]
-    out["systemMessage"] = "Deus Witness: %s %s approval - approve it at %s, then the agent retries the same call. %s" % (
-        what, "was not approved in time, it still waits for" if waited else "waits for", urls, ntext)
+    h = out.get("hookSpecificOutput") or {}
+    if h.get("permissionDecision") != "deny":
+        out["systemMessage"] = "Deus Witness: %s %s approval - approve it at %s, then the agent retries the same call. %s" % (
+            what, "was not approved in time, it still waits for" if waited else "waits for", urls, ntext)
+        return out
+    setup = any(asks_setup(r_) for _, _, r_ in pending)
+    phone = " on your phone, or" if str(ntext).startswith("Notification: sent") else ":"
+    first = next((r_.approval_url for _, _, r_ in pending if r_.approval_url), urls)    # one page decides every part of the call
+    if waited or "browser" not in local:
+        # the page may be closed by now (or never opened here): its link, in plain words
+        say = "Witness is %swaiting for your answer%s%s open %s" % ("still " if waited else "", " to the setup check you started" if setup else "",
+                                                                  phone, first)
+    else:
+        say = WAIT_SAY_SETUP if setup else WAIT_SAY
+    _for_model(out, WAIT_REASON, h.get("permissionDecisionReason") or "")
+    out["systemMessage"] = say
     return out
 
 
@@ -4107,6 +4207,12 @@ def asks_constant(res) -> bool:
     with data (server judge.ask_kind: unsigned, decides nothing but how long this hook waits). The client never classifies the call itself
     (owner's rule 20.10: no decision logic on the user's machine); a witness without the field: no constant, the old wait."""
     return getattr(res, "reason", None) != TRIAL_REASON and (getattr(res, "raw", None) or {}).get("ask_kind") == "constant"
+
+
+def asks_setup(res) -> bool:
+    """r0470: the witness says this question is the setup the person started (ask_kind "setup": the server's fact of the short setup
+    card, actions.setup_call). Unsigned, decides nothing but the wait and the words."""
+    return getattr(res, "reason", None) != TRIAL_REASON and (getattr(res, "raw", None) or {}).get("ask_kind") == "setup"
 
 
 def asks_retry(res) -> bool:
@@ -4641,6 +4747,12 @@ def main(argv=None) -> None:
                     out.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})["additionalContext"] = "Deus Witness warning for the user: " + out["systemMessage"]
                 else:
                     out = {"systemMessage": t, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness warning for the user: " + t}}
+            ol = on_line() if not (pj or ov or ph) else None
+            if ol:
+                if out:
+                    out["systemMessage"] = ol + " " + out["systemMessage"]
+                else:
+                    out = {"systemMessage": ol}
             if out:
                 _out(json.dumps(out, ensure_ascii=False) + "\n")
                 log(out["systemMessage"])

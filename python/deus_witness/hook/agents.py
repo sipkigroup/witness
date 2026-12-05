@@ -192,7 +192,10 @@ def combine(results):
 
 def _decision(r):
     h = (r or {}).get("hookSpecificOutput") or {} if isinstance(r, dict) else {}
-    return h.get("permissionDecision"), (h.get("permissionDecisionReason") or (r or {}).get("systemMessage") or "")
+    why = h.get("permissionDecisionReason") or (r or {}).get("systemMessage") or ""
+    if h.get("permissionDecision") in ("deny", "ask", "defer") and isinstance(h.get("additionalContext"), str) and h["additionalContext"]:
+        why = (why + " " + h["additionalContext"]).strip()   # r0470: the model's part of a Claude Code answer, for an agent without it
+    return h.get("permissionDecision"), why
 
 
 def render(r, agent):
@@ -201,6 +204,8 @@ def render(r, agent):
         return (json.dumps(r, ensure_ascii=False) + "\n" if r is not None else None), 0
     d, why = _decision(r)
     if agent == "codex":
+        if d == "deny" and why != (r["hookSpecificOutput"].get("permissionDecisionReason") or ""):
+            r = dict(r, hookSpecificOutput=dict(r["hookSpecificOutput"], permissionDecisionReason=why))     # r0470: one text for Codex
         if d in ("ask", "defer"):
             # Codex has no question of its own here: a question of the witness is a block until the person answers in Witness
             h = dict(r["hookSpecificOutput"], permissionDecision="deny",

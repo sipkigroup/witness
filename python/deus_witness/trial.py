@@ -303,7 +303,13 @@ def _retire(old, url, transport, force, path, out, retired=None):
     return None                                # expired, unknown key, an older server (404): make the new one
 
 
+CLAIMED_ON = "Deus Witness is on for this agent. Next: give your agent its task; Witness asks you only when a call needs your answer."
+#            r0466 (bots N01 pozhiloy-122/123: after the setup card was approved this output ran, but said only "nothing changed" -- the
+#            person kept looking for something still to approve and never gave the agent a task). The fact first, in one line.
+
+
 def _say_claimed(path, base, out, env=None):
+    print(CLAIMED_ON, file=out)
     print("deus-witness try: your trial account already has your passkey: it is yours, nothing changed (key: %s). Keep using it "
           "(the page: %s/trial.html). To make another trial account anyway: %s --force" % (path, base.rstrip("/"), TRY_CMD), file=out)
     if env is not None:
