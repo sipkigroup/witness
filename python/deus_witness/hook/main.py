@@ -154,12 +154,16 @@ def _off(env, name) -> bool:
 ANNOUNCE_REPEAT_S = 120.0        # 0.2.58: the same rid is announced again when the agent repeats the call after this long
 
 
-def _announce(res, s, reasons=None) -> list:
+def _announce(res, s, reasons=None, waits=False) -> list:
     """0.2.57 (friction 03.11): the owner learns of a question at once, on THIS computer: a desktop notification (macOS: osascript; Linux:
     notify-send) and the approval page opened in the browser, once per receipt id. Claude Code shows only the hook's statusMessage while a
     hook runs (r0460: the plugin's hooks.json says there to answer on the phone or the opened page), so this is the only signal with the page. Only for an https approval URL of the witness this hook asks (a local or test witness: never,
     unless DEUS_WITNESS_OPEN_BROWSER=1). The notification names no argument of the call (the screen may be shared). DEUS_WITNESS_OPEN_BROWSER=0
-    / DEUS_WITNESS_NOTIFY=0: off. -> the local channels used, e.g. ["notification", "browser"]; never raises."""
+    / DEUS_WITNESS_NOTIFY=0: off. r0471 (farm N01 05.12, 8 of 9 hurried bots stuck): waits=True -- this hook will WAIT for the person on
+    this receipt -- opens the page even within ANNOUNCE_OPEN_EVERY_S: the setup page opened ~40 s earlier used up the minute, the push page
+    never opened, and the person at the terminal saw only the spinner for 120 s with no page and no link (the hook's line comes after the
+    wait). A waiting hook blocks the agent, so this is at most one tab per wait. -> the local channels used, e.g. ["notification",
+    "browser"]; never raises."""
     url, done = getattr(res, "approval_url", None), []
     try:
         base = (getattr(s, "url", None) or "").rstrip("/")
@@ -198,7 +202,7 @@ def _announce(res, s, reasons=None) -> list:
             if cmd and os.path.exists(cmd[0]):
                 subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 done.append("notification")
-        if not _off(s.env, "DEUS_WITNESS_OPEN_BROWSER") and now - last_open >= ANNOUNCE_OPEN_EVERY_S:
+        if not _off(s.env, "DEUS_WITNESS_OPEN_BROWSER") and (waits or now - last_open >= ANNOUNCE_OPEN_EVERY_S):
             import webbrowser
             if webbrowser.open(url, new=2):
                 seen["_open"] = now
@@ -3868,7 +3872,8 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 # 0.2.57: at once, before any wait (Claude Code shows nothing until the hook answers). 04.11 (L3, red team p.6): ONE call is
                 # ONE announcement: the first part that waits (the witness' lead question, server hookjudge _one_question) names every
                 # reason; the other parts of the same call are decided on that page: no second notification, no tab on a linked part
-                told[res.rid] = [] if told else _announce(res, s, [x.reason for x in asked_all] if res in asked_all else None)
+                told[res.rid] = [] if told else _announce(res, s, [x.reason for x in asked_all] if res in asked_all else None,
+                                                          waits=ask_wait > 0)
             if res.verdict == "defer" and res.status in WAIT_STATUSES and res.reason != TRIAL_REASON and ask_wait <= 0 \
                     and s.on_defer == "deny" and res.rid not in nowait_told:
                 # only when this hook REFUSES the call (ON_DEFER deny, the plugin's default): gave_up means "the agent was refused, it did
