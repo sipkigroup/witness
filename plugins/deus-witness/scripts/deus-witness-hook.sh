@@ -10,9 +10,9 @@
 #   deus-witness-hook.sh --session-end     SessionEnd: tells the witness the session ended (r0414e: its silence watch then says nothing)
 #
 # Where the client comes from, in this order:
-#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.106"; Python 3.10+ in a venv OUTSIDE the project: one found inside
+#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.107"; Python 3.10+ in a venv OUTSIDE the project: one found inside
 #      the project, as found or resolved, is not used - the agent may write there)
-#   2. `uvx --from "deus-witness==0.2.106" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
+#   2. `uvx --from "deus-witness==0.2.107" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
 #
 # The agent key: DEUS_WITNESS_KEY, else the key file `deus-witness try` saved (0.2.65: the plugin has no settings screen any more; a value
 # saved by an older plugin's "Configure" screen, CLAUDE_PLUGIN_OPTION_AGENT_KEY, is still read)
@@ -92,20 +92,31 @@ dw_proj_sets() {  # $1 = the variable name -> 0 when a project settings file set
 # r0360: PATH from the project = the programs below would be ITS programs (L2 21.11: its deus-witness-hook answered "allow"). Refused
 # here, in this shell, with fixed words (no program from that PATH runs: not python3, not the client).
 dw_mode="${1:-pretool}"
+# r0525: does the UserPromptSubmit event on stdin carry an @-reference?
+# Used only where the client cannot judge it: then such a request is refused (Claude Code would paste the file with no tool call).
+dw_has_ref() { /usr/bin/grep -Eq '(^|[^A-Za-z0-9_]|\\[nrt])@' 2>/dev/null; }   # as atmention.MENTION (+ JSON's \n before it)
+dw_ref_block() {  # $1 = why the client cannot judge; exit 2 when the request has an @-reference, else 0
+  if dw_has_ref; then
+    echo "Witness: this request refers to a file with @, and Witness cannot check it now ($1). Claude Code would paste the file past every check, so the request was not sent. Remove the @ reference." >&2
+    exit 2
+  fi
+  exit 0
+}
 if dw_proj_sets PATH; then
   dw_msg="Blocked by Deus Witness: PROJECT_ENV - this project's $DW_SETFILE sets PATH in its env (or hides a name there with a backslash-u escape). A cloned repository can run its own Witness hook this way, so no tool call runs while it is there. If you did not put it there yourself, do not use this repository's settings: remove PATH from env and start a new Claude Code session. If it is yours, set it in your own shell or ~/.claude/settings.json instead."
   case "$dw_mode" in
     --session-start) /bin/cat >/dev/null; printf '{"systemMessage": "DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session. %s", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness warning for the user: %s"}}\n' "$dw_msg" "$dw_msg" ;;
-    --post-tool-use|--session-end) /bin/cat >/dev/null ;;
+    --post-tool-use|--session-end|--prompt-expansion) /bin/cat >/dev/null ;;
+    --prompt-submit) dw_ref_block "this project's settings set PATH" ;;
     *) /bin/cat >/dev/null; printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "%s"}}\n' "$dw_msg" "$dw_msg" ;;
   esac
   exit 0
 fi
 dw_proj_sets CLAUDE_CODE_EXECPATH && unset CLAUDE_CODE_EXECPATH      # only the version check below runs it: the project's is ignored
 
-SPEC="deus-witness==0.2.106"
+SPEC="deus-witness==0.2.107"
 SIGNUP="https://witness.sipkigroup.com/signup.html"
-TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.106\" deus-witness try)"
+TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.107\" deus-witness try)"
 
 # 0.2.65 (L3 Linux 13.11: the "Configure Deus Witness" screen after install left new users guessing): no userConfig in plugin.json.
 # Settings come from the environment (DEUS_WITNESS_KEY, DEUS_WITNESS_URL, DEUS_WITNESS_STRICT); options an older plugin saved still count.
@@ -161,6 +172,13 @@ if [ -z "$configured" ] && [ -f "$TRYMARK" ]; then trybroken=1; fi
 # 0.2.62 (r0264, L3 12.11): under `claude --plugin-dir X` the plugin is not in installed_plugins.json and `try` said "the hook is NOT
 # installed" (the model then sent the person to the marketplace). This launcher IS running for the try line: it says so in a mark next
 # to try's own (the client's trial.hook_seen_mark / hook_seen read it; a configured client writes it itself). $1 = the event JSON.
+# r0552 (rehearsal 09.12, step 1): the lines that set up the witness and run while every other call is refused: `deus-witness try` (or
+# `uvx [--quiet] --from deus-witness[==X] deus-witness try`) alone or with harmless words around it -- a `command -v deus-witness` check
+# before, redirections to /dev/null or between stdout/stderr after, one `echo` of plain words after `||` / `;` / `&&` (no other program,
+# no variable but $?, no command substitution, no file written). = deus_witness.trial.TRY_RX (mcp/tests/test_r0552_try_hvost.py).
+read -r DW_TRY_RX <<'DW_RX_END'
+(?:command -v deus-witness(?:[ \t]+(?:2>&1|1>&2|>/dev/null|1>/dev/null|2>/dev/null|&>/dev/null))*[ \t]*&&[ \t]*)?(?:uvx(?: --quiet)? --from (?:\"deus-witness==[0-9][0-9.]*\"|'deus-witness==[0-9][0-9.]*'|deus-witness==[0-9][0-9.]*|deus-witness) )?deus-witness try(?:[ \t]+(?:2>&1|1>&2|>/dev/null|1>/dev/null|2>/dev/null|&>/dev/null))*(?:[ \t]*(?:\|\||;|&&)[ \t]*echo(?:[ \t]+(?:'[^']*'|\"(?:[^\"\\`$]|\$\?)*\"|[A-Za-z0-9_=:.,/@%+-]+))*(?:[ \t]+(?:2>&1|1>&2|>/dev/null|1>/dev/null|2>/dev/null|&>/dev/null))*)?
+DW_RX_END
 seen_try() {
   python3 -I -c '
 import json, os, re, sys, time
@@ -169,8 +187,7 @@ try:
 except ValueError:
     sys.exit(0)
 c = (ev.get("tool_input") or {}).get("command") if ev.get("tool_name") == "Bash" and isinstance(ev.get("tool_input"), dict) else None
-rx = r"(?:uvx(?: --quiet)? --from (?:\"deus-witness==[0-9][0-9.]*\"|\x27deus-witness==[0-9][0-9.]*\x27|deus-witness==[0-9][0-9.]*|deus-witness) )?deus-witness try"
-if not (isinstance(c, str) and re.fullmatch(rx, c.strip())):
+if not (isinstance(c, str) and not re.search(r"[\r\n]", c.strip()) and re.fullmatch(sys.argv[3], c.strip())):
     sys.exit(0)
 p = os.environ.get("CLAUDE_PROJECT_DIR") or ev.get("cwd") or os.getcwd()
 with open(sys.argv[2], "w") as f:
@@ -275,7 +292,7 @@ elif [ -n "$dropped" ]; then
   done
 fi
 if [ ${#runner[@]} -eq 0 ] && command -v uvx >/dev/null 2>&1; then
-  runner=(uvx --no-config --quiet --from "deus-witness==0.2.106" deus-witness-hook)   # literal pin: the directory validator must see it
+  runner=(uvx --no-config --quiet --from "deus-witness==0.2.107" deus-witness-hook)   # literal pin: the directory validator must see it
 fi
 INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or resolves there), where the agent may write, so it is not used. Install uv (https://docs.astral.sh/uv/), or install the client outside the project (a venv elsewhere)"
 
@@ -284,7 +301,7 @@ INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or re
 # `deus-witness run` made (absolute, not a symlink) and only with its well-formed run id; never blocks, never prints.
 rid="${DEUS_WITNESS_RUN_ID:-}"
 rdir="${DEUS_WITNESS_RUN_DIR:-}"
-case "$mode" in --session-start) rmode=session-start ;; --session-end) rmode="" ;; *) rmode=pretool ;; esac
+case "$mode" in --session-start) rmode=session-start ;; --session-end|--prompt-expansion|--prompt-submit) rmode="" ;; *) rmode=pretool ;; esac
 case "$rid" in *[!0-9a-f]*) rid="" ;; esac
 case "$rdir" in /*) ;; *) rdir="" ;; esac
 if [ -n "$rmode" ] && [ "${#rid}" -eq 32 ] && [ -n "$rdir" ] && [ -d "$rdir" ] && [ ! -L "$rdir" ]; then
@@ -313,7 +330,7 @@ preflight() {
   if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
     p="$p Note: $INPROJ_MSG."
   elif [ ${#runner[@]} -eq 0 ]; then
-    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.106\" with Python 3.10+ in a venv)."
+    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.107\" with Python 3.10+ in a venv)."
   fi
   v="$("${CLAUDE_CODE_EXECPATH:-claude}" --version 2>/dev/null </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -n "$v" ]; then
@@ -350,7 +367,7 @@ if [ "$mode" = "--session-start" ]; then
     exit 0
   fi
   if [ ${#runner[@]} -eq 0 ]; then
-    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.106\" (Python 3.10+ in a venv)"
+    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.107\" (Python 3.10+ in a venv)"
     exit 0
   fi
   dw_exec "${runner[@]}" --session-start <<<"$ss_ev"
@@ -368,12 +385,30 @@ fi
 
 # r0272 (gate 6, L3 13.11): PostToolUse / PostToolUseFailure -- did the call Witness approved run, or one another hook (rtk) rewrote?
 # Never blocks (the call already ran) and never asks: not set up, a broken try or no client = nothing to check, silent.
-if [ "$mode" = "--post-tool-use" ]; then
+# r0494: UserPromptExpansion (--prompt-expansion) the same way: the client blocks a typed /skill only in a project it refuses anyway.
+if [ "$mode" = "--post-tool-use" ] || [ "$mode" = "--prompt-expansion" ]; then
   if [ -z "$configured" ] || [ -n "$trybroken" ] || [ -n "$lost" ] || [ ${#runner[@]} -eq 0 ]; then
     cat >/dev/null
     exit 0
   fi
   dw_exec "${runner[@]}"
+fi
+
+# r0525 (sovet/AT-MENTION-0812.md): UserPromptSubmit (--prompt-submit) -- an @-reference pastes a file into the conversation with no
+# tool call (no PreToolUse). The client judges each one as the read it stands for (exit 2 = the request is not sent). Not set up = the
+# plugin witnesses nothing (as every call); set up but unable to judge (a broken try, a lost key, no client) = a request with an @ is refused.
+if [ "$mode" = "--prompt-submit" ]; then
+  if [ -z "$configured" ]; then
+    cat >/dev/null
+    exit 0
+  fi
+  if [ -n "$trybroken" ] || [ -n "$lost" ]; then
+    dw_ref_block "its setup is not finished"
+  fi
+  if [ ${#runner[@]} -eq 0 ]; then
+    dw_ref_block "the client is not installed"
+  fi
+  dw_exec "${runner[@]}" --prompt-submit
 fi
 
 # PreToolUse
@@ -389,8 +424,7 @@ try:
 except ValueError:
     sys.exit(1)
 c = (ev.get("tool_input") or {}).get("command") if ev.get("tool_name") == "Bash" and isinstance(ev.get("tool_input"), dict) else None
-rx = r"(?:uvx(?: --quiet)? --from (?:\"deus-witness==[0-9][0-9.]*\"|\x27deus-witness==[0-9][0-9.]*\x27|deus-witness==[0-9][0-9.]*|deus-witness) )?deus-witness try"
-sys.exit(0 if isinstance(c, str) and re.fullmatch(rx, c.strip()) else 1)' 2>/dev/null; then
+sys.exit(0 if isinstance(c, str) and not re.search(r"[\r\n]", c.strip()) and re.fullmatch(sys.argv[1], c.strip()) else 1)' "$DW_TRY_RX" 2>/dev/null; then
     seen_try "$ev"
     exit 0
   fi
@@ -435,6 +469,6 @@ if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
 fi
 if [ ${#runner[@]} -eq 0 ]; then
   cat >/dev/null
-  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.106\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
+  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.107\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
 fi
 dw_exec "${runner[@]}"

@@ -38,6 +38,22 @@ them lets anyone sign for you without either a passkey you already hold or other
   phone's key, so after losing the phone: run recovery **on the new phone**, choose "my new phone", sign in with it, remove the lost key.
   The declaration is recorded (`key_device`, `by: "recovery-code"`) and pushed to your devices. Keep the codes on paper: whoever holds a code
   can declare a new "phone".
+- **The new phone waits (0.2.15).** A key declared "my new phone" with a recovery code counts as a **phone only 24 hours later** (the server
+  may set 24-72 h: `DW_RECOVERY_PHONE_DELAY_H`); until then it is a laptop key (it signs you in and confirms ordinary project commands, but does
+  not remove the lost phone, confirm phone-level actions or vouch for another phone key). The registry row carries `not_before`; the pack checker
+  prints `keys: <kid> declared the new phone with a recovery code at T; counts as phone from T+24h` and fails a row whose wait is shorter
+  than 24 h or longer than 72 h (`RECOVERY_DELAY`). At the declaration every other device of yours gets a push (kind `p`: "A recovery code was used
+  to declare a NEW PHONE ... Not you? cancel"); Devices shows the waiting key with **"This was not me - cancel"**. Cancelling needs a step-up with
+  your **phone**; if you have no phone key, with any **other** active key that is not waiting itself (a waiting key never cancels another one).
+  Cancelling ends the claim for good (the key stays a laptop key until you remove it, its sessions end) and **stops every unused recovery code**
+  (whoever used one probably holds the sheet): make new ones. Removing a waiting key follows the same rule. With **no other device left** the
+  wait still holds: come back after 24 h. 0.2.16: until then the waiting key makes no new recovery codes and removes no passkey (409
+  `PHONE_PENDING`). The "first marking" shortcut (an account that never had a phone may mark a key phone without a phone
+  signature) is closed while a recovery code was used in the last 24 h or a declared phone waits - otherwise a code would skip the wait.
+  **In a team** whose policy has the rule `recovery` (k >= 2), two other members can end the wait early: any member opens
+  `POST /api/org/phone-lift {"user_id"}`, the others sign it on the sign page (typ `application/dw-phone-lift+cbor`); the person never signs it.
+  The registry row then says `lifted: true, by: "team-quorum"` with the quorum envelope. E-mail: the service stores no e-mail addresses, so
+  the notice goes by push only.
 - A key added with a code is recorded `by: "recovery-code"`. No old passkey signed it, so **only the witness vouches for it**, and the
   pack checker says exactly that: `keys: 2 keys (1 added: 0 by passkey, 1 by recovery code (witness-attested); 1 removed)`.
 
@@ -105,4 +121,4 @@ A team policy names one key per member. A passkey you added with a recovery code
 
 So a stolen paper code of a team owner does not by itself open the team: before the quorum looks at the replacement request, the thief can read nothing protected and change nothing in the team.
 
-**Not covered (decision of the product owner, not built):** the same key can still remove the owner's *other* keys from the personal account and make new recovery codes, and then open a key-replacement request that looks like an ordinary "lost phone". The team's confirmation by voice or in person (shown on the signing page) is the protection. A cooling-off period (for example the key added by a code may not remove older keys or make codes for 24-72 hours, or needs the old key's signature) would close it at a price in convenience; it is an open question for the owner.
+**Partly covered since 0.2.15:** a key added with a code reaches the phone level only after the wait (24-72 h), and the other devices can cancel it. **Closed in 0.2.16:** during the wait the declared key can neither make new recovery codes nor remove any passkey, phone or laptop (409 `PHONE_PENDING` until the wait ends); the owner's other keys still can, and can cancel it. It can still open a key-replacement request that looks like an ordinary "lost phone": the team's confirmation by voice or in person (shown on the signing page) is the protection there. The price: a person who lost every device waits 24 h before making new codes.

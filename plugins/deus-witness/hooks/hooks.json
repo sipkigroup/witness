@@ -9,18 +9,27 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*",
+        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*",
         "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" || exit 2", "timeout": 140, "onFailure": "block", "statusMessage": "Deus Witness checks this step; if it waits, answer on your phone or the page it opened"}]
       }
     ],
+    "PreSkillShellCommand": [
+      {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" || exit 2", "timeout": 140, "onFailure": "block"}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --prompt-submit || exit 2", "timeout": 140, "onFailure": "block"}]}
+    ],
+    "UserPromptExpansion": [
+      {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --prompt-expansion", "timeout": 30}]}
+    ],
     "PostToolUse": [
-      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --post-tool-use", "timeout": 30}]}
+      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --post-tool-use", "timeout": 30}]}
     ],
     "PermissionDenied": [
-      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --post-tool-use", "timeout": 30}]}
+      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --post-tool-use", "timeout": 30}]}
     ],
     "PostToolUseFailure": [
-      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --post-tool-use", "timeout": 30}]}
+      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/deus-witness-hook.sh\" --post-tool-use", "timeout": 30}]}
     ]
   }
 }
