@@ -69,6 +69,11 @@ def enabled(env) -> bool:
     return (env or {}).get(ENV, "read") == "read"
 
 
+# r0583 (R0581-ATAKA F1): = server bashparse.SAMPLE_NAME (r0335): a template of `.env` the witness lets a Read through when its text holds
+# only names (samplefile.answer). Used by instrgraph for an @-include of an instruction file (server/tests/test_r0583_* compares them).
+SAMPLE_NAME = re.compile(r"(^|/)\.env\.(example|sample|template)$", re.I)
+
+
 def _secret(p):
     return bool(SECRET_NAME.search(p) or SECRET_DIR.search(p) or re.search(r"(^|/)config/deus-witness(/|$)", p, re.I))
 
@@ -131,6 +136,49 @@ def path_ok(p, cwd, root, keyhome):
         # without the witness the hook does not tell such a name of a credential file from any other (cloud/OTCHET-N13-N15-0273.md)
         return "a file with more than one name (a hard link: it may be a credential file under another name)"
     return None
+
+
+_WHY_RU = {
+    "a path the hook cannot check": "путь, который хук не может проверить",
+    "a path the shell would expand": "путь, который оболочка раскроет",
+    "a path the hook cannot resolve": "путь, который хук не может разрешить",
+    "outside the project": "вне проекта",
+    "a credential file": "файл с ключами или паролями",
+    "the agent's harness (.git, .claude, .mcp.json, key files)": "служебные файлы агента (.git, .claude, .mcp.json, файлы ключей)",
+    "the Deus Witness key files": "файлы ключей Deus Witness",
+    "a file with more than one name (a hard link: it may be a credential file under another name)":
+        "файл с несколькими именами (жёсткая ссылка: это может быть файл с ключами под другим именем)",
+    "a pattern the hook cannot check": "шаблон, который хук не может проверить",
+    "a pattern that leaves the project": "шаблон, который выходит за пределы проекта",
+    "a pattern that picks a credential file": "шаблон, который выбирает файл с ключами",
+    "not a command that only reads": "не команда, которая только читает",
+    "a word the shell would expand": "слово, которое оболочка раскроет",
+    "an option the hook cannot read": "параметр, который хук не может разобрать",
+    "not a read": "не чтение",
+    "no project directory (the home directory or / is not one)": "нет папки проекта (домашняя папка и / ей не считаются)",
+    "a credential file of this project has another name (a hard link) that Grep could print": "у файла с ключами этого проекта есть другое имя (жёсткая ссылка), которое Grep мог бы вывести",
+    "a credential file lies under this folder (Grep reads every file there)": "в этой папке лежит файл с ключами (Grep читает там каждый файл)",
+}
+
+
+def why_text(why, env=None):
+    """r0546: a `why` of path_ok / _glob_ok / _shell_ok / local_read as the person reads it: Russian whole for a Russian account (ulang),
+    else the English phrase as it was. The functions keep returning English (the journal, the tests); the person's line goes through here."""
+    from . import ulang
+    if not isinstance(why, str) or not ulang.ru(env if env is not None else os.environ):
+        return why
+    if why in _WHY_RU:
+        return _WHY_RU[why]
+    m = re.fullmatch(r"(.+) is not run without the witness", why)
+    if m:
+        return "%s не выполняется без Witness" % (m.group(1) if m.group(1) != "an empty command" else "пустая команда")
+    m = re.fullmatch(r"(\S+) (\S+) reads more than the files it names", why)
+    if m:
+        return "%s %s читает больше, чем названные файлы" % (m.group(1), m.group(2))
+    m = re.fullmatch(r"the hook could not check it \((.*)\)", why)
+    if m:
+        return "хук не смог это проверить (%s)" % m.group(1)
+    return why
 
 
 def _glob_ok(g):
@@ -311,6 +359,14 @@ def notice_due(env) -> bool:
 def way_out(env=None) -> str:
     """0.2.63 (Н2): one sentence -- how the person works without Witness on purpose while it is down, and how to turn it back on. Said to
     the person (systemMessage) and to the model (the deny), which must not run it itself: the hook refuses that line like any other."""
+    from . import ulang
+    ru = ulang.lang(env if env is not None else os.environ) == "ru"      # r0543
+    if ru and (env or {}).get("CLAUDE_PLUGIN_ROOT"):
+        return ("Чтобы работать без Witness, пока он недоступен, пользователь сам в своём терминале выполняет `claude plugin disable %s` и "
+                "перезапускает Claude Code; чтобы включить обратно: `claude plugin enable %s`" % (PLUGIN_ID, PLUGIN_ID))
+    if ru:
+        return ("Чтобы работать без Witness, пока он недоступен, пользователь убирает запись deus-witness-hook из \"hooks\" в своём settings.json "
+                "Claude Code (или выполняет `claude plugin disable %s`, если он пришёл плагином); чтобы снова включить Witness, верните её" % PLUGIN_ID)
     if (env or {}).get("CLAUDE_PLUGIN_ROOT"):
         return ("To work without Witness until it is back, the user runs in their own terminal `claude plugin disable %s` and restarts "
                 "Claude Code; to turn it back on: `claude plugin enable %s`" % (PLUGIN_ID, PLUGIN_ID))
@@ -320,6 +376,9 @@ def way_out(env=None) -> str:
 
 def message(code, path, env=None) -> str:
     c = str(code)
+    from . import ulang
+    if ulang.ru(env if env is not None else os.environ):      # r0545: the account's language, whole
+        return _message_ru(c, code, path, env)
     if c.startswith("WITNESS_BUSY"):           # r0285: the witness is up; nothing to switch off
         return ("Deus Witness: the witness is busy at this moment (%s), so a read of this project ran outside it; such reads are listed in "
                 "%s. Everything else waits for the witness as usual; nothing to do." % (c, path))
@@ -335,6 +394,24 @@ def message(code, path, env=None) -> str:
     return ("Deus Witness: the witness %s (%s). Until it answers, only reading files of this project runs, outside the witness "
             "(no credential files, nothing that writes, runs code or uses the network); every such read is listed in %s. %s.%s" % (
                 "did not answer in time" if slow else "cannot be reached", code, path, way_out(env), (" Status: %s" % st) if st else ""))
+
+
+def _message_ru(c, code, path, env) -> str:
+    if c.startswith("WITNESS_BUSY"):
+        return ("Deus Witness: сервер Witness сейчас занят (%s), поэтому чтение в этом проекте выполнено вне его; такие чтения записаны в "
+                "%s. Всё остальное, как обычно, ждёт сервер; делать ничего не нужно." % (c, path))
+    if c.startswith("WITNESS_QUOTA"):
+        return ("Deus Witness: %s До этого времени выполняется только чтение файлов этого проекта, вне Witness (записано в %s); любое другое "
+                "действие отклоняется." % (c[len("WITNESS_QUOTA:"):].strip() or "дневной лимит исчерпан.", path))
+    slow = c.startswith("WITNESS_TIMEOUT")
+    try:
+        from .. import links
+        st = links.status(links.configured_url(env), env if env is not None else os.environ)
+    except Exception:  # noqa: BLE001
+        st = None
+    return ("Deus Witness: сервер Witness %s (%s). Пока он не ответит, выполняется только чтение файлов этого проекта, вне Witness "
+            "(без файлов с ключами, без записи, запуска кода и сети); каждое такое чтение записано в %s. %s.%s" % (
+                "не ответил вовремя" if slow else "недоступен", code, path, way_out(env), (" Статус: %s" % st) if st else ""))
 
 
 def _down_path(env):

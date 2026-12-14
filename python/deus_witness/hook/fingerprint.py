@@ -5,10 +5,13 @@ a few executable names to look up in a project's bin directories, and bounds. Th
 needs one (`need.scan`); the report goes back as a fact. Nothing in the list is executed: names are compared, one regular expression
 (a line filter for one file name) is matched against file bytes.
 Report: {"root", "files": {relative path: sha256 hex | "unreadable"}, "sizes": {relative path: bytes} (optional, 0.2.22), "git": {absolute path: digest}, "truncated": bool, "rev"}.
-0.2.33 (witness 0.2.46): + "gitcfg": {absolute path of a git config file: [[key, value], ...]} (program keys only) and "gitcfg_cut"."""
+0.2.33 (witness 0.2.46): + "gitcfg": {absolute path of a git config file: [[key, value], ...]} (program keys only) and "gitcfg_cut".
+r0485 (witness 0.2.200): + "refs": {relative path: relative path of the config that names it} -- the local modules a JS runner's config
+names (a jest preset / setup file, an eslint plugin module), found by the list's `refs` part (config_refs below); absent from an older list."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import time
@@ -35,8 +38,16 @@ class Spec:
         self.max_entries, self.max_files, self.max_depth = int(lim["entries"]), int(lim["files"]), int(lim["depth"])
         self.max_bytes, self.max_seconds = int(lim["bytes"]), float(lim["seconds"])
         self.filters = {str(k): re.compile(str(v).encode()) for k, v in (lst.get("line_filters") or {}).items()}
+        self.xpart = frozenset(str(x) for x in (lst.get("xpart") or ()))     # r0472: the files whose executable parts are reported (`xd`)
         vs = lst.get("venv_site") or {}
         self.site_suffixes, self.site_names = tuple(vs.get("suffixes", ())), frozenset(vs.get("names", ()))
+        rf = lst.get("refs")                          # r0485: the configs whose local modules are fingerprinted too; absent -> none
+        self.refs = None
+        if isinstance(rf, dict):
+            self.refs = {"names": frozenset(rf["names"]), "prefixes": tuple(rf["prefixes"]), "pkg_keys": tuple(rf["pkg_keys"]),
+                         "max": int(rf["max"]), "depth": int(rf["depth"]), "text": int(rf["text"]), "exts": tuple(rf["exts"]),
+                         "dir_always": tuple(rf["dir_always"]), "dir_import": tuple(rf["dir_import"]),
+                         "token": re.compile(str(rf["token"])), "import": re.compile(str(rf["import"]))}
         gc = lst.get("git_config")                    # 0.2.33: the program keys of git's own config files (witness 0.2.46); absent -> not sent
         self.gitcfg = None
         if isinstance(gc, dict):
@@ -71,13 +82,16 @@ class Spec:
         return (0 if named else 1, len(parts), rel)
 
 
-def file_digest(path: str, spec: Spec) -> str:
+def file_digest(path: str, spec: Spec, raw=None) -> str:
+    """raw (r0473): a list that receives the bytes read, so the executable parts (xpart) come from the very bytes of the digest."""
     h = hashlib.sha256()
     try:
         if os.path.islink(path):
             h.update(b"link:" + os.path.realpath(path).encode("utf-8", "surrogateescape") + b"\0")
         with open(path, "rb") as f:
             data = f.read(spec.max_bytes + 1)
+        if raw is not None:
+            raw.append(data)
         keep_re = spec.filters.get(os.path.basename(path))
         if keep_re is not None:
             keep, block = [], False
@@ -484,6 +498,102 @@ def global_hookspath(root):
         return []
 
 
+def xpart_report(out, raws, names):
+    """r0472: {relative path: the executable parts of package.json / pyproject.toml (xpart.keys: part names + digests, never the text)}
+    for the reported files the list names; a file that does not parse is left out (the witness then compares the whole digest, as before).
+    r0473: `raws` = {relative path: the bytes file_digest read} -- the file is read once, the digest and the parts describe one version."""
+    from . import xpart
+    xd = {}
+    for rel in sorted(out):
+        if len(xd) >= 16 or out[rel] == "unreadable" or xpart._base(rel) not in names or not xpart.is_part_file(rel) or rel not in raws:
+            continue
+        k = xpart.keys(rel, raws[rel])
+        if k is not None:
+            xd[rel] = k
+    return xd
+
+
+def _ref_text(path, pkg, r, raw=None):
+    if isinstance(raw, (bytes, bytearray)):
+        data = bytes(raw[:r["text"] + 1])          # r0487: the bytes the digest read (one read, one version: r0473)
+    else:
+        try:
+            with open(path, "rb") as f:
+                data = f.read(r["text"] + 1)
+        except OSError:
+            return None
+    if len(data) > r["text"]:
+        return None
+    t = data.decode("utf-8", "replace")
+    if not pkg:
+        return t
+    try:
+        j = json.loads(t)
+    except ValueError:
+        return None
+    return json.dumps([j.get(k) for k in r["pkg_keys"]], ensure_ascii=False) if isinstance(j, dict) else None
+
+
+def _ref_resolve(root, base, sp, imp, r):
+    s = sp[len("<rootDir>/"):] if sp.startswith("<rootDir>/") else sp
+    p = os.path.normpath(os.path.join(base, s))
+    if not p.startswith(root.rstrip("/") + "/"):
+        return None
+    for e in r["exts"]:
+        if os.path.isfile(p + e):
+            return p + e
+    if os.path.isdir(p):
+        for n in r["dir_always"] + (r["dir_import"] if imp else ()):
+            if os.path.isfile(os.path.join(p, n)):
+                return os.path.join(p, n)
+    return None
+
+
+def config_refs(root, found, spec: Spec, raws=None):
+    """r0485: the witness's execfiles.config_refs, driven by the list: {relative path of a local module a config names: the config}, cut."""
+    r = spec.refs
+    refs, cut = {}, False
+    if r is None:
+        return refs, cut
+    todo = []
+    for rel in sorted(found):
+        if "node_modules" in rel.replace("\\", "/").split("/"):
+            continue
+        name = fold(rel.replace("\\", "/").rsplit("/", 1)[-1])
+        pkg = name == "package.json"
+        if pkg or name in r["names"] or any(name.startswith(x) for x in r["prefixes"]):
+            todo.append((rel, rel, pkg, 0))
+    while todo:
+        rel, cfg, pkg, depth = todo.pop(0)
+        t = _ref_text(os.path.join(root, rel), pkg, r, (raws or {}).get(rel) if depth == 0 else None)
+        if t is None:
+            continue
+        base = os.path.dirname(os.path.join(root, rel))
+        bases = (base, root) if depth == 0 and base != root else (base,)
+        specs = [(m, True) for m in r["import"].findall(t)] + ([(m, False) for m in r["token"].findall(t)] if depth == 0 else [])
+        seen = set()
+        for sp, is_imp in specs:
+            if (sp, is_imp) in seen:
+                continue
+            seen.add((sp, is_imp))
+            for b in bases:
+                ap = _ref_resolve(root, b, sp, is_imp, r)
+                if ap is None:
+                    continue
+                rp = os.path.relpath(ap, root)
+                if rp in found or rp in refs:
+                    continue
+                if len(refs) >= r["max"]:
+                    cut = True
+                    break
+                refs[rp] = cfg
+                if depth + 1 < r["depth"] and not rp.endswith(".json"):
+                    todo.append((rp, cfg, False, depth + 1))
+            if cut:
+                break
+    return refs, cut
+
+
 def scan(root, spec: Spec):
     """-> the report for `root`, or None when root is not a directory."""
     if not isinstance(root, str) or not os.path.isabs(root) or not os.path.isdir(root):
@@ -531,13 +641,24 @@ def scan(root, spec: Spec):
             if spec.listed(rel):
                 found[rel] = e.path
     found.update(extras)
-    out = {}
+    out, raws = {}, {}
     for rel in sorted(found, key=spec.prio):
         if len(out) >= spec.max_files:
             trunc = True
             break
-        out[rel] = file_digest(found[rel], spec)
-    rep = {"root": root, "files": dict(sorted(out.items())), "truncated": bool(trunc)}
+        raw_ = [] if spec.xpart and os.path.basename(rel).casefold() in spec.xpart else None
+        out[rel] = file_digest(found[rel], spec, raw_)
+        if raw_:
+            raws[rel] = raw_[0]
+    refs, rcut = config_refs(root, {k: found[k] for k in out}, spec, raws)      # r0485: the local modules the configs name
+    for rel in refs:
+        out[rel] = file_digest(os.path.join(root, rel), spec)
+    rep = {"root": root, "files": dict(sorted(out.items())), "truncated": bool(trunc or rcut)}
+    if refs:
+        rep["refs"] = dict(sorted(refs.items()))
+    xd = xpart_report(out, raws, spec.xpart)
+    if xd:
+        rep["xd"] = xd
     g = git_files(root, spec)
     if g:
         rep["git"] = g

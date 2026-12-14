@@ -225,6 +225,52 @@ def _ansi_body(line, i):
     return None
 
 
+def ansi_end(line, i):
+    """r0631 (R0630-ATAKA п.5): -> the index after the closing quote of the $'...' whose `$` is line[i]; None when it never closes.
+    bash ends it at the first `'` not escaped by a backslash: `\\'` is a quote INSIDE the string, `\\\\` a backslash (any `\\x` is one pair)."""
+    j, n = i + 2, len(line)
+    while j < n:
+        ch = line[j]
+        if ch == "\\":
+            j += 2
+        elif ch == "'":
+            return j + 1
+        else:
+            j += 1
+    return None
+
+
+def ansi_unclear(line, bad=()):
+    """r0631: why an unquoted $'...' of the line is not read as bash reads it (it never closes, or an escape we do not decode: `\\c`, a NUL,
+    a private-use character), or None. Such a line is opaque (a question): read as written its quotes would end elsewhere than bash's."""
+    if "$'" not in line:
+        return None
+    q, i, n = None, 0, len(line)
+    while i < n:
+        ch = line[i]
+        if q is None and ch == "\\":
+            i += 2
+            continue
+        if q is None and ch == "$" and line[i + 1:i + 2] == "'":
+            j = ansi_end(line, i)
+            if j is None:
+                return "ANSI-C quoting $'...' never closes"
+            r = _ansi_body(line, i + 2)
+            if r is None or r[1] != j or any(ord(x) in bad for x in r[0]):
+                return "ANSI-C quoting $'...' not decoded"
+            i = j
+            continue
+        if q is None and ch in "'\"":
+            q = ch
+        elif q == ch:
+            q = None
+        elif q == '"' and ch == "\\":
+            i += 2
+            continue
+        i += 1
+    return None
+
+
 def ansi_c(line, bad=()):
     if "$'" not in line and '$"' not in line:
         return line
@@ -240,6 +286,11 @@ def ansi_c(line, bad=()):
             if r is not None and not any(ord(x) in bad for x in r[0]):
                 out.append("'" + r[0].replace("'", "'\\''") + "'")
                 i = r[1]
+                continue
+            j = ansi_end(line, i)                    # r0631: not decoded -- kept as written but WHOLE (bash's end of it), never re-read
+            if j is not None:
+                out.append(line[i:j])
+                i = j
                 continue
         if q is None and ch == "$" and line[i + 1:i + 2] == '"':
             i += 1                                   # $"..." is "..." (no message catalogue)

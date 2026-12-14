@@ -268,6 +268,7 @@ matcher = ".*"
 [[hooks.PreToolUse.hooks]]
 type = "command"
 command = "deus-witness-hook --agent codex"
+onFailure = "block"
 
 [[hooks.SessionStart]]
 matcher = "startup|resume"
@@ -275,6 +276,10 @@ matcher = "startup|resume"
 type = "command"
 command = "deus-witness-hook --session-start --agent codex"
 ```
+`onFailure = "block"` (exactly this spelling; `on_failure` is ignored) makes Codex 0.173 or newer refuse the call when the Witness
+hook itself fails -- crashes, or is missing after a broken install (our live run 09.12, Codex 0.173 and 0.175: blocked; 0.172 and
+older drop the key silently and run the call, so update Codex). In a `hooks.json` the same key goes into the hook object:
+`{"type": "command", "command": "deus-witness-hook --agent codex", "onFailure": "block"}`.
 Then open `/hooks` in Codex and trust both entries. The SessionStart entry reminds you at every start that only a trusted PreToolUse
 hook protects the session (it cannot see whether Codex trusts that entry), and says so plainly when no PreToolUse hook names
 deus-witness-hook. Hosted tools of Codex (web search) do not pass through hooks.

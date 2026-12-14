@@ -6,6 +6,8 @@ Measured 18-19.11 (L2, each agent's OFFICIAL interception, probe "create probe.t
   - OpenHands 1.16 (SDK 1.21): blocks on exit 2 or a top-level `{"decision": "deny"}`; `hookSpecificOutput` is not read; an error or a
     timeout of the hook = the call runs.
   - Codex CLI 0.170: understands the Claude Code answer (deny blocks); a hook that crashes (exit 1) or is not trusted = the call runs.
+    r0538 (live 09.12, fake model, L2): from Codex 0.173 a PreToolUse hook with `onFailure = "block"` (camelCase; `on_failure` is
+    ignored) blocks the call when the hook fails; 0.172 and older drop the key silently. Trust in /hooks is still needed.
     Its file edits may come as the tool `apply_patch` (or a shell line `apply_patch <<EOF`): judged as the writes they are.
 
 So the hook speaks each agent's own language: `--agent goose|openhands|codex|claude-code` (or DEUS_WITNESS_AGENT), else detected from
@@ -246,10 +248,57 @@ def _read(p):
         return None
 
 
-def doctor_lines(home=None):
+CODEX_MIN_ONFAILURE = (0, 173, 0)       # r0538: first Codex measured to honour onFailure = "block" (0.172.0: dropped; live 09.12)
+
+
+def codex_version(env=None):
+    """-> (major, minor, patch) from `codex --version` of the codex on PATH, or None (no binary, error, no number): "cannot tell"""
+    import shutil
+    import subprocess
+    e = os.environ if env is None else env
+    b = shutil.which("codex", path=e.get("PATH") or "")
+    if not b:
+        return None
+    try:
+        r = subprocess.run([b, "--version"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, env=dict(e))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", r.stdout or "") if r.returncode == 0 else None
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def _codex_onfailure_block(t, p):
+    """does every PreToolUse hook naming deus-witness-hook in this Codex file carry onFailure = "block" (camelCase)?"""
+    if p.endswith(".json"):
+        try:
+            d = json.loads(t)
+            hs = [h for g in d["hooks"]["PreToolUse"] for h in g.get("hooks", []) if "deus-witness-hook" in json.dumps(h)]
+            return bool(hs) and all(h.get("onFailure") == "block" for h in hs)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    # r0571 (r0538): TOML -- each [[...hooks]] entry on its own; onFailure counts only inside the entry that names deus-witness-hook
+    ent, cur = [], None
+    for ln in t.splitlines():
+        if re.match(r"^\s*\[", ln):
+            cur = [] if re.match(r"^\s*\[\[\s*hooks\.PreToolUse\.hooks\s*\]\]", ln) else None
+            if cur is not None:
+                ent.append(cur)
+        elif cur is not None:
+            cur.append(ln)
+    ent = ["\n".join(e) for e in ent]
+    hs = [e for e in ent if "deus-witness-hook" in e]
+    if not hs:      # no such entry table (an inline layout): the file-wide check as before
+        return bool(re.search(r"^\s*[\"']?onFailure[\"']?\s*[:=]\s*[\"']block[\"']", t, re.M))
+    return all(re.search(r"^\s*[\"']?onFailure[\"']?\s*[:=]\s*[\"']block[\"']", e, re.M) for e in hs)
+
+
+def doctor_lines(home=None, codex_version=None, env=None):
     """-> [warning] for each other agent on this computer whose hook configuration names deus-witness-hook but would let a call run when
-    the hook fails (Goose without on_failure: block; OpenHands always; Codex: an untrusted or crashing hook)."""
+    the hook fails (Goose without on_failure: block; OpenHands always; Codex: an untrusted or crashing hook, no onFailure = "block",
+    or a Codex older than 0.173). codex_version: (x, y, z), False = cannot tell, None = ask `codex --version`."""
     import glob
+    from . import ulang
+    R = ulang.ru(env if env is not None else os.environ)      # r0545: the account's language, whole
     h = home or os.path.expanduser("~")
     out = []
     for p in sorted(glob.glob(os.path.join(h, ".agents", "plugins", "*", "hooks", "hooks.json")) +
@@ -257,24 +306,50 @@ def doctor_lines(home=None):
         t = _read(p)
         if t and "deus-witness-hook" in t:
             if not re.search(r"[\"']?on_failure[\"']?\s*[:=]\s*[\"']?block", t):
-                out.append("Goose (%s): a failing hook lets the call run -- add \"on_failure\": \"block\" to the deus-witness-hook entry, "
-                           "and run it with --agent goose." % p)
+                out.append(("Goose (%s): при сбое хука действие всё равно выполняется -- добавьте \"on_failure\": \"block\" в запись deus-witness-hook "
+                            "и запускайте её с --agent goose." if R else
+                            "Goose (%s): a failing hook lets the call run -- add \"on_failure\": \"block\" to the deus-witness-hook entry, "
+                            "and run it with --agent goose.") % p)
             elif "--agent goose" not in t:
-                out.append("Goose (%s): run the hook as `deus-witness-hook --agent goose` (it is detected from the event, the flag is surer)." % p)
+                out.append(("Goose (%s): запускайте хук как `deus-witness-hook --agent goose` (агент определяется по событию, но с флагом надёжнее)." if R else
+                            "Goose (%s): run the hook as `deus-witness-hook --agent goose` (it is detected from the event, the flag is surer).") % p)
     for p in (os.path.join(h, ".openhands", "hooks.json"),):
         t = _read(p)
         if t and "deus-witness-hook" in t:
-            out.append("OpenHands (%s): OpenHands runs the call when the hook fails or times out (only exit 2 or \"decision\": \"deny\" "
-                       "blocks). The hook answers deny on its own errors; keep its \"timeout\" above DEUS_WITNESS_HOOK_TIMEOUT, and use a "
-                       "managed hook where your organisation can set one." % p)
+            out.append(("OpenHands (%s): OpenHands выполняет действие, если хук упал или не успел (блокируют только exit 2 или \"decision\": \"deny\"). "
+                        "Хук сам отвечает отказом на свои ошибки; держите его \"timeout\" выше DEUS_WITNESS_HOOK_TIMEOUT и используйте "
+                        "управляемый хук там, где ваша организация может его задать." if R else
+                        "OpenHands (%s): OpenHands runs the call when the hook fails or times out (only exit 2 or \"decision\": \"deny\" "
+                        "blocks). The hook answers deny on its own errors; keep its \"timeout\" above DEUS_WITNESS_HOOK_TIMEOUT, and use a "
+                        "managed hook where your organisation can set one.") % p)
     found = codex_hooks(h)
     for p, kinds in found:
         if "PreToolUse" in kinds or not kinds:
-            line = ("Codex (%s): without trusting this hook in /hooks there is NO protection -- Codex skips a new or changed hook until you "
-                    "trust it, and a hook error, timeout or bad answer can let the tool run (the hook itself answers deny on its own "
-                    "errors). Open /hooks in Codex and trust the deus-witness-hook entry." % p)
+            line = (("Codex (%s): пока вы не доверите этот хук в /hooks, защиты НЕТ -- Codex пропускает новый или изменённый хук, пока вы ему не "
+                     "доверитесь, а ошибка хука, его таймаут или неверный ответ могут пропустить действие (сам хук на свои ошибки отвечает отказом). "
+                     "Откройте /hooks в Codex и доверьте запись deus-witness-hook." if R else
+                     "Codex (%s): without trusting this hook in /hooks there is NO protection -- Codex skips a new or changed hook until you "
+                     "trust it, and a hook error, timeout or bad answer can let the tool run (the hook itself answers deny on its own "
+                     "errors). Open /hooks in Codex and trust the deus-witness-hook entry.") % p)
             if not any("SessionStart" in k for _, k in found):
-                line += " Add a SessionStart hook `deus-witness-hook --session-start --agent codex` for a reminder at every start."
+                line += (" Добавьте хук SessionStart `deus-witness-hook --session-start --agent codex`, чтобы получать напоминание при каждом запуске." if R else
+                         " Add a SessionStart hook `deus-witness-hook --session-start --agent codex` for a reminder at every start.")
+            if not _codex_onfailure_block(_read(p) or "", p):
+                line += (" В записи нет onFailure = \"block\": если сам хук упадёт или пропадёт, Codex выполнит действие -- добавьте в запись "
+                         "deus-witness-hook строку onFailure = \"block\" (именно так; Codex 0.173 или новее)." if R else
+                         " It has no onFailure = \"block\": if the hook itself crashes or is missing, Codex runs the call -- add the line "
+                         "onFailure = \"block\" (this spelling) to the deus-witness-hook entry (Codex 0.173 or newer).")
+            if codex_version is None:
+                codex_version = globals()["codex_version"]() or False
+            if codex_version is False:
+                line += (" Witness не может узнать версию Codex (нет `codex --version`): Codex старше 0.173 игнорирует onFailure, "
+                         "поэтому там упавший хук не блокирует действие." if R else
+                         " Witness cannot tell the Codex version (no `codex --version`): Codex older than 0.173 ignores onFailure, "
+                         "so a crashed hook does not block the call there.")
+            elif tuple(codex_version) < CODEX_MIN_ONFAILURE:
+                line += ((" Codex %s старше 0.173: сбой хука не блокирует команду -- обновите Codex." if R else
+                          " Codex %s is older than 0.173: a crash of the hook does not block the command -- update Codex.")
+                         % ".".join(str(x) for x in codex_version))
             out.append(line)
     # r0360: a bare `deus-witness-hook` starts Python through its shebang, where PYTHONPATH / PYTHONHOME ... of the environment the agent
     # gives its hooks decide which code runs (L2 21.11, Claude Code: a project's env ran its own "hook"). The isolated command does not.
@@ -285,9 +360,12 @@ def doctor_lines(home=None):
     for p in files:
         t = _read(p)
         if t and "deus-witness-hook" in t and "-I -m deus_witness.hook" not in t:
-            out.append("%s: the hook is started as a bare deus-witness-hook, so PYTHONPATH and similar variables of the agent's environment "
-                       "can run other code in its place -- use the line `deus-witness-hook --print-command --agent <agent>` prints "
-                       "(the same Python, isolated)." % p)
+            out.append(("%s: хук запускается как голый deus-witness-hook, поэтому PYTHONPATH и похожие переменные окружения агента могут "
+                        "запустить вместо него другой код -- используйте строку, которую печатает `deus-witness-hook --print-command --agent <agent>` "
+                        "(тот же Python, изолированно)." if R else
+                        "%s: the hook is started as a bare deus-witness-hook, so PYTHONPATH and similar variables of the agent's environment "
+                        "can run other code in its place -- use the line `deus-witness-hook --print-command --agent <agent>` prints "
+                        "(the same Python, isolated).") % p)
     return out
 
 
@@ -360,6 +438,14 @@ def codex_session_line(home=None, cwd=None, env=None):
     see whether Codex trusts its PreToolUse entry (a SessionStart entry is trusted on its own), so it says what makes the protection
     real; with no PreToolUse entry at all it says that nothing is checked."""
     found = codex_hooks(home, cwd, env)
+    from . import ulang
+    if ulang.ru(env if env is not None else os.environ):      # r0545
+        if not any("PreToolUse" in k for _, k in found):
+            return ("DEUS WITNESS: Codex в этой сессии не отправляет свои вызовы инструментов в Witness -- ни один хук PreToolUse не запускает "
+                    "deus-witness-hook. Добавьте его (`deus-witness-hook --agent codex`) и доверьте в /hooks.")
+        return ("DEUS WITNESS: Witness защищает эту сессию Codex, только если его хук PreToolUse доверенный. Codex пропускает новый или "
+                "изменённый хук, пока вы ему не доверитесь в /hooks, -- тогда ни одно действие не проверяется. Если Codex предложил "
+                "проверить хуки, откройте /hooks сейчас.")
     if not any("PreToolUse" in k for _, k in found):
         return ("DEUS WITNESS: Codex does not send its tool calls to Witness in this session -- no PreToolUse hook runs deus-witness-hook. "
                 "Add one (`deus-witness-hook --agent codex`) and trust it in /hooks.")

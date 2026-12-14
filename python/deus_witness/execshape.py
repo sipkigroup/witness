@@ -196,6 +196,37 @@ def shape(cmd):
         return None
 
 
+def bash_comment_cut(line):
+    """r0474 (R0473-ATAKA2 E7): a line without its comment AS BASH READS IT -- `#` starts a comment only at the start of a word, outside
+    quotes (`a#b` is one word; shlex with comments cuts it at `#`)."""
+    q, prev, esc = None, " ", False
+    for i, ch in enumerate(line):
+        if esc:                                       # r0475: an escaped char (`\#`, `\"` in or out of double quotes) is a plain char
+            esc = False
+            prev = "x"
+            continue
+        if q == "$'":                                 # r0631 (R0630-ATAKA п.5): ANSI-C quoting, `\\'` is a quote INSIDE it
+            if ch == "'":
+                q = None
+            elif ch == "\\":
+                esc = True
+        elif q:
+            if ch == q:
+                q = None
+            elif ch == "\\" and q == '"':
+                esc = True
+        elif ch == "\\":
+            esc = True
+        elif ch == "$" and line[i + 1:i + 2] == "'":
+            q, esc = "$'", True                       # the `'` after `$` opens it (skipped as an escaped char)
+        elif ch in "'\"":
+            q = ch
+        elif ch == "#" and (prev.isspace() or prev in ";&|()<>"):
+            return line[:i]
+        prev = ch
+    return line
+
+
 def script_facts(text):
     """-> (hosts, deps) a script's text names: the hosts of its ssh / scp / rsync lines, the project files it reads by `-F file`,
     `source file` / `. file`, `bash file` / `sh file`. Best effort (for the signed view and the executor's checks); never raises."""
@@ -206,9 +237,10 @@ def script_facts(text):
         s = line.strip()
         if not s or s.startswith("#"):
             continue
+        s = bash_comment_cut(s)
         for seg in re.split(r"&&|\|\||[;|&]", s):
             try:
-                w = shlex.split(seg, posix=True, comments=True)
+                w = shlex.split(seg, posix=True)       # r0474: comments are cut by bash_comment_cut (shlex cuts at `#` INSIDE a word)
             except ValueError:
                 w = seg.split()
             while w and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w[0]):

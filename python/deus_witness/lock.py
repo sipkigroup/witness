@@ -34,8 +34,9 @@ import sys
 
 from . import __version__
 
-MATCHER = ("Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|"
+MATCHER = ("Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|"
            "ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*")          # the same matcher as the plugin's hooks.json
+PRESKILL_MATCHER = "Bash|PowerShell"                                 # r0495: = failsafe.PRESKILL_MATCHER (test_r0495_adv6)
 PLACES = {
     "darwin": {"managed": "/Library/Application Support/ClaudeCode/managed-settings.json",
                "root": "/Library/Application Support/ClaudeCode/deus-witness", "group": "wheel", "sha": "shasum -a 256",
@@ -155,7 +156,7 @@ def expected_sha256(root: str) -> str:
 def hook_commands(hook: str) -> dict:
     """r0368: exec form (command + args, no shell): no `sh -c`, so no CLAUDE_CODE_SHELL_PREFIX wrapper and no shell start-up files; a
     failing hook blocks through onFailure (exec form has no `|| exit 2`)."""
-    return {"session": ["--session-start"], "pretool": [], "post": []}
+    return {"session": ["--session-start"], "pretool": [], "post": [], "prompt": ["--prompt-submit"]}
 
 
 def _hook_entry(hook: str, args: list, timeout: int, block: bool = False) -> dict:
@@ -169,7 +170,11 @@ def ours(hook: str, strict: bool = False) -> dict:
     c = hook_commands(hook)
     d = {"hooks": {"SessionStart": [{"hooks": [_hook_entry(hook, c["session"], 60)]}],
                       "PreToolUse": [{"matcher": MATCHER, "hooks": [_hook_entry(hook, c["pretool"], 620, block=True)]}],
+                      # r0495 (R0494-ATAKA6 p.1): a skill's injected `!` command reaches no PreToolUse hook (docs hooks, PreSkillShellCommand)
+                      "PreSkillShellCommand": [{"matcher": PRESKILL_MATCHER, "hooks": [_hook_entry(hook, c["pretool"], 620, block=True)]}],
                       # r0316: the check after the call (pin.check): a call that ran is compared with the input Witness approved
+                      # r0525 (sovet/AT-MENTION-0812.md): an @-reference in the request pastes a file with no tool call (no PreToolUse)
+                      "UserPromptSubmit": [{"hooks": [_hook_entry(hook, c["prompt"], 620, block=True)]}],
                       "PostToolUse": [{"matcher": MATCHER, "hooks": [_hook_entry(hook, c["post"], 30)]}],
                       "PostToolUseFailure": [{"matcher": MATCHER, "hooks": [_hook_entry(hook, c["post"], 30)]}]},
             "permissions": {"disableBypassPermissionsMode": "disable"},
@@ -364,7 +369,7 @@ def check(p: dict, allowed_uids=(0,), deep=True) -> dict:
     hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
     c = hook_commands(p["hook"])
     want = {"PreToolUse": (MATCHER, c["pretool"]), "SessionStart": (None, c["session"]),
-            "PostToolUse": (MATCHER, c["post"]), "PostToolUseFailure": (MATCHER, c["post"])}
+            "PostToolUse": (MATCHER, c["post"]), "PostToolUseFailure": (MATCHER, c["post"]), "UserPromptSubmit": (None, c["prompt"])}
     for ev, (matcher, args) in want.items():
         found, other = False, []
         for e in hooks.get(ev) or []:
@@ -375,7 +380,7 @@ def check(p: dict, allowed_uids=(0,), deep=True) -> dict:
                     continue
                 w = h["command"] if isinstance(h.get("args"), list) else _first_word(h["command"])
                 if h["command"] == p["hook"] and h.get("args") == args and (matcher is None or e.get("matcher") == matcher) and \
-                        (ev != "PreToolUse" or h.get("onFailure") == "block"):
+                        (ev not in ("PreToolUse", "UserPromptSubmit") or h.get("onFailure") == "block"):
                     found = True
                 elif "deus-witness" in h["command"]:
                     other.append(w)

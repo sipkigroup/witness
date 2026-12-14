@@ -37,6 +37,7 @@ and the witness treats the fact as unknown. An MDM plist (macOS) is reported "un
                    that let sandboxed code write outside the project (sandbox.filesystem.allowWrite, permissions.additionalDirectories)."""
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import os
@@ -48,6 +49,7 @@ from collections.abc import Mapping
 from . import failsafe
 
 MAX_LIST = 64
+MAX_DENY = 200                                   # r0528: deny_read only (server sandbox.well_formed: <= 256)
 MAX_STR = 1024
 MDM_PLISTS = ("/Library/Managed Preferences/com.anthropic.claudecode.plist",)
 WEAKER = ("enableWeakerNestedSandbox", "enableWeakerNetworkIsolation", "allowAppleEvents")
@@ -127,6 +129,8 @@ ANCESTRY_OVERRIDE = None      # TESTS ONLY: [command line, ...] of the hook's an
 
 
 _ANC = []                     # 0.2.61: one `ps` per hook process (the fact and the settings view both need the chain)
+_TAB = []                     # r0621: the `ps` table behind it ({pid: (ppid, args)}), for claude_proc
+CLAUDE_PROC_OVERRIDE = None   # TESTS ONLY: the identity claude_proc returns ("" = unknown)
 
 
 def _ancestry():
@@ -138,6 +142,158 @@ def _ancestry():
     r_ = _ancestry_ps()
     _ANC.append(r_)
     return list(r_) if r_ is not None else None
+
+
+def _start_time(pid):
+    """r0621: the start time of a process (macOS: proc_bsdinfo pbi_start_tvsec at byte 120; Linux: /proc/<pid>/stat field 22), or None."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            buf = ctypes.create_string_buffer(136)
+            if lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), buf, 136) != 136:
+                return None
+            v = int.from_bytes(buf.raw[120:128], "little")
+            return str(v) if v > 0 else None
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            st = f.read()
+        return st[st.rindex(b")") + 2:].split()[19].decode()
+    except Exception:          # noqa: BLE001
+        return None
+
+
+def claude_proc():
+    """r0621 (AGENT-L3-1312-FABLE p.4, p.6): "<pid>:<start>" of the nearest Claude Code process above the hook, or None. It names the
+    running Claude Code (a /clear keeps it, a new start does not), which holds the subagent / skill / hook definitions it read at start."""
+    if CLAUDE_PROC_OVERRIDE is not None:
+        return CLAUDE_PROC_OVERRIDE or None
+    try:
+        _ancestry()
+        tab = _TAB[0] if _TAB else None
+        pid, seen = os.getppid(), set()
+        while tab and pid > 1 and pid in tab and pid not in seen and len(seen) < 64:
+            seen.add(pid)
+            ppid, args = tab[pid]
+            if _claude_like(args):
+                st = _start_time(pid)
+                return "%d:%s" % (pid, st) if st else None
+            pid = ppid
+    except Exception:          # noqa: BLE001
+        pass
+    return None
+
+
+def proc_started_before(start, t) -> bool:
+    """r0622 (R0621-ATAKA X3): True when a process whose claude_proc start field is `start` started at or before the epoch second `t`
+    (macOS: the field is epoch seconds; Linux: clock ticks after boot, /proc/stat btime). Unknown = True (fail-closed)."""
+    try:
+        v = int(start)
+        if sys.platform != "darwin" and os.path.isdir("/proc/self"):
+            with open("/proc/stat", "rb") as f:
+                bt = next(int(x.split()[1]) for x in f.read().splitlines() if x.startswith(b"btime "))
+            v = bt + v // (os.sysconf("SC_CLK_TCK") or 100)
+        return v <= int(t)
+    except Exception:          # noqa: BLE001
+        return True
+
+
+ARGV_OVERRIDE = None          # TESTS ONLY: the argv list of the Claude Code process (None = read it)
+
+
+def _argv_of(pid):
+    """r0623 (R0622-ATAKA Y5): the real argv of a process, not the `ps` line that joins it with spaces (macOS: sysctl KERN_PROCARGS2;
+    Linux: /proc/<pid>/cmdline). None when unreadable."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+            mib = (ctypes.c_int * 3)(1, 49, pid)          # CTL_KERN, KERN_PROCARGS2
+            n = ctypes.c_size_t(0)
+            if libc.sysctl(mib, 3, None, ctypes.byref(n), None, 0) != 0 or n.value < 8:
+                return None
+            buf = ctypes.create_string_buffer(n.value)
+            if libc.sysctl(mib, 3, buf, ctypes.byref(n), None, 0) != 0:
+                return None
+            raw = buf.raw[:n.value]
+            argc = int.from_bytes(raw[:4], "little")
+            rest = raw[4:]
+            i = rest.index(b"\0")                          # the executable path, then NUL padding, then argv
+            while i < len(rest) and rest[i] == 0:
+                i += 1
+            parts = rest[i:].split(b"\0")
+            return [x.decode("utf-8", "replace") for x in parts[:argc]] if len(parts) >= argc else None
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            raw = f.read()
+        return [x.decode("utf-8", "replace") for x in raw.split(b"\0")[:-1]] or None
+    except Exception:          # noqa: BLE001
+        return None
+
+
+def claude_argv():
+    """r0623: the argv list of the nearest Claude Code process above the hook, or None."""
+    if ARGV_OVERRIDE is not None:
+        return list(ARGV_OVERRIDE)
+    if ANCESTRY_OVERRIDE is not None:
+        return None
+    try:
+        _ancestry()
+        tab = _TAB[0] if _TAB else None
+        pid, seen = os.getppid(), set()
+        while tab and pid > 1 and pid in tab and pid not in seen and len(seen) < 64:
+            seen.add(pid)
+            ppid, args = tab[pid]
+            if _claude_like(args):
+                return _argv_of(pid)
+            pid = ppid
+    except Exception:          # noqa: BLE001
+        pass
+    return None
+
+
+def _flag_values(argv, flag):
+    """-> ([values], present) of `flag V` / `flag=V` in a real argv. Variadic flags (--plugin-dir may repeat; --add-dir takes several) take
+    the following words up to the next one starting with `-`."""
+    vals, present = [], False
+    for i, t in enumerate(argv):
+        k, eq, v = t.partition("=")
+        if k == flag:
+            present = True
+            if eq:
+                vals.append(v)
+            elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                vals.append(argv[i + 1])
+    return vals, present
+
+
+def cli_agents(chain):
+    """r0622 (X1) / r0623: -> (session_agents, [plugin dirs]) from the nearest Claude Code process. session_agents is the value of
+    --agents (a JSON string; "" when its value is unreadable) or None without the flag; the plugin dirs are the --plugin-dir values.
+    r0623 (Y5): read from the process's real argv (a path with a space stays one value; the word `--agents` inside a prompt is one
+    argument, not a flag). Only when argv cannot be read, the `ps` line is split (the old way, with runs of words tried as one path)."""
+    argv = claude_argv()
+    if argv:
+        vals, present = _flag_values(argv[1:], "--agents")
+        dirs, _ = _flag_values(argv[1:], "--plugin-dir")
+        return ((vals[0] if vals else "") if present else None), dirs
+    for args in chain or ():
+        if not _claude_like(args):
+            continue
+        w = args.split()
+        dirs, sess = [], None
+        for i, t in enumerate(w):
+            k, eq, v = t.partition("=")
+            if k == "--agents":
+                sess = ""
+            elif k == "--plugin-dir":
+                x = v if eq else (w[i + 1] if i + 1 < len(w) else "")
+                if x:
+                    dirs.append(x)
+                    j = i + 2
+                    while not eq and j < len(w) and not w[j].startswith("-") and len(dirs) < 16:
+                        dirs.append(" ".join(w[i + 1:j + 1]))
+                        j += 1
+        return sess, dirs
+    return None, []
 
 
 def _ppid_chain(start):
@@ -213,6 +369,7 @@ def _ancestry_ps():
             tab.update(more)
             out, missing = _walk(tab)
             if not missing:
+                _TAB[:] = [tab]
                 return out or None
             nxt = [p for p in (tab.get(x, (0,))[0] for x in chain) if p > 1 and p not in tab]
             if not nxt:
@@ -222,6 +379,7 @@ def _ancestry_ps():
     if tab is None:
         return None
     out, _missing = _walk(tab)
+    _TAB[:] = [tab]
     return out or None
 
 
@@ -798,6 +956,72 @@ def _git_env_config(e, out, home):
                 out.append("%s: credential.helper" % lab_)
 
 
+# r0606 (sovet/12-stena-env-paketov-1212.md; L3 MIR-CLAUDE-R3-1212.md:64 -- in the wall the agent read b-sales-report/.env): the project's
+# .env files were the ROOT's only (os.listdir), and strict.project_env_files cut them to 16 silently. A monorepo's packages/*/.env,
+# apps/*/.env.local were neither in denyRead nor in the fact, so the fact said "strict" while the sandbox let code read them. Now the
+# whole project is walked (breadth first, symlinked folders not followed: Seatbelt / bwrap resolve a path, the real file is closed where
+# it lies) with the dependency and VCS trees skipped (their .env files are a package's, not the person's); any bound reached -- more
+# folders than ENV_DIRS, a folder deeper than ENV_DEPTH, more files than ENV_MAX, an unreadable folder -- is NOT a silent cut: the walk
+# says incomplete and the fact carries a doubt (the witness: not strict, fail closed).
+ENV_MAX = 64
+ENV_DIRS = 2000
+ENV_DEPTH = 12
+ENV_ENTRIES = 20000                              # names looked at in all (the walk runs at every Bash call: bounded time, ~0.1 s)
+ENV_SKIP = frozenset((".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__", ".tox", ".nox", ".mypy_cache",
+                      ".pytest_cache"))
+ENV_CUT = "the project has more .env files or folders than Witness walks: not every .env is known closed"
+
+
+def env_name(n) -> bool:
+    return n == ".env" or n.startswith(".env.")
+
+
+def project_env_files(project):
+    """-> ([absolute paths of the project's regular .env / .env.* files, sorted, at most ENV_MAX], complete). Never raises."""
+    if not isinstance(project, str) or not os.path.isabs(project) or not os.path.isdir(project):
+        return [], True
+    out, done, nd, ne = [], True, 0, 0
+    q = collections.deque([(project, 0)])
+    try:
+        while q:
+            d, dp = q.popleft()
+            nd += 1
+            if nd > ENV_DIRS:
+                done = False
+                break
+            try:
+                it = os.scandir(d)
+            except OSError:
+                if d == project:
+                    return [], False
+                done = False
+                continue
+            for e in it:
+                ne += 1
+                if ne > ENV_ENTRIES:
+                    done = False
+                    q.clear()
+                    break
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name in ENV_SKIP:
+                            continue
+                        if dp + 1 > ENV_DEPTH:
+                            done = False
+                            continue
+                        q.append((e.path, dp + 1))
+                    elif env_name(e.name) and e.is_file(follow_symlinks=True):
+                        if len(out) >= ENV_MAX:
+                            done = False
+                            continue
+                        out.append(e.path)
+                except OSError:
+                    done = False
+    except Exception:      # noqa: BLE001  unknown: not complete (fail closed)
+        return sorted(out), False
+    return sorted(out), done
+
+
 def cred_files(project, home, env=None, deny=None, scan_home=False) -> list:
     e = _env_map(env)
     out = []
@@ -848,7 +1072,7 @@ def cred_files(project, home, env=None, deny=None, scan_home=False) -> list:
     return list(dict.fromkeys(out))[:MAX_LIST]
 
 
-def cred_line(f) -> str | None:
+def cred_line(f, ru=False) -> str | None:
     """r0406: why quiet mode stays off although it is set: a credential the sandbox's code could use (cred_files, names only) while a
     host it could publish to is listed (the only case the witness's cred_closed decides). -> one short clause naming the place(s), or
     None. Never a value: cred_files holds `<place>: <what>` only."""
@@ -859,8 +1083,13 @@ def cred_line(f) -> str | None:
         first = str(cf[0])
         place, _, what = first.partition(": ")
         if place == "not known":
-            return "the credentials of this machine could not all be checked (%s)" % what[:120]
+            return ("не удалось проверить все учётные данные этого компьютера (%s)" if ru else
+                    "the credentials of this machine could not all be checked (%s)") % what[:120]
         more = len(cf) - 1
+        if ru:      # r0545: the account's language, whole
+            return ("в %s найдены учётные данные (%s), которыми могут воспользоваться команды агента%s; уберите их оттуда (или не пускайте в песочницу "
+                    "через sandbox.filesystem.denyRead), затем начните новую сессию" % (place[:120], what[:60] or "?",
+                                                                                   " (ещё %d: deus-witness-hook --doctor)" % more if more > 0 else ""))
         return "a credential found in %s (%s) can be used by the agent's commands%s; remove it there (or keep it out of the sandbox " \
                "with sandbox.filesystem.denyRead), then start a new session" % (place[:120], what[:60] or "?",
                                                                                " (+%d more: deus-witness-hook --doctor)" % more if more > 0 else "")
@@ -1062,15 +1291,14 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
                 domains_user.append(x)
     managed_only = any(_get(d, "sandbox", "network", "allowManagedDomainsOnly") is True for n, st, d in L if st == "ok" and n == "managed")
     plat = os_kind(platform)
-    envf = []
+    envf, env_done = [], True
     if project:
-        try:
-            envf = sorted(os.path.join(project, n) for n in os.listdir(project) if n == ".env" or n.startswith(".env."))[:MAX_LIST]
-        except OSError:
-            envf = []
+        envf, env_done = project_env_files(project)    # r0606: the whole project (was: the root's only), a bound reached -> a doubt
     ti = tool_input if isinstance(tool_input, dict) else {}
     # 0.2.56 client: what the hook cannot see or what breaks the "no write outside the project" premise -> doubt (never strict)
     doubt = cli_doubts(_ancestry()) if cli is None else []
+    if not env_done:
+        doubt.append(ENV_CUT)
     if any(_get(d, "sandbox", "filesystem", "allowWrite") not in (None, []) for d in ok) and \
             not (os_kind(platform) == "darwin" and all(only_darwin_temp(_get(d, "sandbox", "filesystem", "allowWrite")) for d in ok)):
         doubt.append("sandbox.filesystem.allowWrite is set: sandboxed code may write outside the project")
@@ -1088,7 +1316,9 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
         # 06.11 (r0260): Claude Code's sandbox refuses writes to .git/config unless this is true (runtime: "Enables git remote URL
         # updates while keeping .git/hooks protected"); true = core.hooksPath / filters writable from the sandbox -> the witness: not strict
         "allow_git_config": _bool_or_none(scalar("sandbox", "filesystem", "allowGitConfig")),
-        "deny_read": [x for x in deny if x][:MAX_LIST],
+        # r0528: denyRead has 64 entries of quiet mode alone (strict.deny_list on macOS); with the project's .env files (strict.project_env_files)
+        # or the person's own entries the 64 cap cut the last secrets off and the fact was "not strict"; the witness accepts 256
+        "deny_read": [x for x in deny if x][:MAX_DENY],
         "allow_read": [x for x in allow if x][:MAX_LIST],
         "domains": domains[:MAX_LIST],
         "domains_user": domains_user[:MAX_LIST],

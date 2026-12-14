@@ -363,13 +363,22 @@ def post_check_registered(project, home=None) -> bool:
     return False
 
 
-def rewriters_line(project, home=None) -> str | None:
+def rewriters_line(project, home=None, env=None) -> str | None:
     r = rewriters(project, home)
     if not r:
         return None
+    from . import ulang
+    ru = ulang.lang(env if env is not None else os.environ) == "ru"
     if not post_check_registered(project, home):
+        if ru:
+            return ("Deus Witness: другой хук переписывает ваши команды (%s). Witness запоминает одобренную команду, но если тот хук отвечает последним, "
+                    "выполнится переписанная команда, а без проверки PostToolUse Witness не сможет вам об этом сказать. Уберите или сузьте тот хук, "
+                    "если хотите, чтобы каждый запуск проверялся." % r[0][:80])
         return ("Deus Witness: another hook rewrites your commands (%s). Witness pins the approved command, but if that hook answers last "
                 "the rewritten command runs, and with no PostToolUse check registered Witness cannot tell you. Remove or narrow that hook "
                 "if you want every run witnessed." % r[0][:80])
+    if ru:
+        return ("Deus Witness: другой хук переписывает ваши команды (%s). Одобренные Witness действия выполняются ровно как одобрены (тот хук их "
+                "не сокращает); если одно когда-нибудь выполнится изменённым, Witness скажет вам." % r[0][:80])
     return ("Deus Witness: another hook rewrites your commands (%s). Calls Witness approves run exactly as approved (that hook does not "
             "shorten them); if one ever runs changed, Witness tells you." % r[0][:80])

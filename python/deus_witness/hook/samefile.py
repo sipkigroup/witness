@@ -188,6 +188,34 @@ def links(p):
     return st if stat.S_ISREG(st.st_mode) and st.st_nlink > 1 else None
 
 
+NAMES_MAX_ENTRIES = 20000
+
+
+def all_names_under(p, root, limit=NAMES_MAX_ENTRIES):
+    """r0551 (audit R0548 X4): True when every name of the hard-linked regular file `p` (st_nlink of them) lies under `root` (a walk of
+    `root`, links not followed, counting the entries with the same (st_dev, st_ino)); False when fewer are found (a name elsewhere: the
+    home, pnpm's store, another project); None when it cannot say (not a hard link, no root, the walk cut at `limit` entries)."""
+    st = links(p)
+    if st is None or not isinstance(root, str) or not root or not (p == root or p.startswith(root.rstrip(os.sep) + os.sep)):
+        return None
+    found, n = 0, 0
+    for d, dirs, files in os.walk(root):
+        for f in files:
+            n += 1
+            if n > limit:
+                return None
+            try:
+                s2 = os.lstat(os.path.join(d, f))
+            except OSError:
+                continue
+            if s2.st_ino == st.st_ino and s2.st_dev == st.st_dev:
+                found += 1
+                if found >= st.st_nlink:
+                    return True
+        n += len(dirs)
+    return False
+
+
 class Secrets:
     def __init__(self, root, home, is_secret, extra=(), protected=False):
         self.protected = bool(protected)      # 0.2.77 (H3): also the agent's and git's configuration files

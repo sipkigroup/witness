@@ -49,6 +49,16 @@ def signup(url=None) -> str:
     return site(url) + "/signup.html"
 
 
+def data(url=None) -> str:
+    """r0487 (N01 08.12: the GitHub links were a dead end on the newcomer's path): the full list of what the hook sends, on the witness."""
+    return site(url) + "/dl/docs/data.html"
+
+
+def settings_unattended(url=None) -> str:
+    """r0487: the settings.unattended.json template, served by the witness (was a GitHub link)."""
+    return site(url) + "/dl/settings.unattended.json"
+
+
 def status(url=None, env=None):
     """r0288: the status page for the witness at `url` (None = none known). DEUS_WITNESS_STATUS_URL (a plain https URL) wins; the default
     service has DEFAULT_STATUS; any other witness has none (its operator did not tell us one, and ours would be about somebody else)."""

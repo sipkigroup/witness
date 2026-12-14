@@ -24,6 +24,24 @@ SBX = "/usr/bin/sandbox-exec"
 SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
 SHELLS = ("bash", "zsh", "sh")
 MAX_PROFILE = 16384
+# r0518 (Dictator L2 08.12: `ls -la ~/.ssh` ran in this profile and the agent saw a bare "Operation not permitted", no word of Witness):
+# when the contained line ends with an error, one line on stderr says the read-only sandbox is Witness's. A line that ends well: nothing.
+# r0605 (bot world L3 12.12: `git commit` ran here, "Read-only file system", the agent took "do not work around it" for done-as-intended):
+# the note names that error too and says plainly that what the line had to write was NOT done (the exit code stays the line's own).
+BLOCKED_NOTE = ("Deus Witness: this line ran in Witness's read-only sandbox and ended with an error. If it says \"Operation not permitted\" "
+                "or \"Read-only file system\", that is Witness protecting this computer (a write, the network or a private folder such as "
+                "~/.ssh is closed there), not a fault: what the line had to write or send was NOT done. Do not work around it; tell the "
+                "user what was blocked and what is left undone.")
+BLOCKED_NOTE_RU = ("Deus Witness: эта строка выполнялась в песочнице Witness только для чтения и закончилась ошибкой. «Operation not "
+                   "permitted» или «Read-only file system» значит, что Witness защитил компьютер (запись, сеть или закрытая папка вроде "
+                   "~/.ssh там недоступны), это не сбой: то, что строка должна была записать или отправить, НЕ сделано. Не обходите, "
+                   "скажите человеку, что было заблокировано и что осталось несделанным.")
+
+
+def blocked_note(env) -> str:
+    """r0520: the note in the client's language (DEUS_WITNESS_LANG=ru*, the client's own setting, as the project-agent notes); else English."""
+    from . import ulang      # r0541: else the account's language the witness said (cached), else English
+    return BLOCKED_NOTE_RU if ulang.lang(env) == "ru" else BLOCKED_NOTE
 
 
 def off(env) -> bool:
@@ -174,6 +192,7 @@ def wrap(command, spec, env, home=None, log_key=None):
         else:
             return None
         q = shlex.quote(cwdf)
-        return '%s; __dw_rc=$?; [ -s %s ] && cd -- "$(cat %s)"; rm -f %s; (exit $__dw_rc)' % (run, q, q, q)
+        return '%s; __dw_rc=$?; [ -s %s ] && cd -- "$(cat %s)"; rm -f %s; [ $__dw_rc -ne 0 ] && printf "%%s\\n" %s >&2; (exit $__dw_rc)' % (
+            run, q, q, q, shlex.quote(blocked_note(env)))
     except Exception:      # noqa: BLE001
         return None

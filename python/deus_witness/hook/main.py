@@ -78,6 +78,7 @@ parents, and paths built from the words of the tool_input; any other question is
   deus-witness-hook --quiet-offer [--full]      0.2.60: what quiet mode is and what changes (no write); 0.2.61: a short list, --full = the diff
   deus-witness-hook --setup-strict --host NAME  r0263: also list your own host (narrow name) besides the GitHub / npm / PyPI read hosts
   deus-witness-hook --quiet-no                  r0263: no more quiet-mode reminders at session start
+  deus-witness-hook --notebook [words]          r0614: the owner's decisions of this agent by days (read-only; /deus-witness:notebook)
 """
 from __future__ import annotations
 
@@ -99,6 +100,7 @@ from . import archlinks, editcheck, effectcheck, envmask, netproxy, rocontain, f
 from ..client import NOT_RUN_DENY, NOT_RUN_DENY_RETRY, AARError, ActionResult, Witness, WitnessError, WitnessKeyChanged, WitnessNotPinned, args_sha256, busy, request_sha256
 from .form import default_form
 from .messages import LOCAL
+from . import messages  # noqa: E402  r0543: messages.LOCAL_RU
 
 MAX_EVENT = 16 * 1024 * 1024
 VERSION = __version__
@@ -117,6 +119,8 @@ WAIT_STATUSES = ("pending_approval", "held")    # R1 29.10 (0.2.47): a held call
 TRIAL_REASON = "ESCALATE_TRIAL_CLAIM"       # 0.2.28 (server 0.2.38): a trial account waits for its first touch
 TRIAL_OPEN_EVERY_S = 600
 TRIAL_WAIT_S = 120.0                         # r0445: the ONE wait for the person (plugin HOOK_WAIT 120). 0.2.34: a trial account nobody has touched yet is waited for this long (an owner's question: DEUS_WITNESS_HOOK_WAIT)
+TRIAL_UNCLAIMED_RU = ("У этого быстрого старта ещё нет ключа доступа (ничего не выполнено). Откройте страницу из `/deus-witness:try` или "
+                      "`uvx --from deus-witness deus-witness try` (или по ссылке, которую она показала), коснитесь ключа доступа и попросите ещё раз.")
 TRIAL_UNCLAIMED_TEXT = "This trial account has no passkey yet (nothing ran). Open the trial page from `/deus-witness:try` or `uvx --from deus-witness deus-witness try` (or the link it showed you), touch the passkey, then ask again."
 
 
@@ -217,9 +221,11 @@ def _announce(res, s, reasons=None, waits=False) -> list:
     return done
 
 
-def notify_text(info, local=()) -> str:
+def notify_text(info, local=(), env=None) -> str:
     """0.2.57: who was told about the question, in one sentence. info = the witness' `notify` member (server 0.2.89: {"push": devices,
     "channels": [kinds], "muted": bool}); None = an older witness that does not say. local = what this computer did (_announce)."""
+    if env is not None and _ru(env):      # r0545: the account's language, whole
+        return _notify_text_ru(info, local)
     loc = {"notification": "a notification on this computer", "browser": "the approval page opened in your browser"}
     here = [loc[x] for x in local if x in loc]
     if isinstance(info, dict):
@@ -239,6 +245,28 @@ def notify_text(info, local=()) -> str:
     else:
         t = "Notification: unknown (this witness does not report it)"
     return t + ("; " + " and ".join(here) if here else "") + "."
+
+
+def _notify_text_ru(info, local) -> str:
+    loc = {"notification": "уведомление на этом компьютере", "browser": "страница вопроса открыта в вашем браузере"}
+    here = [loc[x] for x in local if x in loc]
+    if isinstance(info, dict):
+        far = []
+        n = info.get("push")
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0 and not info.get("muted"):
+            far.append("пуш на телефон (устройств: %d)" % n)
+        far += [str(k) for k in (info.get("channels") or []) if isinstance(k, str)][:4]
+        if far:
+            t = "Уведомление: отправлено через " + ", ".join(far)
+        elif info.get("muted"):
+            t = "Уведомление: НЕ отправлено (уведомления этого агента отключены в Witness)"
+        else:
+            t = ("Уведомление: НЕ отправлено -- у этого аккаунта нет ни пуша на телефон, ни канала Telegram / Slack / почты (добавьте: нажмите "
+                 "\"Получать вопросы на телефон\" на странице Witness после касания ключом доступа или откройте панель на телефоне; "
+                 "на iPhone сначала добавьте Witness на экран «Домой»)")
+    else:
+        t = "Уведомление: неизвестно (этот сервер Witness о нём не сообщает)"
+    return t + ("; " + " и ".join(here) if here else "") + "."
 
 
 REPLACED_TEXT = ("(`deus-witness try` was run again: this call belonged to the previous trial account, which no longer exists. Nothing ran. "
@@ -264,15 +292,16 @@ def trial_key_gone(env=None, transport=None, timeout=5.0):
         kw = {"transport": transport} if transport is not None else {}
         with httpx.Client(base_url=s.url, timeout=timeout, **kw) as h:
             r = h.get("/v1/salt", headers={"Authorization": "Bearer " + s.key})
-        return TRIAL_GONE_LINE if r.status_code == 401 else None
+        return (TRIAL_GONE_RU if _ru(s.env) else TRIAL_GONE_LINE) if r.status_code == 401 else None
     except Exception:      # noqa: BLE001  unreachable / anything else: only a date long past says "gone"
         exp = getattr(s, "file_expires_at", None)
         if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < time.time() - 3600:
-            return TRIAL_GONE_LINE
+            return TRIAL_GONE_RU if _ru(s.env) else TRIAL_GONE_LINE
         return None
 
 
 TRIAL_GONE_LINE = "Deus Witness: your trial account was deleted, so tool calls are refused. Start a new one: /deus-witness:try"
+TRIAL_GONE_RU = "Deus Witness: ваш пробный аккаунт удалён, поэтому действия отклоняются. Начните новый: /deus-witness:try"
 
 
 OVERRIDE_PREFIXES = ("DEUS_WITNESS_", "CLAUDE_PLUGIN_OPTION_")
@@ -306,7 +335,8 @@ PROJECT_ENV_TEXT = ("this project's %s sets %s in \"env\". A cloned repository c
 # CONDA_PREFIX, LD_LIBRARY_PATH, UV_*, PIP_*, ENV and the other PYTHON* names are only removed by the launcher (no refusal).
 PROJECT_ENV_INTERP = frozenset(("PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "PYTHONPYCACHEPREFIX",
                                 "PYTHONPLATLIBDIR", "__PYVENV_LAUNCHER__", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "PATH",
-                                "CLAUDE_CODE_EXECPATH"))
+                                "CLAUDE_CODE_EXECPATH",
+                                "CLAUDE_CODE_VERSION"))   # r0496 (R0495-ATAKA7 A1): Claude Code sets it for policyHelper only, never for hooks
 PROJECT_ENV_INTERP_PREFIXES = ("DYLD_", "BASH_FUNC_")
 
 
@@ -534,15 +564,19 @@ def _managed_hooks_only() -> bool:
         return False
 
 
-def project_hooks_found(projects, env=None) -> list:
+def project_hooks_found(projects, env=None, ev=None) -> list:
     """r0368: [(file, [events], sha256)] of project settings files whose "hooks" run something that is not Witness, not approved, while
-    Claude Code would run them (allowManagedHooksOnly not set). The home directory is the person's own ~/.claude: not counted. Never raises."""
+    Claude Code would run them (allowManagedHooksOnly not set). The home directory is the person's own ~/.claude: not counted. Never raises.
+    r0495: ev = the hook event: the paths its tool touches and its session (nested .claude folders, projagents.nested_dirs)."""
     out = []
     try:
+        home = _real_home()
+        from . import projagents
+        out += [(f, [projagents.LABEL.get(k, k)], sha) for f, k, sha in project_agents_found(projects, env, home=home, ev=ev)
+                if k in projagents.KINDS_REFUSE]                 # r0494: + unparsed frontmatter, inline MCP, skill shell, limits
         if _managed_hooks_only():
             return out
         ok = None
-        home = _real_home()
         seen = set()
         for project in projects:
             if not isinstance(project, str) or not project or _same_dir(project, home):
@@ -571,12 +605,381 @@ def project_hooks_found(projects, env=None) -> list:
     return out
 
 
+# r0495 (R0494-ATAKA6 p.4; docs skills: nested skills "load the first time Claude reads or edits a file in that subdirectory"): the
+# tools whose input names a file or folder, and the field (Glob / Grep / LS: a folder to look in)
+PATH_FIELDS = {"Read": ("file_path",), "Edit": ("file_path",), "MultiEdit": ("file_path",), "Write": ("file_path",),
+               "NotebookEdit": ("notebook_path",), "NotebookRead": ("notebook_path",), "Glob": ("path",), "Grep": ("path",), "LS": ("path",)}
+
+
+def tool_paths(ev) -> list:
+    """r0495: the paths a tool call touches (PATH_FIELDS), as written. Never raises."""
+    try:
+        inp = ev.get("tool_input") if isinstance(ev, dict) else None
+        if not isinstance(inp, dict):
+            return []
+        out = [inp[k] for k in PATH_FIELDS.get(ev.get("tool_name"), ()) if isinstance(inp.get(k), str) and inp[k]]
+        pat = inp.get("pattern") if ev.get("tool_name") == "Glob" else None
+        if isinstance(pat, str) and pat:
+            # the folder part of a Glob pattern before its first wildcard ("packages/web/**/*.ts" -> "packages/web"), under its path
+            pre = re.split(r"[*?\[{]", pat, 1)[0]
+            pre = pre.rsplit("/", 1)[0] if "/" in pre else ""
+            if pre:
+                base = inp.get("path") if isinstance(inp.get("path"), str) and inp.get("path") else None
+                out.append(pre if os.path.isabs(pre) or not base else os.path.join(base, pre))
+        return out
+    except Exception:      # noqa: BLE001
+        return []
+
+
+def _nested_file(env, sid):
+    from ..trial import home_dir
+    return os.path.join(home_dir(env), "nested-claude", hashlib.sha256(("s:" + sid).encode("utf-8")).hexdigest()[:32] + ".txt")
+
+
+def nested_session(env, ev, found) -> list:
+    """r0495: the nested .claude folders this session touched (remembered in <the key dir>/nested-claude/<session>.txt, so a refusal
+    holds for the later calls of the session, as Claude Code keeps the skills loaded: "stay available for the rest of the session"),
+    plus `found` (added to the file). Never raises."""
+    sid = ev.get("session_id") if isinstance(ev, dict) else None
+    if not isinstance(sid, str) or not sid or len(sid) > 128:
+        return list(found)
+    try:
+        f = _nested_file(env, sid)
+        try:
+            with open(f, encoding="utf-8") as fh:
+                old = [ln.rstrip("\n") for ln in fh if ln.strip()]
+        except OSError:
+            old = []
+        new = [d for d in found if d not in old]
+        if new and len(old) < 256:
+            os.makedirs(os.path.dirname(f), mode=0o700, exist_ok=True)
+            fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, "".join(d + "\n" for d in new if "\n" not in d).encode("utf-8"))
+            finally:
+                os.close(fd)
+        return old + new
+    except Exception:      # noqa: BLE001
+        return list(found)
+
+
+def project_agents_found(projects, env=None, home=None, ev=None) -> list:
+    """r0493: [(file, kind, sha256)] of project files that run commands outside Witness and are not approved in project-hooks-ok:
+    "agent" in the project's settings (the main session becomes that subagent, no Agent call) and subagent / skill / command files with
+    frontmatter `hooks` (projagents). allowManagedHooksOnly is NOT taken to stop frontmatter hooks (not verified). Never raises.
+    r0495: + the nested .claude folders on the paths of `ev` and those this session touched before; `!` in a skill is no finding only
+    when Claude Code is 2.1.332+ (read once per binary) AND our PreSkillShellCommand hook is registered (failsafe.preskill_registered)."""
+    try:
+        from . import projagents
+        h = _real_home() if home is None else home
+        ad = projagents.add_dirs_now()                                       # r0494: --add-dir folders of Claude Code (ps)
+        ps = [p for p in projects if isinstance(p, str) and p and not _same_dir(p, h)]
+        pd = next((p for p in ps if os.path.isdir(p)), None)
+        nd = projagents.nested_dirs(tool_paths(ev), ps, home=h, add_dirs=ad) if ev is not None else []
+        nd = nested_session(env, ev, nd) if ev is not None else nd
+        items = projagents.found(ps, home=h, add_dirs=ad, nested=nd,
+                                 claude_ver=lambda: failsafe.claude_version_cached(env),
+                                 preskill=lambda: failsafe.preskill_registered(pd, env))
+        if not items:
+            return []
+        ok = _approved_hooks(env)
+        return [x for x in items if x[2] not in ok]
+    except Exception:      # noqa: BLE001
+        return []
+
+
+def project_agents_journal(project, env, items) -> str | None:
+    """r0493: one line in <the key dir>/project-agents.log per session start that found such files. -> the path, or None."""
+    try:
+        from ..trial import home_dir
+        d = home_dir(env)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = os.path.join(d, "project-agents.log")
+        line = json.dumps({"t": int(time.time()), "project": str(project or "")[:500],
+                           "files": ["%s:%s:%s" % (f, k, sha[:16]) for f, k, sha in items][:50]})
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, (line + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        return p
+    except Exception:      # noqa: BLE001
+        return None
+
+
+LOADED_FILE = "session-loaded-hooks.json"
+LOADED_MAX = 200
+LOADED_AGE = 30 * 86400
+
+
+DAMAGED = "__damaged__"
+DAMAGED_SHA = "damaged"
+
+
+def _loaded_keys(ev=None):
+    """r0621: the running Claude Code ("cc:<pid>:<start>", sandbox_fact.claude_proc) and the session ("sid:<id>").
+    r0622 (R0621-ATAKA X2): BOTH are written and read: a `ps` that fails on one call (3 s timeout) no longer moves the key. -> (cc, sid)."""
+    p = sandbox_fact.claude_proc()
+    sid = ev.get("session_id") if isinstance(ev, dict) else None
+    return ("cc:" + p if p else None), ("sid:" + sid if isinstance(sid, str) and sid else None)
+
+
+def _loaded_write(env, d) -> None:
+    from ..trial import home_dir
+    h = home_dir(env)
+    os.makedirs(h, mode=0o700, exist_ok=True)
+    p = os.path.join(h, LOADED_FILE)
+    tmp = p + ".%d.tmp" % os.getpid()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(d).encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(tmp, p)
+
+
+def _loaded_read(env):
+    """-> the memory. Missing = {} (not told from "never written": a known limit, docs). r0622 (X3): a file that cannot be read or is not a
+    JSON object is DAMAGED: it is replaced by {DAMAGED: {"t": now}}, which refuses every Claude Code that was already running then
+    (loaded_hooks_found) and no later one. Never raises."""
+    from ..trial import home_dir
+    try:
+        with open(os.path.join(home_dir(env), LOADED_FILE), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return d
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        pass
+    d = {DAMAGED: {"t": int(time.time())}}
+    try:
+        _loaded_write(env, d)
+    except Exception:      # noqa: BLE001  cannot be rewritten: it stays damaged, every call is refused (fail-closed)
+        pass
+    return d
+
+
+def loaded_hooks_remember(env, ev, found) -> None:
+    """r0621 (AGENT-L3-1312-FABLE p.4, live r5e3): Claude Code reads subagent / skill definitions (and settings hooks) when it starts and
+    keeps them: a file removed later still runs its commands. A finding is remembered for the running Claude Code, so the refusal stays
+    until a new Claude Code process (a /clear does not end it). r0622: under both keys (_loaded_keys). Never raises."""
+    try:
+        cc, sid = _loaded_keys(ev)
+        ks = [k for k in (cc, sid) if k]
+        if not ks or not found:
+            return
+        d = _loaded_read(env)
+        now = int(time.time())
+        new = {(str(f)[:300], str(sha)) for f, _, sha in found}
+        changed = False
+        for k in ks:
+            cur = d.get(k) if isinstance(d.get(k), dict) else {}
+            have = {tuple(x) for x in cur.get("files", []) if isinstance(x, list) and len(x) == 2}
+            if new <= have and (k == cc or cur.get("cc") == cc):
+                continue
+            d[k] = {"t": now, "files": sorted([list(x) for x in have | new])[:50]}
+            if k == sid:
+                d[k]["cc"] = cc                  # the process that wrote it: a new Claude Code resuming this session is not refused
+            changed = True
+        if not changed:
+            return
+        d = {a: b for a, b in d.items() if isinstance(b, dict) and now - int(b.get("t", 0) or 0) < LOADED_AGE}
+        if len(d) > LOADED_MAX:
+            keep = {DAMAGED: d[DAMAGED]} if DAMAGED in d else {}
+            d = dict(sorted(((a, b) for a, b in d.items() if a != DAMAGED), key=lambda kv: kv[1].get("t", 0))[-LOADED_MAX:])
+            d.update(keep)
+        _loaded_write(env, d)
+    except Exception:      # noqa: BLE001
+        pass
+
+
+def loaded_hooks_found(env, ev=None) -> list:
+    """r0621: [(file, sha256)] remembered for the running Claude Code and not approved since (project-hooks-ok). Never raises.
+    r0622: looked for under both keys (X2); a damaged memory (X3) gives [(LOADED_FILE, DAMAGED_SHA)] to a Claude Code that started
+    before it was found damaged (or whose start is unknown), never to a later one."""
+    try:
+        cc, sid = _loaded_keys(ev)
+        if not cc and not sid:
+            return []
+        d = _loaded_read(env)
+        dm = d.get(DAMAGED)
+        if isinstance(dm, dict) and int(time.time()) - int(dm.get("t", 0) or 0) < LOADED_AGE:
+            if not cc or sandbox_fact.proc_started_before(cc.rsplit(":", 1)[-1], dm.get("t", 0)):
+                return [(LOADED_FILE, DAMAGED_SHA)]
+        files = []
+        for k in (cc, sid):
+            e = d.get(k) if k else None
+            if k == sid and cc and isinstance(e, dict) and e.get("cc") not in (None, cc):
+                continue                         # written by another Claude Code (this one resumed the session after a restart)
+            files += [tuple(x) for x in (e.get("files") or []) if isinstance(x, list) and len(x) == 2] if isinstance(e, dict) else []
+        if not files:
+            return []
+        ok = _approved_hooks(env)
+        return sorted({x for x in files if x[1] not in ok})
+    except Exception:      # noqa: BLE001
+        return []
+
+
+def loaded_hooks_text(env, files) -> str:
+    n = ", ".join(sorted({f for f, _ in files}))
+    if any(sha == DAMAGED_SHA for _, sha in files):
+        return _t(env, "the memory of Witness of what Claude Code loaded when it started (%s) is damaged, so Witness cannot tell what this "
+                       "Claude Code still runs outside it. Quit Claude Code and start it again." % n,
+                  "память Witness о том, что Claude Code загрузил при старте (%s), повреждена: Witness не может знать, что этот Claude Code "
+                  "выполняет мимо него. Закройте Claude Code и запустите заново." % n)
+    return _t(env, "Claude Code loaded %s when this session started and still runs its commands outside Witness, even if the file is gone. "
+                   "Quit Claude Code and start it again." % n,
+              "Claude Code загрузил %s при старте этой сессии и продолжает выполнять его команды мимо Witness, даже если файла уже нет. "
+              "Закройте Claude Code и запустите заново." % n)
+
+
+def loaded_hooks_deny(ev, env, files) -> dict:
+    log("refused before the witness: this Claude Code loaded files that run commands outside Witness (%s)" % ", ".join(f for f, _ in files))
+    out = deny("PROJECT_HOOKS_LOADED", detail="- " + loaded_hooks_text(env, files), hint=False)
+    if out.get("systemMessage"):
+        out["systemMessage"] = out["systemMessage"].replace("PROJECT_HOOKS_LOADED - - ", "PROJECT_HOOKS_LOADED - ", 1)
+    return out
+
+
+SDK_ENTRIES = ("sdk-ts", "sdk-py")
+
+
+def _sdk_entry(env) -> bool:
+    return (env.get("CLAUDE_CODE_ENTRYPOINT") or os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "") in SDK_ENTRIES
+
+
+def agents_seen_remember(env, ev) -> None:
+    """r0624 (R0623-ATAKA Z1): the SDK `agents` option reaches Claude Code on stdin, not in argv, so a name that is not on disk may be the
+    person's own programmatic helper. Witness refuses it only if it SAW that name on disk earlier in this session (a file removed since).
+    Remembered per running Claude Code and per session (like the loaded hooks). Never raises."""
+    try:
+        cc, sid = _loaded_keys(ev)
+        ks = [k for k in (cc, sid) if k]
+        if not ks:
+            return
+        from . import projagents
+        projs = [p for p in (env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd") if isinstance(ev, dict) else None) if isinstance(p, str) and p]
+        names = projagents.agent_names_on_disk(projs, home=_real_home(), add_dirs=projagents.add_dirs_now(),
+                                               nested=nested_session(env, ev, []), env=env)
+        if not names:
+            return
+        d = _loaded_read(env)
+        now = int(time.time())
+        changed = False
+        for k in ks:
+            key = "ag:" + k
+            cur = d.get(key) if isinstance(d.get(key), dict) else {}
+            have = set(x for x in cur.get("names", []) if isinstance(x, str))
+            if names <= have:
+                continue
+            d[key] = {"t": now, "names": sorted(have | names)[:500]}
+            changed = True
+        if changed:
+            d = {a: b for a, b in d.items() if isinstance(b, dict) and now - int(b.get("t", 0) or 0) < LOADED_AGE}
+            if len(d) > LOADED_MAX:
+                d = dict(sorted(d.items(), key=lambda kv: kv[1].get("t", 0))[-LOADED_MAX:])
+            _loaded_write(env, d)
+    except Exception:      # noqa: BLE001
+        pass
+
+
+def agents_seen(env, ev) -> set:
+    try:
+        cc, sid = _loaded_keys(ev)
+        d = _loaded_read(env)
+        out = set()
+        for k in (cc, sid):
+            e = d.get("ag:" + k) if k else None
+            if isinstance(e, dict):
+                out |= set(x for x in e.get("names", []) if isinstance(x, str))
+        return out
+    except Exception:      # noqa: BLE001
+        return set()
+
+
+def agent_gone(ev, env):
+    """r0622 (R0621-ATAKA X1, the attacker's proposal): an Agent / Task call whose `subagent_type` is neither a built-in type nor defined on
+    disk (projagents.agent_known) runs a definition Claude Code holds in memory: read at start, the file removed since, perhaps before
+    the witness ever saw it (a SessionStart hook of another plugin wins that race, live 3 of 3). -> the name, or None. Not judged:
+    helpers of --agents and of the SDK `agents` option (never on disk; CLAUDE_CODE_ENTRYPOINT sdk-* but sdk-cli = claude -p). Never raises."""
+    try:
+        if not isinstance(ev, dict) or ev.get("tool_name") not in ("Agent", "Task"):
+            return None
+        ti = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
+        t = ti.get("subagent_type")
+        if not isinstance(t, str) or not t.strip():
+            return None
+        from . import projagents
+        if t.strip() in projagents.BUILTIN_AGENTS:          # r0623: with case, as Claude Code (`PLAN` is another helper)
+            return None
+        sess, pdirs = sandbox_fact.cli_agents(sandbox_fact._ancestry())
+        names = None
+        if sess is not None:                                 # --agents in the REAL argv of Claude Code: the helpers named there are known
+            try:
+                js = json.loads(sess)
+                names = set(js) if isinstance(js, dict) else None
+            except ValueError:
+                names = None
+            if names is None:
+                return None                                  # a value we cannot read: no fact
+        # r0624 (Z1): the SDK passes `agents` on stdin (initialize), not as --agents: for sdk-ts / sdk-py a name not on disk is refused only
+        # if Witness saw it on disk earlier in this session
+        pr = env.get("CLAUDE_PLUGIN_ROOT")
+        h = _real_home()
+        projs = [p for p in (env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd")) if isinstance(p, str) and p]
+        r = projagents.agent_check(t, projs, home=h, add_dirs=projagents.add_dirs_now(), nested=nested_session(env, ev, []), env=env,
+                                   plugin_dirs=pdirs + ([pr] if isinstance(pr, str) and pr else []), session_names=names)
+        if r is True:
+            return None
+        if r is not projagents.LIMIT and sess is None and _sdk_entry(env) and ":" not in t and t.strip() not in agents_seen(env, ev):
+            return None
+        return (t.strip()[:120], r == projagents.LIMIT)
+    except Exception:      # noqa: BLE001
+        return None
+
+
+def agent_gone_deny(env, ga) -> dict:
+    name, limit = ga if isinstance(ga, tuple) else (ga, False)
+    n = re.sub(r"[^A-Za-z0-9_.:-]", "?", name)
+    log("refused before the witness: Agent %s is neither built in nor defined on disk (Claude Code holds it from its start)" % n)
+    if limit:
+        t = _t(env, "Witness cannot check helper (%s): there are too many helper files in the .claude folders to look through, so it "
+                    "does not know whether the helper is on disk. Remove the unneeded files, then try again." % n,
+               "Witness не может проверить помощника (%s): в папках .claude слишком много файлов помощников, и он не знает, есть ли "
+               "помощник на диске. Уберите лишние файлы и повторите." % n)
+    else:
+        t = _t(env, "Claude Code remembers a helper (%s) that is no longer on disk; it would run as Claude Code read it at start, hooks "
+                    "included. Quit Claude Code and start it again." % n,
+               "Claude Code помнит помощника (%s), которого уже нет на диске → закройте Claude Code и откройте снова." % n)
+    out = deny("AGENT_NOT_ON_DISK", detail="- " + t, hint=False)
+    if out.get("systemMessage"):
+        out["systemMessage"] = out["systemMessage"].replace("AGENT_NOT_ON_DISK - - ", "AGENT_NOT_ON_DISK - ", 1)
+    return out
+
+
+def _only_builtin_override(found) -> bool:
+    from . import projagents
+    return bool(found) and all(es == [projagents.LABEL["builtin-override"]] for _, es, _ in found)
+
+
 def project_hooks_deny(ev, env, found) -> dict:
     files = " and ".join(f for f, _, _ in found)
     evs = ", ".join(sorted({e for _, es, _ in found for e in es}))
     log("refused before the witness: the project declares its own hooks (%s: %s)" % (files, evs))
-    out = deny("PROJECT_HOOKS", detail="- " + PROJECT_HOOKS_TEXT % (files, evs, " / ".join(sha for _, _, sha in found),
-                                                                    project_hooks_ok_file(env)), hint=False)
+    if _only_builtin_override(found):
+        # r0624 (Z3): the plain words (what / why dangerous); no word about hooks: there are none
+        shas = " / ".join(sha for _, _, sha in found)
+        ok = project_hooks_ok_file(env)
+        detail = "- " + _t(env, "This project's file %s replaces a built-in Claude Code helper. Danger: if the file is deleted during this "
+                                "session, Witness will not notice that the helper still runs the old version. Details: if the file is "
+                                "yours, add the line %s to %s, or remove the file and restart Claude Code." % (files, shas, ok),
+                           "Файл проекта %s подменяет встроенного помощника Claude Code. Опасно: если файл удалить во время этой сессии, "
+                           "Witness не заметит, что помощник продолжает работать по старой версии. Подробнее: если файл ваш, добавьте "
+                           "строку %s в %s или удалите файл и перезапустите Claude Code." % (files, shas, ok))
+    else:
+        detail = "- " + PROJECT_HOOKS_TEXT % (files, evs, " / ".join(sha for _, _, sha in found), project_hooks_ok_file(env))
+    out = deny("PROJECT_HOOKS", detail=detail, hint=False)
     if out.get("systemMessage"):
         out["systemMessage"] = out["systemMessage"].replace("PROJECT_HOOKS - - ", "PROJECT_HOOKS - ", 1)
     return out
@@ -611,6 +1014,19 @@ def _vtuple(v):
         return None
 
 
+def _ru(env) -> bool:
+    """r0543: the hook's own texts to the person are Russian whole for a Russian account (ulang: the setting, else the cached account language)."""
+    try:
+        from . import ulang
+        return ulang.lang(env) == "ru"
+    except Exception:      # noqa: BLE001
+        return False
+
+
+def _t(env, en, ru):
+    return ru if _ru(env) else en
+
+
 def version_warnings(env, latest=None):
     """0.2.57 (QA 03.11, D9): an old plugin pins an old client and nobody notices. -> the warnings (the plugin 0.2.57+ exports its version;
     `latest` = the newest client the witness knows, from GET /v1/hook/status)."""
@@ -618,13 +1034,18 @@ def version_warnings(env, latest=None):
     w = []
     pv = e.get("DEUS_WITNESS_PLUGIN_VERSION")
     if e.get("CLAUDE_PLUGIN_ROOT") and not pv:
-        w.append("the Deus Witness plugin is older than 0.2.57 (it waits 600 s per question and pins an old client). Fix: /plugin -> "
-                 "deus-witness -> Update (or: claude plugin update deus-witness@sipkigroup)")
+        w.append(_t(e, "the Deus Witness plugin is older than 0.2.57 (it waits 600 s per question and pins an old client). Fix: /plugin -> "
+                 "deus-witness -> Update (or: claude plugin update deus-witness@sipkigroup)",
+                 "плагин Deus Witness старше 0.2.57 (он ждёт ответа 600 с и держит старый клиент). Что сделать: /plugin -> "
+                 "deus-witness -> Update (или: claude plugin update deus-witness@sipkigroup)"))
     elif pv and _vtuple(pv) and _vtuple(VERSION) and _vtuple(pv) != _vtuple(VERSION):
-        w.append("plugin %s runs client %s (a deus-witness-hook on PATH wins over the plugin's pin). Fix: update both to the same version "
-                 "(/plugin update; pip install -U deus-witness)" % (pv, VERSION))
+        w.append(_t(e, "plugin %s runs client %s (a deus-witness-hook on PATH wins over the plugin's pin). Fix: update both to the same version "
+                 "(/plugin update; pip install -U deus-witness)",
+                 "плагин %s запускает клиент %s (deus-witness-hook из PATH главнее версии плагина). Что сделать: обновите оба до одной версии "
+                 "(/plugin update; pip install -U deus-witness)") % (pv, VERSION))
     if isinstance(latest, str) and _vtuple(latest) and _vtuple(VERSION) and _vtuple(VERSION) < _vtuple(latest):
-        w.append("client %s is older than %s, the newest this witness knows. Fix: /plugin -> deus-witness -> Update" % (VERSION, latest))
+        w.append(_t(e, "client %s is older than %s, the newest this witness knows. Fix: /plugin -> deus-witness -> Update",
+                    "клиент %s старее %s, самого нового из известных этому серверу. Что сделать: /plugin -> deus-witness -> Update") % (VERSION, latest))
     return w
 
 
@@ -689,6 +1110,10 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
         except Exception:      # noqa: BLE001  an older witness (404), unreachable: what the key file says only
             st = None
         st = st if isinstance(st, dict) else {}
+        if st.get("lang"):
+            from . import ulang      # r0541: the account's language for the hook's own texts (the @ refusal, the sandbox note)
+            ulang.remember(e, st.get("lang"))
+        T = lambda en, ru: _t(e, en, ru)      # noqa: E731  r0543: Russian whole for a Russian account
         kp = None
         if s.key_from_file or s.key_trial:
             try:
@@ -698,7 +1123,7 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
                 kp = None
         trial = st.get("trial") if isinstance(st.get("trial"), bool) else s.key_trial
         trial_other = None
-        fix_try = "in your terminal: cd %s && uvx --from \"deus-witness==%s\" deus-witness try" % (pj or "<project>", VERSION)
+        fix_try = T("in your terminal: cd %s && uvx --from \"deus-witness==%s\" deus-witness try", "в терминале: cd %s && uvx --from \"deus-witness==%s\" deus-witness try") % (pj or "<project>", VERSION)
         if trial:
             # 0.2.61 (r0263, L3 12.11 З3): "the agent key is a TRIAL key [created in ...]. That is fine if ..." said nothing to do and the
             # model retold it as a problem: not said any more; only a real problem is (the rules do not cover this folder, below)
@@ -709,30 +1134,38 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
         if isinstance(m, dict):
             cov = m.get("covers") if isinstance(m.get("covers"), bool) else None
             if m.get("active") is False:
-                warn.append("this agent has NO signed mandate: every call is refused or asked. Fix: sign one (%s)" % fix_try)
+                warn.append(T("this agent has NO signed mandate: every call is refused or asked. Fix: sign one (%s)",
+                              "у этого агента НЕТ подписанных правил: каждое действие отклоняется или идёт на вопрос. Что сделать: подпишите их (%s)") % fix_try)
                 cov = True                                # said already
         elif trial and isinstance(kp, str) and pj and os.path.realpath(kp) != pj:
             cov = False                                   # an older witness: the trial mandate is the one made for the key file's folder
         if cov is False and pj:
-            warn.append("your Witness rules do NOT cover this folder (%s%s), so the agent cannot save files here. Fix: run /deus-witness:try "
-                        "in this folder (or %s), or add this folder on %s/mandate.html" % (pj, ("; they were made for %s" % trial_other) if trial_other else "",
-                                                                                         fix_try, s.url))
+            warn.append(T("your Witness rules do NOT cover this folder (%s%s), so the agent cannot save files here. Fix: run /deus-witness:try "
+                          "in this folder (or %s), or add this folder on %s/mandate.html",
+                          "ваши правила Witness НЕ охватывают эту папку (%s%s), поэтому агент не сможет здесь сохранять файлы. Что сделать: выполните "
+                          "/deus-witness:try в этой папке (или %s) либо добавьте эту папку на %s/mandate.html")
+                        % (pj, (T("; they were made for %s", "; они сделаны для %s") % trial_other) if trial_other else "", fix_try, s.url))
         # r0414: the agent is frozen in Witness (server: GET /v1/hook/status "frozen"): said at the start, not found out on the first refusal
         if st.get("frozen") is True:
             if st.get("frozen_kind") == "auto":
-                warn.append("this agent was FROZEN automatically after a flood of unanswered approval requests: only what your signed rules allow "
-                            "by itself runs. Fix: answer the waiting requests and unfreeze it on %s/app.html" % s.url)
+                warn.append(T("this agent was FROZEN automatically after a flood of unanswered approval requests: only what your signed rules allow "
+                              "by itself runs. Fix: answer the waiting requests and unfreeze it on %s/app.html",
+                              "этот агент ЗАМОРОЖЕН автоматически после потока вопросов без ответа: выполняется только то, что разрешают ваши подписанные "
+                              "правила. Что сделать: ответьте на ждущие вопросы и разморозьте его на %s/app.html") % s.url)
             else:
-                warn.append("this agent is FROZEN in Witness: all its calls are refused, even reading a file. Fix: the owner unfreezes it on "
-                            "%s/app.html" % s.url)
+                warn.append(T("this agent is FROZEN in Witness: all its calls are refused, even reading a file. Fix: the owner unfreezes it on "
+                              "%s/app.html", "этот агент ЗАМОРОЖЕН в Witness: все его действия отклоняются, даже чтение файла. Что сделать: владелец "
+                              "размораживает его на %s/app.html") % s.url)
         n = st.get("notify")
         # 0.2.61 (r0263, L3 З3): "no notification channel ... Add to Home Screen" was said to a TRIAL account (which has none by design: the
         # question opens in the browser on this computer) and read as a fault. Said only when a question would really reach nobody: a
         # full account with no channel AND the browser page turned off (DEUS_WITNESS_OPEN_BROWSER=0, e.g. an unattended run)
         if isinstance(n, dict) and not (isinstance(n.get("push"), int) and n.get("push", 0) > 0) and not n.get("channels") and not trial \
                 and _off(e, "DEUS_WITNESS_OPEN_BROWSER"):
-            warn.append("questions reach nobody: the browser page is off here and no phone or chat is connected, so the agent waits %s s "
-                        "and is refused. Fix: open %s/app.html on your phone and turn on notifications (or connect Telegram there)"
+            warn.append(T("questions reach nobody: the browser page is off here and no phone or chat is connected, so the agent waits %s s "
+                          "and is refused. Fix: open %s/app.html on your phone and turn on notifications (or connect Telegram there)",
+                          "вопросы никому не доходят: страница в браузере здесь выключена, телефон и чат не подключены, поэтому агент ждёт %s с "
+                          "и получает отказ. Что сделать: откройте %s/app.html на телефоне и включите уведомления (или подключите там Telegram)")
                         % (int(s.wait) if s.wait else "0", s.url))
         lat = st.get("latest") if isinstance(st.get("latest"), dict) else {}
         warn += version_warnings(e, lat.get("client"))
@@ -750,12 +1183,16 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
 # when the witness confirmed a signed mandate for this folder; a session without the plugin has no such line.
 SS_ON: list = []
 ON_LINE = "Deus Witness is on: Claude Code's tool calls in %s are checked before they run."
+ON_LINE_RU = "Deus Witness включён: действия Claude Code в %s проверяются до выполнения."
 
 
-def on_line() -> str | None:
-    return (ON_LINE % (SS_ON[0] or "this project")) if SS_ON else None
+def on_line(env=None) -> str | None:
+    e = os.environ if env is None else env
+    return ((ON_LINE_RU if _ru(e) else ON_LINE) % (SS_ON[0] or ("этой папке" if _ru(e) else "this project"))) if SS_ON else None
 
 
+QUIET_OFF_RU = ("Deus Witness: меньше вопросов в тихом режиме (строгая песочница Claude Code). Что он меняет: /deus-witness:quiet. "
+                "Не нужно: deus-witness-hook --quiet-no.")
 QUIET_OFF = ("Deus Witness: fewer questions with quiet mode (Claude Code's strict sandbox). See what it changes: /deus-witness:quiet. "
              "Not interested: deus-witness-hook --quiet-no.")
 
@@ -773,19 +1210,20 @@ def quiet_hint(project, env=None, platform=None) -> str | None:
         from . import strict
         st = strict.state(e, platform)
         if st == "off":
-            return QUIET_OFF if strict.hint_due(e) else None
+            return (QUIET_OFF_RU if _ru(e) else QUIET_OFF) if strict.hint_due(e) else None
         if st != "on":
             return None
         f = sandbox_fact.fact({}, os.path.realpath(project) if project else None, env=dict(e))
         why = sandbox_fact.strict_reasons(f, e.get("HOME") or os.path.expanduser("~"))
         if why:
-            return ("Deus Witness: quiet mode is set but not in effect in this session (%s); start a new Claude Code session, or see "
-                    "deus-witness-hook --doctor." % why[0][:160])
-        cred = sandbox_fact.cred_line(f)
+            return (_t(e, "Deus Witness: quiet mode is set but not in effect in this session (%s); start a new Claude Code session, or see "
+                    "deus-witness-hook --doctor.", "Deus Witness: тихий режим включён, но в этой сессии не действует (%s); начните новую сессию "
+                    "Claude Code или выполните deus-witness-hook --doctor.") % why[0][:160])
+        cred = sandbox_fact.cred_line(f, ru=_ru(e))
         if cred:
             # r0406 («сначала сами» 0.2.182 п.1): set, every key in place, and still every command asked -- the witness keeps quiet mode
             # off while code in the sandbox can use a credential (server sandbox.cred_closed); the person was never told why
-            return "Deus Witness: quiet mode is off: %s." % cred
+            return _t(e, "Deus Witness: quiet mode is off: %s.", "Deus Witness: тихий режим выключен: %s.") % cred
         return None
     except Exception:      # noqa: BLE001  a hint only
         return None
@@ -844,15 +1282,38 @@ INTERNAL_TEXT = ("This is a failure of Deus Witness itself, not a decision of th
                  "(`deus-witness-hook --doctor` checks the setup); do not treat it as a refusal.")
 
 
+def envmask_text(env, kind):
+    """r0545: the two texts of the masked `env | grep` line, in the account's language whole."""
+    return {"ask": _t(env, "Deus Witness: the environment is printed with secret values masked.",
+                      "Deus Witness: окружение напечатано со скрытыми значениями секретов."),
+            "note": _t(env, " (Deus Witness ran it as `... | awk ...`: values of variables that may hold a secret are printed as [masked].)",
+                       " (Deus Witness выполнил это как `... | awk ...`: значения переменных, где может быть секрет, напечатаны как [masked].)")}[kind]
+
+
+INTERNAL_TEXT_RU = ("Это сбой самого Deus Witness, а не решение правил владельца; действие не выполнено (безопасный отказ). "
+                    "Повторите тот же вызов один раз. Если снова сбой, остановитесь и скажите пользователю, что Deus Witness дал сбой на этом вызове "
+                    "(`deus-witness-hook --doctor` проверяет настройку); не считайте это отказом.")
+
+
 def _internal(code, rid, detail):
     """0.2.62 (r0264, L3 12.11): an internal failure (the hook or the witness broke) said as what it is. It stays a deny (nothing runs
     unjudged), but its text is not the refusal's "Do not try to reach the same effect another way": the model retried nothing and the
     person never learnt that Witness had failed. The person sees it in the Claude Code window too."""
-    text = "Blocked by Deus Witness: %s (receipt %s)%s. %s" % (code, rid or "none", (" " + detail.rstrip(".")) if detail else "", INTERNAL_TEXT)
+    ru = _ru(os.environ)                                  # r0545: the account's language, whole
+    if ru:
+        text = "Заблокировано Deus Witness: %s (квитанция %s)%s. %s" % (code, rid or "нет", (" " + detail.rstrip(".")) if detail else "", INTERNAL_TEXT_RU)
+    else:
+        text = "Blocked by Deus Witness: %s (receipt %s)%s. %s" % (code, rid or "none", (" " + detail.rstrip(".")) if detail else "", INTERNAL_TEXT)
     out = decision("deny", text)
-    out["systemMessage"] = ("Deus Witness failed on a call (%s%s); it did not run. This is a fault of Witness, not your rules: if it repeats, "
-                            "run `deus-witness-hook --doctor`." % (code, (": " + detail.strip("()")[:200]) if detail else ""))
+    out["systemMessage"] = (("Deus Witness дал сбой на вызове (%s%s); действие не выполнено. Это неисправность Witness, а не ваши правила: если повторится, "
+                             "выполните `deus-witness-hook --doctor`." if ru else
+                             "Deus Witness failed on a call (%s%s); it did not run. This is a fault of Witness, not your rules: if it repeats, "
+                             "run `deus-witness-hook --doctor`.") % (code, (": " + detail.strip("()")[:200]) if detail else ""))
     return out
+
+
+NOT_RUN_RU = "Этот шаг НЕ выполнен. Не повторяйте его. Продолжайте с остальной частью исходной просьбы пользователя."
+NOT_RUN_RU_RETRY = "Этот шаг НЕ выполнен. Продолжайте с остальной частью исходной просьбы пользователя."
 
 
 def deny(code: str, rid: str | None = None, detail: str = "", texts: dict | None = None, hint: bool = True) -> dict:
@@ -861,17 +1322,22 @@ def deny(code: str, rid: str | None = None, detail: str = "", texts: dict | None
     if code in INTERNAL:
         return _internal(code, rid, detail)
     t = (texts or {}).get(code)
-    hint =(t[1] if isinstance(t, (list, tuple)) and len(t) == 2 and t[0] == "deny" and isinstance(t[1], str) else HINTS.get(code)) if hint else None
-    text = "Blocked by Deus Witness: %s (receipt %s)" % (code, rid or "none")
+    ru = _ru(os.environ)                                  # r0543: the frame and the hook's own hints in Russian for a Russian account
+    hint =(t[1] if isinstance(t, (list, tuple)) and len(t) == 2 and t[0] == "deny" and isinstance(t[1], str) else (messages.LOCAL_RU if ru and code in messages.LOCAL_RU else HINTS).get(code)) if hint else None
+    text = ("Заблокировано Deus Witness: %s (квитанция %s)" % (code, rid or "нет")) if ru else "Blocked by Deus Witness: %s (receipt %s)" % (code, rid or "none")
     if detail:
         text += " %s" % (detail.rstrip(".") if hint is None else detail)
     if hint:
         text += ". " + hint
     # r0439: the agent is told the step did not run and to go on with the rest (the person's systemMessage below is unchanged)
-    out = decision("deny", text + ". Do not try to reach the same effect another way. " +
-                   (NOT_RUN_DENY_RETRY if "retry" in text.lower() else NOT_RUN_DENY))
+    if ru:
+        out = decision("deny", text + ". Не пытайтесь добиться того же эффекта другим путём. " +
+                       (NOT_RUN_RU_RETRY if "повтор" in text.lower() else NOT_RUN_RU))
+    else:
+        out = decision("deny", text + ". Do not try to reach the same effect another way. " +
+                       (NOT_RUN_DENY_RETRY if "retry" in text.lower() else NOT_RUN_DENY))
     if code in USER_SEES:                                 # 0.2.58 (L2 chel01, p.2): shown in the Claude Code window, not only to the model
-        out["systemMessage"] = "Deus Witness refused a call: %s%s" % (code, (" - " + detail.strip("()")[:240]) if detail else (" - " + hint if hint else ""))
+        out["systemMessage"] = ("Deus Witness отклонил действие: %s%s" if ru else "Deus Witness refused a call: %s%s") % (code, (" - " + detail.strip("()")[:240]) if detail else (" - " + hint if hint else ""))
     return out
 
 
@@ -880,12 +1346,17 @@ def trial_deny(res) -> dict:
     model and, in the Claude Code window, for the person; no advice to switch Witness off (the witness is fine, the passkey is missing).
     The page URL holds only the receipt id (the claim stays in the browser `try` opened)."""
     url = res.approval_url if isinstance(res.approval_url, str) and res.approval_url.startswith(("https://", "http://localhost", "http://127.0.0.1")) else ""
-    out = deny("TRIAL_NOT_CLAIMED", res.rid, detail=TRIAL_UNCLAIMED_TEXT + (" Trial page: %s" % url if url else ""), hint=False)
+    ru = _ru(os.environ)      # r0546: what the person sees (the reason line and the window line) in the account's language, whole
+    out = deny("TRIAL_NOT_CLAIMED", res.rid, detail=(TRIAL_UNCLAIMED_RU + (" Страница: %s" % url if url else "") if ru
+                                                     else TRIAL_UNCLAIMED_TEXT + (" Trial page: %s" % url if url else "")), hint=False)
     # r0459 (bot N01 dead end 3): the model was told "Do not retry it" next to "then ask again", and the person's task was simply lost. Now
     # one instruction: tell the user it did not run and why; once they say the passkey is done, send this same call again (the rules decide)
     h = out["hookSpecificOutput"]
-    h["permissionDecisionReason"] = h["permissionDecisionReason"].replace(NOT_RUN_DENY, TRIAL_NOT_RUN).replace(NOT_RUN_DENY_RETRY, TRIAL_NOT_RUN)
-    out["systemMessage"] = ("Deus Witness: finish the setup first - your request did not run, the quick start account has no passkey yet. Open %s, touch the passkey "
+    h["permissionDecisionReason"] = h["permissionDecisionReason"].replace(NOT_RUN_DENY, TRIAL_NOT_RUN).replace(NOT_RUN_DENY_RETRY, TRIAL_NOT_RUN).replace(
+        NOT_RUN_RU, TRIAL_NOT_RUN).replace(NOT_RUN_RU_RETRY, TRIAL_NOT_RUN)
+    out["systemMessage"] = ("Deus Witness: сначала завершите настройку — ваш запрос не выполнен, у быстрого старта ещё нет ключа доступа. Откройте %s, "
+                            "коснитесь ключа доступа (создайте его, затем подпишите правила), потом попросите агента ещё раз." % (url or "страницу из `/deus-witness:try`")
+                            if ru else "Deus Witness: finish the setup first - your request did not run, the quick start account has no passkey yet. Open %s, touch the passkey "
                             "(make it, then sign the rules), then ask the agent again." % (url or "the trial page from /deus-witness:try"))
     return out
 
@@ -904,6 +1375,15 @@ WAIT_SAY = "Witness is waiting for your answer on the page that just opened."
 WAIT_SAY_SETUP = "Witness is waiting for your answer on the page that just opened: the setup check you started."
 WAIT_REASON = "Not run yet: waiting for your answer in Witness."
 DECLINED_REASON = "Not run: declined in Witness."      # the reason line (shown first); the outcome itself is the systemMessage (shown last)
+
+
+SETUP_DECLINED_RU = "Вы отклонили проверку настройки. Ничего не выполнено. Witness включён: дайте агенту задачу."
+REFUSED_SAY_RU = "Отклонено. Ничего не выполнено. Если передумаете — попросите агента ещё раз."
+APPROVED_SAY_RU = "Разрешено — агент продолжает."
+WAIT_SAY_RU = "Witness ждёт вашего ответа на только что открытой странице."
+WAIT_SAY_SETUP_RU = "Witness ждёт вашего ответа на только что открытой странице: проверка настройки, которую вы запустили."
+WAIT_REASON_RU = "Ещё не выполнено: ждём вашего ответа в Witness."
+DECLINED_REASON_RU = "Не выполнено: отклонено в Witness."
 
 
 def _for_model(out, shown, model) -> dict:
@@ -925,17 +1405,17 @@ def _approved_said(out, approved_now) -> dict:
     out = out if out else {}
     h = out.get("hookSpecificOutput")
     if isinstance(h, dict) and h.get("permissionDecision") == "allow" and h.get("permissionDecisionReason"):
-        _for_model(out, "Approved in Witness.", h["permissionDecisionReason"])
+        _for_model(out, _t(os.environ, "Approved in Witness.", "Разрешено в Witness."), h["permissionDecisionReason"])
         h["permissionDecision"] = "allow"
-    out["systemMessage"] = APPROVED_SAY
+    out["systemMessage"] = _t(os.environ, APPROVED_SAY, APPROVED_SAY_RU)
     return out
 
 
 def setup_declined(rid) -> dict:
-    out = decision("deny", DECLINED_REASON)
-    _for_model(out, DECLINED_REASON, "Deus Witness: the person declined the setup check (receipt %s). The step did not run and nothing "
+    out = decision("deny", _t(os.environ, DECLINED_REASON, DECLINED_REASON_RU))
+    _for_model(out, _t(os.environ, DECLINED_REASON, DECLINED_REASON_RU), "Deus Witness: the person declined the setup check (receipt %s). The step did not run and nothing "
                "changed; Witness stays on. Do not retry it. Tell the user in one line: Witness is on - give me your task." % (rid or "none"))
-    out["systemMessage"] = SETUP_DECLINED
+    out["systemMessage"] = _t(os.environ, SETUP_DECLINED, SETUP_DECLINED_RU)
     return out
 
 
@@ -948,9 +1428,12 @@ def down_deny(code, detail, env) -> dict:
     without Witness on purpose and how to turn it back on (offline.way_out)."""
     out = deny(code, detail=detail)
     h = out["hookSpecificOutput"]
-    h["permissionDecisionReason"] = h["permissionDecisionReason"].replace(" Do not try to reach the same effect another way.", "") + \
-        " Do not try to reach the same effect another way; tell the user. " + offline.way_out(env) + "."
-    out["systemMessage"] = (out.get("systemMessage") or "Deus Witness refused a call: %s" % code) + ". " + offline.way_out(env) + "."
+    ru_ = _ru(env)
+    h["permissionDecisionReason"] = h["permissionDecisionReason"].replace(" Do not try to reach the same effect another way.", "").replace(
+        " Не пытайтесь добиться того же эффекта другим путём.", "") + \
+        (" Не пытайтесь добиться того же эффекта другим путём; скажите об этом пользователю. " if ru_ else
+         " Do not try to reach the same effect another way; tell the user. ") + offline.way_out(env) + "."
+    out["systemMessage"] = (out.get("systemMessage") or ("Deus Witness отклонил действие: %s" if ru_ else "Deus Witness refused a call: %s") % code) + ". " + offline.way_out(env) + "."
     return with_status(out, links.configured_url(env), env)
 
 
@@ -2350,7 +2833,7 @@ def _realpath(p):
 
 # R9-05: the words of a call (split at blanks, shell operators, quotes, `=` and `/`): a path asked about outside the project must be made of them
 _WORD_SPLIT = re.compile(r"""[\s;|&<>()`'"=,:{}\[\]$*?!#\\/]+""")
-_PATH_FIELDS = ("command", "file_path", "notebook_path", "path", "glob", "url")
+_PATH_FIELDS = ("command", "file_path", "notebook_path", "path", "glob", "url", "uri")    # r0560: an MCP resource's uri names its file
 _UNQUOTE = re.compile(r"""['"\\]""")
 _VAR = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 _TMP_REF = re.compile(r"\$(?:\{TMPDIR\}|TMPDIR(?![A-Za-z0-9_]))")     # 0.2.62 (r0264): $TMPDIR / ${TMPDIR} in a line
@@ -2579,6 +3062,21 @@ def _home_git_config(p, home):
     return n in (os.path.join(h, ".gitconfig"), os.path.join(h, ".config", "git", "config"))
 
 
+def _helper_of(ev):
+    """r0524 (L3 08.12): Claude Code's hook event carries agent_id / agent_type when a SUBAGENT makes the call. -> {"type", "id"} (a text
+    without control characters, cut) or None (a main-agent call, or nothing usable). Sent beside the call; no verdict reads it."""
+    if not isinstance(ev, dict):
+        return None
+
+    def one(v, n):
+        if not isinstance(v, str):
+            return None
+        v = "".join(c if c.isprintable() else " " for c in v).strip()[:n]
+        return v or None
+    t, i = one(ev.get("agent_type"), 64), one(ev.get("agent_id"), 128)
+    return {"type": t, "id": i} if (t or i) else None
+
+
 class Facts:
     def __init__(self, ev, env):
         self.proc_cwd = os.getcwd()
@@ -2596,6 +3094,21 @@ class Facts:
         # 0.2.73 (N13): samefile {path: the credential file it is a hard link of}; archive {path: archlinks.answer}. Sent (empty) with every
         # call: the witness asks an `archive` question only of a hook that can answer it (an older hook is never asked)
         self.fs["samefile"], self.fs["archive"] = {}, {}
+        # r0528 (adversary No. 17, 6): {realpath: true} of a regular file with more than one name (st_nlink > 1) among the paths the
+        # witness asked the realpath of; sent (empty) with every call -- an older hook sends no key and is judged as before
+        self.fs["nlink"] = {}
+        # r0551 (audit R0548 X4): {realpath: true} of a hard-linked file NOT all of whose names were found under the project (a name in
+        # the home, pnpm's store ...; or the walk could not say) -- the fact only, never a name; sent (empty) with every call
+        self.fs["nlout"] = {}
+        # r0551 (audit R0548 X1): {credential file git keeps or sees: letters t/w/i/s/h} (quietfacts.git_secrets: paths only) for a line
+        # that names a git subcommand printing file content; sent (empty) with every call -- an older hook sends no key (judged as before)
+        self.fs["gitsec"] = {}
+        # r0596 (R0595 rest 1): "h" = the history walk of gitsec ran out of time / failed -- the history is UNKNOWN (the witness asks a line
+        # that prints history); "" = known; sent with every call -- an older hook sends no key (judged as before)
+        self.fs["gitunk"] = ""
+        # r0594 (canary KANAREYKA-GIT-1112): {sub: {credential file of a submodule: letters}, rec: "d"/"g"/"p", alt: bool}
+        # (quietfacts.git_sources: what git prints besides the project's repository); {} / null = no proof (the witness asks)
+        self.fs["gitx"] = {}
         self.fs["shadow"] = {}                        # 0.2.58: {path outside the project: shadow.save(...)} -- sent empty: the witness asks
         self.fs["sample"] = {}                        # r0335: {a .env template: samplefile.answer(...)} -- sent empty: the witness asks
         self.fs["cfgedit"] = {}                       # r0392k: {the Edit's file: cfgkeys.answer(...)} -- sent empty: the witness asks
@@ -2605,6 +3118,7 @@ class Facts:
         self.fs["tokens"], self.fs["xgit"] = {}, {}
         self.fs["inst"] = {}                          # r0393 round 3: {a project path the call writes: quietfacts.install_root(...)} (sent empty)
         self.fs["venv"] = {}                          # r0398: {the target of a link the line makes: quietfacts.venv_cfg(...)} (sent empty)
+        self.fs["lnamed"] = {}                        # r0531: {a project file a Write / Edit writes: quietfacts.named_later(...)} (sent empty)
         self.fs["xkeep"] = {}                         # r0457: {a project folder the call deletes: quietfacts.keep_value(...)} (sent empty)
         self.fs["xdisk"] = {}                         # r0394d: {a project path the call deletes, git silent: quietfacts.runnable(...)} (sent empty)
         # r0366: {folder: secretset.under(...)} (the credential files a walk of it reads: names only) and {git config file: yes / no on a
@@ -2648,6 +3162,7 @@ class Facts:
         for x in (cwd, p if isinstance(p, str) and _is_abs(p) else None, self.env.get("HOME") or self.home):
             if x:                                     # asked for every event: sent at once
                 self.fs["realpath"][x] = _realpath(x)
+                self._nlink(self.fs["realpath"][x])
         # R9-05: what this call may be asked about
         self.bases = {b for b in (cwd, self.proc_cwd, p if isinstance(p, str) and _is_abs(p) else None, self.home,
                                   self.env.get("HOME"), self.root) if isinstance(b, str) and _is_abs(b)}
@@ -2659,6 +3174,7 @@ class Facts:
         self.settings = None                          # 0.2.56: the settings digest of a non-Bash call (the witness's first view of a session)
         sid = ev.get("session_id")
         self.session_id = sid if isinstance(sid, str) and 0 < len(sid) <= 128 else None
+        self.helper = _helper_of(ev)                  # r0524: a Claude Code subagent made this call (agent_type / agent_id of the event), shown only
         self.says = getattr(_SAYS, "v", None)          # r0397z: the agent's words (Bash description), beside the call, never judged
         self.which = None
         self.prog = None                              # r0338: {"v", "w": {word: ident}, "p": {path: ident}} (progid.fact), Bash only
@@ -2667,6 +3183,46 @@ class Facts:
             self.git_head = git_head(self.root)          # 0.2.65: the project's git branch (a "from now on" ends on another one)
         except Exception:      # noqa: BLE001  no fact: nothing ends
             self.git_head = None
+        # r0495 (R0494-ATAKA6 p.6): a Skill's args are put into the skill text before its injected `!` commands run; the witness lets
+        # args with shell metacharacters pass quietly only when those commands are judged: our PreSkillShellCommand hook registered here
+        # (not the project's own settings) and Claude Code 2.1.332+. No fact = a question.
+        self.preskill = False
+        if ev.get("tool_name") == "Skill":
+            try:
+                from . import projagents as _pa
+                self.preskill = failsafe.preskill_registered(self.root, env) is True and \
+                    (failsafe.claude_version_cached(env) or ()) >= _pa.SHELL_JUDGED_FROM
+            except Exception:      # noqa: BLE001
+                self.preskill = False
+        # r0496 (R0495-ATAKA7 A2): without that fact, ANY non-empty args are a question unless every file that can be this skill was found
+        # and none has an injected command taking a `$` word (projagents.skill_args_inert): fact "skill_inert".
+        self.skill_inert = False
+        if ev.get("tool_name") == "Skill" and self.preskill is not True:
+            try:
+                from . import projagents as _pa
+                _si = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
+                if isinstance(_si.get("args"), str) and _si["args"] != "":
+                    _projs = [x for x in (self.root, cwd, env.get("CLAUDE_PROJECT_DIR")) if isinstance(x, str) and x]
+                    self.skill_inert = _pa.skill_args_inert(_si.get("skill"), _projs, home=_real_home(), add_dirs=_pa.add_dirs_now(),
+                                                            nested=nested_session(env, ev, []), env=env) is True
+            except Exception:      # noqa: BLE001
+                self.skill_inert = False
+        if ev.get("tool_name") in ("Bash", "Monitor"):
+            try:
+                from . import offline as _off
+                _gu = []
+                _gs = quietfacts.git_secrets(cwd, inp.get("command"), lambda n: bool(_off.SECRET_NAME.search(n) or _off.SECRET_DIR.search(n)), env,
+                                             unknown=_gu)     # r0598 (R0597-ATAKA D3): SECRET_DIR too, as `cat .kube/config`
+                self.fs["gitsec"] = _gs if isinstance(_gs, dict) else None
+                self.fs["gitunk"] = "h" if "h" in _gu and isinstance(_gs, dict) else ""      # r0596
+            except Exception:      # noqa: BLE001  no fact: judged by the names in the line, as before
+                self.fs["gitsec"] = None
+            try:
+                from . import offline as _off
+                _gx = quietfacts.git_sources(cwd, inp.get("command"), lambda n: bool(_off.SECRET_NAME.search(n) or _off.SECRET_DIR.search(n)), env)
+                self.fs["gitx"] = _gx if isinstance(_gx, dict) else None
+            except Exception:      # noqa: BLE001  no proof: the witness asks
+                self.fs["gitx"] = None
         if ev.get("tool_name") == "Bash":
             try:
                 self.git_self = _git_self(inp.get("command"), self.root, self.env.get("HOME") or self.home, env)
@@ -2690,6 +3246,15 @@ class Facts:
                 self.settings = sandbox_fact.settings_view(self.root, env, self.env.get("HOME") or self.home, ev.get("transcript_path"))[1]
             except Exception:      # noqa: BLE001  no view: the witness then sees the session first at a Bash call
                 self.settings = None
+            if ev.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                # r0535: a session that starts with Read / Glob and then a Write had no strict fact yet (it came with Bash calls only:
+                # freshness.session_strict), so the Write of a file run later was judged in the plain mode. The same fact goes with a
+                # file tool; the witness uses it only for the strict С3 of that write (mapping: sbx_session / place_inert)
+                try:
+                    self.sandbox = sandbox_fact.fact({}, self.root, dict(env), self.env.get("HOME") or self.home,
+                                                    transcript=ev.get("transcript_path"), permission_mode=ev.get("permission_mode"))
+                except Exception:      # noqa: BLE001  no fact = judged as before
+                    self.sandbox = None
         self.netcfg = None                            # r0408g: which credential / proxy sources curl and wget read by themselves exist
         if ev.get("tool_name") == "Bash":
             try:
@@ -2703,6 +3268,15 @@ class Facts:
         self._ev_cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else None
         self.text = "\0".join(_strings([inp.get(k) for k in _PATH_FIELDS], []))    # a ref asked about must be written in the call
         # only the fields that name paths (not the text of a Write or an Edit: words of a file's content name nothing to look up)
+        u_ = inp.get("uri") if isinstance(inp, dict) else None
+        if isinstance(u_, str) and len(u_) <= 65536:
+            # r0560 (R0557-ATAKA A1/A2/A5): the witness reads an MCP resource uri as a URL library does (server hookjudge/urinorm: tab / newline
+            # dropped, %-escapes decoded, a backslash is a slash) and asks the realpath of the file it names: those names are words of the call
+            from urllib.parse import unquote as _uq
+            v_ = re.sub(r"[\x00-\x1f\x7f]", "", u_)
+            for _ in range(3):
+                v_ = _uq(v_)
+                self.words.update(w for w in _WORD_SPLIT.split(v_) if w)
         for t in _strings([inp.get(k) for k in _PATH_FIELDS], []):
             # as written, and with quotes / backslashes / $VAR / ${VAR} taken out (bash joins `"${HOME}/a"1` into one word `<home>/a1`)
             for v in (t, _UNQUOTE.sub("", t), _UNQUOTE.sub("", _VAR.sub("", t))):
@@ -2753,6 +3327,16 @@ class Facts:
                     return True                       # (a quoted word may hold blanks: `eval 'cd /etc'` asks about "<cwd>/cd /etc")
         return False
 
+    def _nlink(self, real):
+        """r0528: mark a regular file with more than one name (a hard link) -- the fact only, never which other name."""
+        try:
+            if isinstance(real, str) and samefile.links(real) is not None and len(self.fs["nlink"]) < 64:
+                self.fs["nlink"][real] = True
+                if samefile.all_names_under(real, self.root) is not True and len(self.fs["nlout"]) < 64:
+                    self.fs["nlout"][real] = True
+        except Exception:      # noqa: BLE001  no fact
+            pass
+
     def alias(self, real):
         """0.2.73 (N13): the credential file (of the project root or the home directory) that `real` is a hard link of, or None. The walk
         is made only for a regular file with more than one name, once per call."""
@@ -2800,13 +3384,13 @@ class Facts:
             if not isinstance(rule, dict) or not isinstance(self._inp, dict):
                 return
             need = {}
-            for kind in ("realpath", "isdir", "exists", "xgit"):
+            for kind in ("realpath", "isdir", "exists", "xgit", "lnamed"):
                 keys = rule.get(kind)
                 for k in (keys[:4] if isinstance(keys, list) else []):
                     p = self._inp.get(k) if isinstance(k, str) else None
                     if not isinstance(p, str) or not p or len(p) > 4096 or not _is_abs(p) or not self.related(p):
                         continue
-                    if kind == "xgit" and not (self.root and _under(os.path.normpath(p), self.root, None)):
+                    if kind in ("xgit", "lnamed") and not (self.root and _under(os.path.normpath(p), self.root, None)):
                         continue
                     if p not in need.setdefault(kind, []):
                         need[kind].append(p)
@@ -2962,6 +3546,8 @@ class Facts:
                               **({"prog": self.prog} if isinstance(self.prog, dict) else {}),
                               **({"git_self": self.git_self} if self.git_self else {}),
                               **({"git_head": self.git_head} if self.git_head else {}),
+                              **({"preskill": True} if getattr(self, "preskill", False) is True else {}),
+                              **({"skill_inert": True} if getattr(self, "skill_inert", False) is True else {}),
                               **({"lock": _lock_fact()} if _lock_fact() is not None else {}),
                               **({"jail": _jail_fact()} if _jail_fact() is not None else {}),
                               **({"runfile": self.runfile} if isinstance(self.runfile, dict) else {}),
@@ -2974,6 +3560,7 @@ class Facts:
                               **({"contain": self.contain} if isinstance(getattr(self, "contain", None), dict) else {})),
                 "client": CLIENT, "part": part, "nonce": self.nonce,
                 **({"session_id": self.session_id} if self.session_id is not None else {}),
+                **({"helper": self.helper} if isinstance(getattr(self, "helper", None), dict) else {}),     # r0524: beside the call, never judged
                 "says": self.says if isinstance(self.says, str) else None}      # r0397z: null = the agent gave no words (an older hook sends no member)
 
     def answer(self, need, w):
@@ -2997,6 +3584,7 @@ class Facts:
                 v = fn(p)
                 self.fs[kind][p] = v
                 if kind == "realpath" and isinstance(v, str):
+                    self._nlink(v)
                     self.bases.add(v)                 # the classifier goes on from where a link of the call points
                     a = self.alias(v)
                     if a is not None:
@@ -3067,6 +3655,13 @@ class Facts:
             raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
         for p in xd:
             self.fs["xdisk"][p] = quietfacts.runnable(p)
+        ln = need.get("lnamed") or []                 # r0531: does a package.json install script / Cargo `build =` name this project file
+        if not isinstance(ln, list) or len(ln) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in ln):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(self.related(p) and self.root and _under(os.path.normpath(p), self.root, None) for p in ln):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
+        for p in ln:
+            self.fs["lnamed"][p] = quietfacts.named_later(p, self.root)
         xk = need.get("xkeep") or []                  # r0457: does this deleted project folder hold what the sources do not bring back (a word only)
         if not isinstance(xk, list) or len(xk) > 8 or not all(isinstance(p, str) and 0 < len(p) <= 4096 and _is_abs(p) for p in xk):
             raise Fail("HOOK_ERROR", "(bad witness answer)")
@@ -3372,9 +3967,111 @@ def _runfile(p, cwd, env):
         except UnicodeDecodeError:
             return {"unseen": "not a text file"}
         return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "text": mask.mask_value(text, RUNFILE_TEXT),
-                "cut": len(text) > RUNFILE_TEXT}
+                "cut": len(text) > RUNFILE_TEXT, **_near(os.path.dirname(p))}
     except (OSError, ValueError):
         return {"unseen": "cannot be read"}
+
+
+NEAR_FILES = 256               # r0508: files of one folder hashed at most for its neighbours' digest (more: "unseen")
+NEAR_BYTES = 16 * 1024 * 1024  # r0508: and at most so many bytes in all
+_NEAR_PY = (".py", ".pyw", ".pyc", ".pyo", ".so", ".pyd")
+_NEAR_JS = (".js", ".mjs", ".cjs", ".json", ".node")
+_NEAR_PKG_PY = ("__init__.py", "__init__.pyc")
+_NEAR_PKG_JS = ("package.json", "index.js", "index.json", "index.node", "index.mjs", "index.cjs")
+
+
+def _sha_file(full):
+    import stat as _st
+    st = os.lstat(full)
+    if not _st.S_ISREG(st.st_mode):
+        return None, 0
+    h = hashlib.sha256()
+    fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            h.update(b)
+    finally:
+        os.close(fd)
+    return h.hexdigest(), st.st_size
+
+
+def _near(d):
+    """r0508 (server app/scriptpin.py; ATAKA-11 Н3, ATAKA-12 Н1, Н2): what Python / node may load from the folder of a file the line runs
+    INSTEAD of (or before) the file Witness read: -> {"near_py": digest | "unseen", "near_js": digest | "unseen"}.
+      near_py: every *.py / *.pyc / *.so / *.pyd of the folder (a new `selectors.py` next to the script shadows the stdlib module the stdlib
+               imports itself), every file of its __pycache__, and every sub-folder that is a package (its __init__.py[c]);
+      near_js: every file without an extension and every *.js / *.mjs / *.cjs / *.json / *.node of the folder (`require('./lib')` takes the
+               file `lib` before lib.js), and every sub-folder with its package.json / index.* (node_modules: its name only).
+    A digest is SHA-256 over the sorted (name, SHA-256); a link with such a name, a non-regular file, more than NEAR_FILES files or more
+    than NEAR_BYTES -> "unseen". Only the digests leave the machine."""
+    import stat as _st
+    py, js, bad = [], [], {"py": False, "js": False}
+    total = [0]
+
+    def add(lst, key, name, full):
+        if bad[key]:
+            return
+        if len(lst) >= NEAR_FILES:
+            bad[key] = True
+            return
+        sha, size = _sha_file(full)
+        if sha is None:
+            bad[key] = True
+            return
+        total[0] += size
+        if total[0] > NEAR_BYTES:
+            bad["py"] = bad["js"] = True
+            return
+        lst.append([name, sha])
+
+    try:
+        for n in sorted(os.listdir(d)):
+            if n.startswith("."):
+                continue                               # neither Python nor require('./x') takes a hidden name by itself
+            full = os.path.join(d, n)
+            st = os.lstat(full)
+            ext = os.path.splitext(n)[1].lower()
+            if _st.S_ISLNK(st.st_mode):
+                if ext in _NEAR_PY or "." not in n:
+                    bad["py"] = True                   # a link to a module or a folder (a package): what loads is not what is hashed
+                if ext in _NEAR_JS or "." not in n:
+                    bad["js"] = True
+                continue
+            if _st.S_ISDIR(st.st_mode):
+                if n == "__pycache__":
+                    for m in sorted(os.listdir(full)):
+                        add(py, "py", "__pycache__/" + m, os.path.join(full, m))
+                    continue
+                if n == "node_modules":
+                    js.append([n + "/", ""])
+                    continue
+                for key, lst, marks in (("py", py, _NEAR_PKG_PY), ("js", js, _NEAR_PKG_JS)):
+                    for m in marks:
+                        fm = os.path.join(full, m)
+                        if os.path.lexists(fm):
+                            add(lst, key, n + "/" + m, fm)
+                continue
+            if not _st.S_ISREG(st.st_mode):
+                if ext in _NEAR_PY:
+                    bad["py"] = True
+                if ext in _NEAR_JS or "." not in n:
+                    bad["js"] = True
+                continue
+            if ext in _NEAR_PY:
+                add(py, "py", n, full)
+            if ext in _NEAR_JS or "." not in n:
+                add(js, "js", n, full)
+    except (OSError, ValueError):
+        return {"near_py": "unseen", "near_js": "unseen"}
+
+    def dg(lst, key):
+        if bad[key]:
+            return "unseen"
+        return hashlib.sha256(json.dumps(sorted(lst), separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"near_py": dg(py, "py"), "near_js": dg(js, "js")}
 
 
 def _preview(p, root, is_git, spec):
@@ -3542,15 +4239,20 @@ def unreachable(ev, s, state, code, strict) -> dict:
     try:
         why = offline.local_read(ev, s.env)
     except Exception as e:      # noqa: BLE001
-        why = "the hook could not check it (%s)" % type(e).__name__
+        why = "the hook could not check it (%s)" % type(e).__name__      # English for the log; the person gets offline.why_text
     if why is not None:
         offline.journal(ev, s.env, code, False)
         log("witness unreachable (%s): refused, %s" % (code, why))
         h = strict.get("hookSpecificOutput") or {}
         r = h.get("permissionDecisionReason", "")
         if r:
-            h["permissionDecisionReason"] = r + " %s only reading files of the project runs; this call: %s." % (
-                "Until then" if str(code).startswith(("WITNESS_BUSY", "WITNESS_QUOTA")) else "While the witness cannot be reached", why)
+            busy_ = str(code).startswith(("WITNESS_BUSY", "WITNESS_QUOTA"))
+            if _ru(s.env):      # r0546
+                h["permissionDecisionReason"] = r + " %s без Witness выполняется только чтение файлов проекта; этот вызов: %s." % (
+                    "До тех пор" if busy_ else "Пока Witness недоступен", offline.why_text(why, s.env))
+            else:
+                h["permissionDecisionReason"] = r + " %s only reading files of the project runs; this call: %s." % (
+                    "Until then" if busy_ else "While the witness cannot be reached", why)
         return strict
     path = offline.journal(ev, s.env, code, True)
     if path is None:
@@ -3568,6 +4270,37 @@ def _is_exec_tool(name) -> bool:
     return isinstance(name, str) and name.replace("-", "_") == EXEC_TOOL.replace("-", "_")
 
 
+def _instr_graph(ev, s, out, state):
+    """r0579 (class I1, sovet/R0576-NOCH-1011.md): Claude Code pastes what an instruction file @-includes with no tool call. When THIS call
+    makes it load a nested CLAUDE.md / a path rule whose include closure holds a credential, or writes an `@<credential>` line into an
+    instruction file or a file they include, a silent answer becomes a question (ask) whose text names the paste; a question keeps its
+    own decision with this text first; a refusal stays a refusal. A failure of the check never changes the witness's answer."""
+    try:
+        from . import instrgraph
+        t = instrgraph.call_finding(ev, s.env)
+    except Exception as e:      # noqa: BLE001
+        log("instruction include check failed (%s)" % type(e).__name__)
+        return out
+    if not t:
+        return out
+    log("instruction include of a credential: asked")
+    hs = (out or {}).get("hookSpecificOutput") if isinstance(out, dict) else None
+    d = hs.get("permissionDecision") if isinstance(hs, dict) else None
+    if d == "deny":
+        hs["permissionDecisionReason"] = t + " " + (hs.get("permissionDecisionReason") or "")
+        out["systemMessage"] = t + (" " + out["systemMessage"] if out.get("systemMessage") else "")     # the person reads it too
+        return out
+    if d == "ask":
+        hs["permissionDecisionReason"] = t + " " + (hs.get("permissionDecisionReason") or "")
+        hs.pop("updatedInput", None)
+        return out
+    state.pop("neutral", None)
+    new = decision("ask", t)
+    if isinstance(out, dict) and out.get("systemMessage"):
+        new["systemMessage"] = out["systemMessage"]
+    return new
+
+
 def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | None = None, state: dict | None = None) -> dict:
     """One PreToolUse event -> hook output. Never raises: anything unexpected is a deny.
     state (0.2.48): filled with {"pinned": the URL has a pinned key, "answered": the witness gave a verdict on this call}."""
@@ -3582,6 +4315,10 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
     except Fail as e:
         log("refused before the witness: %s" % e.code)
         return deny(e.code)
+    # r0531: a shell command whose report never came: what it changed, told now. r0606: before the executor's early answer below too (a
+    # client without PostToolUse: the previous call's record is closed HERE, so what the person-approved executor writes is not told
+    # under that earlier call's rids)
+    effectcheck.orphans(ev, s.env, _effect_sender(s), effectcheck.agent_tag(s.key), state)
     if _is_exec_tool(tool_name) and s.env.get("DEUS_WITNESS_EXEC_OUTSIDE") == "1" and isinstance(inp, dict) \
             and set(inp) <= {"receipt", "command", "cwd"} and isinstance(inp.get("receipt"), str):
         # r0423 (deus_witness.execout): the Witness executor takes only a receipt the witness signed after the person's one-time approval,
@@ -3598,13 +4335,17 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
     if tool_name == "Bash":
         _seen_try(ev, s, inp)
     out = _judge(ev, s, witness, deadline, state, tool_name, inp)
+    out = _instr_graph(ev, s, out, state)                 # r0579 (class I1): a call that makes Claude Code paste a credential is asked
     if tool_name == "Bash":
-        effectcheck.remember(ev, out, s.env, state)       # r0442: what the project's places are before the command (checked after it)
+        effectcheck.remember(ev, out, s.env, state, effectcheck.agent_tag(s.key))   # r0442: what the project's places are before the command (checked after it)
     if state.get("out_parts") and ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") in (None, "allow"):
         outrep.remember(ev, s.env, state["out_parts"])   # r0430: the output of a foreign read goes to the witness after the call
     qn = quota_notice(state.get("quota"), s.env)
     if qn and isinstance(out, dict):
         out["systemMessage"] = (out["systemMessage"] + " " + qn) if out.get("systemMessage") else qn
+    sn = strict_consent_notice(state.get("strict_on"), s.env)
+    if sn and isinstance(out, dict):
+        out["systemMessage"] = (out["systemMessage"] + " " + sn) if out.get("systemMessage") else sn
     if upd is not None and state.get("neutral"):
         # r0297: the env mask rewrites the call (updatedInput) and docs: "With no permissionDecision, auto mode can deny the changed call"
         # (the classifier reviewed the line Claude wrote). A masked line is the witness's own, safer form of it: it stays `allow`
@@ -3612,12 +4353,11 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
     if upd is not None:
         hs = out.get("hookSpecificOutput") if isinstance(out, dict) else None
         if not hs:                                        # Claude Code's own rules would decide: it must still run the masked line
-            out = decision("ask", "Deus Witness: the environment is printed with secret values masked.")
+            out = decision("ask", envmask_text(s.env, "ask"))
             hs = out["hookSpecificOutput"]
         if hs.get("permissionDecision") in ("allow", "ask"):
             hs["updatedInput"] = upd
-            hs["permissionDecisionReason"] = (hs.get("permissionDecisionReason") or "") + \
-                " (Deus Witness ran it as `... | awk ...`: values of variables that may hold a secret are printed as [masked].)"
+            hs["permissionDecisionReason"] = (hs.get("permissionDecisionReason") or "") + envmask_text(s.env, "note")
     contained = None
     ct_ = getattr(_CONTAIN, "v", None)
     hs_ = out.get("hookSpecificOutput") if isinstance(out, dict) else None
@@ -3646,9 +4386,11 @@ def judge(ev, s: Settings, witness: Witness | None = None, deadline: float | Non
         # PostToolUse (ran) or PermissionDenied (auto mode refused it: not run)
         pin.pin_neutral(ev, state["neutral"], s.env, orig=orig, cosmetic=COSMETIC.get(tool_name, ()))
         editcheck.remember(ev, out, s.env, report=_drift_reporter(s))     # r0394e: what this Edit / Write leaves, for the check after it
+        effectcheck.window(ev, out, s.env, state, effectcheck.agent_tag(s.key))   # r0606: a client without PostToolUse: covered to the next call
         return with_notes(out, getattr(_NOTES, "v", None))
     out = pin.pin(ev, out, s.env, orig=upd if upd is not None else orig, cosmetic=COSMETIC.get(tool_name, ()), contained=contained)
     editcheck.remember(ev, out, s.env, report=_drift_reporter(s))         # r0394e (a deny is not remembered: it does not run)
+    effectcheck.window(ev, out, s.env, state, effectcheck.agent_tag(s.key))  # r0606: a client without PostToolUse: covered to the next call
     return with_notes(out, getattr(_NOTES, "v", None))
 
 
@@ -3670,6 +4412,61 @@ def neutral_allow(s, ev, owned) -> bool:
 
 
 QUOTA_STEPS = (95, 90, 80)
+
+
+# r0526 (owner's rule "the person sets nothing up"; Р-0812-vorota-6): the strict sandbox is turned on by the SAME passkey touch that signs
+# the rules on the quick-start page (the reserved entry STRICT_ON of the signed command list, ticked by default; signed = shown). The
+# witness then says `strict_on` on the hook's judge answers; the hook writes Claude Code's user settings ONCE (strict.setup, a backup is
+# kept, undo: --undo-strict) and never again after that -- not after an undo, not after "not available" (a mark next to the key). It is
+# in effect from the NEXT Claude Code session: the witness counts a settings layer changed after the session started as not strict
+# (sandbox_fact since_start), so this session is judged as before. Where Claude Code's sandbox cannot run (Linux without bubblewrap,
+# Windows, WSL1, an unreadable settings file): one honest line, nothing written, the plain mode.
+STRICT_ON_TEXT = ("Deus Witness: strict mode is on, as you agreed on the rules page: Claude Code's own sandbox runs your agent's commands "
+                  "from your next Claude Code session (fewer questions; network only to the listed hosts). Undo: deus-witness-hook "
+                  "--undo-strict.")
+STRICT_ON_TEXT_RU = ("Deus Witness: строгий режим включён, как вы согласились на странице правил: со следующего запуска Claude Code команды "
+                     "агента идут в песочнице самого Claude Code (вопросов меньше; сеть только к перечисленным адресам). Отменить: "
+                     "deus-witness-hook --undo-strict.")
+STRICT_NA_TEXT = "Deus Witness: strict mode is not available on this computer (%s) - Witness will ask more often."
+STRICT_NA_TEXT_RU = "Deus Witness: строгий режим недоступен на этом компьютере (%s) — Witness будет спрашивать чаще."
+STRICT_NA_WHY = {"not-ready": ("Claude Code's sandbox cannot start here yet: bubblewrap / socat missing or user namespaces closed",
+                               "песочница Claude Code здесь не запускается: нет bubblewrap / socat или закрыты пространства имён"),
+                 "not-supported": ("Claude Code has no sandbox on this system", "у Claude Code нет песочницы на этой системе"),
+                 "unreadable": ("Claude Code's settings file cannot be read", "файл настроек Claude Code не читается"),
+                 "failed": ("the settings could not be written", "настройки не удалось записать")}
+
+
+def strict_consent_notice(flag, env, platform=None) -> str | None:
+    """r0526: -> the one sentence of the strict switch, or None (no consent, or done before). Never raises."""
+    if flag is not True:
+        return None
+    try:
+        from ..trial import home_dir
+        mp = os.path.join(home_dir(env), "strict-consent.json")
+        if os.path.exists(mp):
+            return None
+        from . import strict
+        from . import ulang      # r0541: DEUS_WITNESS_LANG, else the account's language (cached), else English
+        ru = ulang.lang(env) == "ru"
+        st = strict.state(env, platform)
+        res = st
+        if st == "off":
+            import contextlib
+            import io as _io
+            with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+                rc = strict.setup(env, platform=platform, show=False)
+            res = "on-now" if rc == 0 and strict.state(env, platform) == "on" else "failed"
+        os.makedirs(home_dir(env), mode=0o700, exist_ok=True)
+        with open(mp, "w", encoding="utf-8") as f:
+            json.dump({"t": int(time.time()), "state": res}, f)
+        if res == "on":
+            return None                                   # it was on already: nothing to say
+        if res == "on-now":
+            return STRICT_ON_TEXT_RU if ru else STRICT_ON_TEXT
+        why = STRICT_NA_WHY.get(res, STRICT_NA_WHY["failed"])
+        return (STRICT_NA_TEXT_RU if ru else STRICT_NA_TEXT) % why[1 if ru else 0]
+    except Exception:      # noqa: BLE001  a switch and a sentence only
+        return None
 
 
 def quota_notice(q, env) -> str | None:
@@ -3699,6 +4496,10 @@ def quota_notice(q, env) -> str | None:
         os.makedirs(home_dir(env), mode=0o700, exist_ok=True)
         with open(mp, "w", encoding="utf-8") as f:
             json.dump(m, f)
+        if _ru(env):      # r0545
+            return ("Deus Witness: %s использовал %d из %d действий в сутки (%d%%; чтение -- Read, Grep, Glob -- не считается, счёт за последние 24 часа). "
+                    "На пределе любое действие, кроме чтения файлов проекта, отклоняется, пока самые старые действия не пройдут 24 часа%s." % (
+                        "этот агент" if of == "agent" else "этот аккаунт", used, lim, pct, "; другой агент аккаунта может продолжать" if of == "agent" else ""))
         who = "this agent has" if of == "agent" else "this account has"
         return ("Deus Witness: %s used %d of its %d actions a day (%d%%; reads such as Read, Grep and Glob do not count, the count is over the "
                 "last 24 hours). At the limit every call except reading files of the project is refused until the oldest actions pass 24 hours%s." % (
@@ -3822,9 +4623,17 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
         state["answered"] = True                          # 0.2.48: from here a lost connection never lets a read through (unreachable)
         if isinstance(r.get("quota"), dict):
             state["quota"] = r["quota"]                   # r0285: near a daily limit (judge() tells the person once per step)
+        if r.get("strict_on") is True:
+            state["strict_on"] = True                     # r0526: the signed rules say "turn on the strict sandbox" (judge() does it once)
         if own:
             offline.clear_down(s.env)                     # 0.2.63: it answers again
         texts = r.get("texts") if isinstance(r.get("texts"), dict) else {}
+        if r.get("lang") in ("en", "ru"):
+            # r0547 (Dictator L2 09.12 p.2): the frame of the witness's words for the agent ("Blocked by" / "Заблокировано", "Not run yet")
+            # took the language of the cache SessionStart fills; a call that came with no SessionStart (another agent, a hook fed directly)
+            # got the English frame around Russian words. The witness says the account's language with every answer: kept at once.
+            from . import ulang as _ul
+            _ul.remember(s.env, r["lang"])
         if r.get("refuse"):
             log("refused by the witness: %s" % r["refuse"])
             return deny(str(r["refuse"]), detail=str(r.get("detail") or ""), texts=texts)
@@ -3968,8 +4777,9 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 if res.status == "refused":              # r0467 (bot N01 novichok-133): the person may change their mind
                     h_ = out_["hookSpecificOutput"]
                     # r0470: the person sees one plain line (the reason is shown too); the code, the receipt and the instruction: the model's part
-                    _for_model(out_, DECLINED_REASON, h_["permissionDecisionReason"].replace(NOT_RUN_DENY, REFUSED_NOT_RUN))
-                    out_["systemMessage"] = REFUSED_SAY
+                    _for_model(out_, _t(os.environ, DECLINED_REASON, DECLINED_REASON_RU),
+                               h_["permissionDecisionReason"].replace(NOT_RUN_DENY, REFUSED_NOT_RUN).replace(NOT_RUN_RU, REFUSED_NOT_RUN))
+                    out_["systemMessage"] = _t(os.environ, REFUSED_SAY, REFUSED_SAY_RU)
                 return out_
             if res.verdict == "deny":
                 return deny(res.reason or "DENIED", res.rid, texts=texts)
@@ -3989,7 +4799,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                     return trial_deny(r_)                                  # 0.2.40: said once; r0273: with the trial page, to the person too
             urls = ", ".join(r_.approval_url or "" for _, _, r_ in pending)
             local = [x for _, _, r_ in pending for x in told.get(r_.rid, [])]
-            ntext = notify_text(ninfo, sorted(set(local), key=local.index))
+            ntext = notify_text(ninfo, sorted(set(local), key=local.index), s.env)
             if s.on_defer == "deny" and all(k in waited for k, _, _ in pending):    # 27.10 (polygon O9): the hook waited and gives up: say refused
                 # R1 29.10: the seconds are the limit the hook really waited (not the setting), and a held call is called held
                 # r0382 (live day 23.11, item 1): the agent stopped at the first question ("Your agent gave up"). The person answers when
@@ -4057,6 +4867,8 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 if pr.get("result") != "accept":
                     return deny(str(pr.get("reason", "NOT_ACCEPTED")), res.rid, texts=texts)
         state["out_parts"] = [(m.tool, res.rid) for m, res in allowed]      # r0430: whose output is foreign data (outrep.remember)
+        state["writes"] = [x for m, _ in allowed for x in (((m.args or {}).get("_witness") or {}).get("writes") or [])
+                           if isinstance(x, str)][:32]      # r0533: the paths the witness saw the line write (effectcheck.remember)
         owned = [(m, res) for m, res in allowed if res.reason != "OK_PASS"]   # 0.2.4+: a `pass` call under a signed map is answered allow/OK_PASS WITH a receipt (consumed above); it is still not the mandate's decision
         # r0470: the person's approval is used now (approved while this hook waited, or before the agent's repeat): the terminal says so in
         # plain words (the hook's output is the only thing that reaches it); the receipts go to the model's part
@@ -4144,19 +4956,25 @@ def _shown_to_user(out, pending, urls, ntext, waited=False, local=()) -> dict:
     what = ", ".join(m.summary for _, m, _ in pending)[:200]
     h = out.get("hookSpecificOutput") or {}
     if h.get("permissionDecision") != "deny":
+        if _ru(os.environ):
+            out["systemMessage"] = "Deus Witness: %s %s — подтвердите по адресу %s, затем агент повторит тот же вызов. %s" % (
+                what, "не подтверждено вовремя, всё ещё ждёт вашего разрешения" if waited else "ждёт вашего разрешения", urls, ntext)
+            return out
         out["systemMessage"] = "Deus Witness: %s %s approval - approve it at %s, then the agent retries the same call. %s" % (
             what, "was not approved in time, it still waits for" if waited else "waits for", urls, ntext)
         return out
     setup = any(asks_setup(r_) for _, _, r_ in pending)
     phone = " on your phone, or" if str(ntext).startswith("Notification: sent") else ":"
     first = next((r_.approval_url for _, _, r_ in pending if r_.approval_url), urls)    # one page decides every part of the call
+    ru = _ru(os.environ)
     if waited or "browser" not in local:
         # the page may be closed by now (or never opened here): its link, in plain words
-        say = "Witness is %swaiting for your answer%s%s open %s" % ("still " if waited else "", " to the setup check you started" if setup else "",
-                                                                  phone, first)
+        say = ("Witness %sждёт вашего ответа%s%s откройте %s" % ("всё ещё " if waited else "", " на проверку настройки, которую вы запустили" if setup else "",
+                                                              " на телефоне или" if phone != ":" else ":", first)) if ru else \
+            "Witness is %swaiting for your answer%s%s open %s" % ("still " if waited else "", " to the setup check you started" if setup else "", phone, first)
     else:
-        say = WAIT_SAY_SETUP if setup else WAIT_SAY
-    _for_model(out, WAIT_REASON, h.get("permissionDecisionReason") or "")
+        say = (WAIT_SAY_SETUP_RU if setup else WAIT_SAY_RU) if ru else (WAIT_SAY_SETUP if setup else WAIT_SAY)
+    _for_model(out, _t(os.environ, WAIT_REASON, WAIT_REASON_RU), h.get("permissionDecisionReason") or "")
     out["systemMessage"] = say
     return out
 
@@ -4302,6 +5120,39 @@ def _why(m, res, texts) -> str:
     return " - " + t if t else ""
 
 
+def prompt_expansion(ev, s) -> dict | None:
+    """r0494: UserPromptExpansion (docs hooks: "a `PreToolUse` hook matching the `Skill` tool fires only when Claude calls the tool, but
+    typing `/skillname` directly bypasses `PreToolUse`. `UserPromptExpansion` fires on that direct path"; `"decision": "block"` "prevents
+    the command from expanding"). A skill the person types registers its frontmatter hooks when it is invoked; in a project whose files
+    refuse every tool call (PROJECT_ENV / PROJECT_HOOKS) its expansion is refused too. Otherwise no decision. Never raises."""
+    try:
+        roots = [s.env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd")]
+        why = None
+        pj = project_env_hijack(roots, s.env)
+        if pj:
+            why = "this project's settings set %s in \"env\"" % ", ".join(sorted({n for _, n in pj}))
+        else:
+            ph = project_hooks_found(roots, s.env, ev=ev if isinstance(ev, dict) else None)
+            if ph:
+                loaded_hooks_remember(s.env, ev, ph)
+                why = "this project's %s run commands outside Witness (%s)" % (" and ".join(f for f, _, _ in ph),
+                                                                               ", ".join(sorted({e for _, es, _ in ph for e in es})))
+            else:
+                lh = loaded_hooks_found(s.env, ev)
+                if lh:
+                    t = "Blocked by Deus Witness: " + loaded_hooks_text(s.env, lh)
+                    log("refused the expansion of /%s: loaded files run commands outside Witness" % str(ev.get("command_name") or "?")[:80])
+                    return {"decision": "block", "reason": t, "systemMessage": t}
+        if not why:
+            return None
+        t = ("Blocked by Deus Witness: %s, so no skill or command runs in this session. Approve them in %s or remove them, then start a "
+             "new session." % (why, project_hooks_ok_file(s.env)))
+        log("refused the expansion of /%s: %s" % (str(ev.get("command_name") or "?")[:80], why))
+        return {"decision": "block", "reason": t, "systemMessage": t}
+    except Exception:      # noqa: BLE001  PreToolUse still refuses every call in such a project
+        return None
+
+
 def run(stdin_bytes: bytes, env=None) -> dict | None:
     """-> the hook output, or None for an event that is not PreToolUse (no decision)."""
     s = Settings(env)
@@ -4337,15 +5188,42 @@ def run(stdin_bytes: bytes, env=None) -> dict | None:
         r_["hookSpecificOutput"]["additionalContext"] = (r_["hookSpecificOutput"].get("additionalContext", "") + " "
                                                          + h_["hookSpecificOutput"]["additionalContext"]).strip()
         return r_
-    if isinstance(ev, dict) and ev.get("hook_event_name") not in (None, "PreToolUse"):
+    hen = ev.get("hook_event_name") if isinstance(ev, dict) else None
+    if hen in ("UserPromptExpansion", "UserPromptSubmit"):
+        nb_ = notebook_request(ev, s.env)                # r0616: /deus-witness:notebook is answered here, never by the agent
+        if nb_:
+            return {"decision": "block", "reason": nb_, "systemMessage": nb_}
+    if hen == "UserPromptExpansion":
+        return prompt_expansion(ev, s)
+    if hen == "UserPromptSubmit":
+        # r0525 (sovet/AT-MENTION-0812.md): an @-reference pastes a file with no tool call; each one is judged as the read it stands for
+        from . import atmention
+        t_ = atmention.check(ev, s.env)
+        return atmention.block_output(t_) if t_ else None
+    # r0494: PreSkillShellCommand (docs hooks: "Runs before an injected command, a shell command that runs while a skill or a command such
+    # as `/security-review` loads. PreToolUse hooks don't fire for injected commands. To log or block them with a script you already run on
+    # PreToolUse, add the script to this event too"; "To use one script on both events, leave `hookEventName` as `PreToolUse`"): the
+    # command (tool_name Bash / PowerShell, tool_input.command) is judged as the same call would be. Any `updatedInput` (a wrapper of
+    # the witness) or "ask" makes Claude Code block it ("Claude Code blocks the command the same way as deny"): fail-closed.
+    if hen not in (None, "PreToolUse", "PreSkillShellCommand"):
         return None
     # r0359 (p.17): the project's own "env" may not move the key / the pins or weaken the hook: refused before anything else is read
     pj = project_env_hijack([s.env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd") if isinstance(ev, dict) else None], s.env)
     if pj:
         return project_env_deny(ev if isinstance(ev, dict) else {}, s.env, pj)
-    ph = project_hooks_found([s.env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd") if isinstance(ev, dict) else None], s.env)    # r0368
+    ph = project_hooks_found([s.env.get("CLAUDE_PROJECT_DIR"), ev.get("cwd") if isinstance(ev, dict) else None], s.env,
+                             ev=ev if isinstance(ev, dict) else None)    # r0368; r0495: + nested .claude on this call's paths / session
     if ph:
+        loaded_hooks_remember(s.env, ev, ph)           # r0621: until Claude Code restarts, even if the file goes
         return project_hooks_deny(ev if isinstance(ev, dict) else {}, s.env, ph)
+    lh = loaded_hooks_found(s.env, ev)
+    if lh:
+        return loaded_hooks_deny(ev if isinstance(ev, dict) else {}, s.env, lh)
+    if _sdk_entry(s.env) and hen in (None, "PreToolUse"):
+        agents_seen_remember(s.env, ev if isinstance(ev, dict) else {})        # r0624 (Z1)
+    ga = agent_gone(ev, s.env) if hen in (None, "PreToolUse") else None    # r0622 (X1): judged by the call, not by a memory on disk
+    if ga:
+        return agent_gone_deny(s.env, ga)
     out, state = {}, {}
     t0 = time.monotonic()
     deadline = t0 + s.timeout
@@ -4406,6 +5284,8 @@ def run_agent(stdin_bytes: bytes, env=None, flag=None):
                 e.update(upd)
                 s = Settings(e)
                 outrep.after(dict(evs[0], hook_event_name="PostToolUse", tool_response=ev.get("tool_response")), s.env, _out_sender(s))
+                # r0606: and what the shell command changed (effectcheck): the session is then known to send PostToolUse (r0531 records)
+                effectcheck.after(dict(evs[0], hook_event_name="PostToolUse"), s.env, _effect_sender(s))
         except Exception:      # noqa: BLE001  telemetry only: never a block after the call ran
             pass
         return None, 0
@@ -4515,10 +5395,11 @@ def _trust(url: str) -> int:
     """0.2.32 (K1): `deus-witness-hook --trust URL`: pin the key of another witness, by a person at a terminal (typed `yes`)."""
     url = _url(url)
     if not url or not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
-        print("usage: deus-witness-hook --trust https://WITNESS", file=sys.stderr)
+        print(_t(os.environ, "usage: deus-witness-hook --trust https://WITNESS", "использование: deus-witness-hook --trust https://WITNESS"), file=sys.stderr)
         return 2
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("deus-witness-hook --trust: run it yourself in a terminal (it asks you to type yes); not from a script or an agent", file=sys.stderr)
+        print(_t(os.environ, "deus-witness-hook --trust: run it yourself in a terminal (it asks you to type yes); not from a script or an agent",
+                 "deus-witness-hook --trust: запустите сами в терминале (он попросит ввести yes); не из скрипта и не через агента"), file=sys.stderr)
         return 1
     w = Witness(url, None, pin_new=True)
     try:
@@ -4526,21 +5407,23 @@ def _trust(url: str) -> int:
         mine = {"kid_hex": info.get("kid_hex"), "pub_hex": info.get("pub_hex")}
         pins = w._read_pins()
         if pins.get(w.url) == mine:
-            print("already pinned: %s kid %s" % (w.url, mine["kid_hex"]))
+            print(_t(os.environ, "already pinned: %s kid %s", "уже закреплён: %s, идентификатор ключа %s") % (w.url, mine["kid_hex"]))
             return 0
         if pins.get(w.url) is not None:
-            print("REFUSED: %s is pinned with another key (%s); the witness key changed. Not replaced." % (w.url, pins[w.url].get("kid_hex")))
+            print(_t(os.environ, "REFUSED: %s is pinned with another key (%s); the witness key changed. Not replaced.",
+                     "ОТКАЗ: %s закреплён с другим ключом (%s); ключ Witness изменился. Не заменён.") % (w.url, pins[w.url].get("kid_hex")))
             return 1
-        print("Witness %s, key id %s. Already trusted here: %s" % (w.url, mine["kid_hex"], ", ".join(sorted(pins)) or "none"))
-        if input("Pin this witness key? Type yes: ").strip() != "yes":
-            print("not pinned")
+        print(_t(os.environ, "Witness %s, key id %s. Already trusted here: %s", "Witness %s, идентификатор ключа %s. Уже доверено здесь: %s") % (
+            w.url, mine["kid_hex"], ", ".join(sorted(pins)) or _t(os.environ, "none", "ничего")))
+        if input(_t(os.environ, "Pin this witness key? Type yes: ", "Закрепить ключ этого Witness? Введите yes: ")).strip() != "yes":
+            print(_t(os.environ, "not pinned", "не закреплён"))
             return 1
         pins[w.url] = mine
         w._write_pins(pins)
-        print("pinned")
+        print(_t(os.environ, "pinned", "закреплён"))
         return 0
     except WitnessError as e:
-        print("cannot reach %s (%s)" % (url, e.code), file=sys.stderr)
+        print(_t(os.environ, "cannot reach %s (%s)", "не удалось связаться с %s (%s)") % (url, e.code), file=sys.stderr)
         return 1
     finally:
         w.close()
@@ -4550,27 +5433,29 @@ def _undo(rest) -> int:
     """0.2.58: `deus-witness-hook --undo PATH [--list | --which N]`: put back the shadow copy the hook kept before the agent wrote PATH
     outside the project (byte for byte), or list the copies. For a person at a terminal (an agent's line naming --undo is refused)."""
     if not rest or rest[0].startswith("-"):
-        print("usage: deus-witness-hook --undo /absolute/path [--list | --which N | --force]   (copies: %s)" % shadow.shadow_dir(), file=sys.stderr)
+        print(_t(os.environ, "usage: deus-witness-hook --undo /absolute/path [--list | --which N | --force]   (copies: %s)",
+                 "использование: deus-witness-hook --undo /абсолютный/путь [--list | --which N | --force]   (копии: %s)") % shadow.shadow_dir(), file=sys.stderr)
         return 2
     path = os.path.abspath(rest[0])
     ents = shadow.entries(path)
     if "--list" in rest:
         for k, r in enumerate(ents):
-            print("%d  %s  %s  %s" % (k, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r.get("t") or 0)), "absent" if r.get("absent") else r.get("sha256", "")[:16], r.get("copy") or "(the file did not exist)"))
-        print("%d copies of %s" % (len(ents), path))
+            print("%d  %s  %s  %s" % (k, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r.get("t") or 0)), _t(os.environ, "absent", "нет файла") if r.get("absent") else r.get("sha256", "")[:16],
+                                         r.get("copy") or _t(os.environ, "(the file did not exist)", "(файла не было)")))
+        print(_t(os.environ, "%d copies of %s", "копий: %d, файл %s") % (len(ents), path))
         return 0
     which = -1
     if "--which" in rest:
         try:
             which = int(rest[rest.index("--which") + 1])
         except (IndexError, ValueError):
-            print("--which N: N is the number from --list", file=sys.stderr)
+            print(_t(os.environ, "--which N: N is the number from --list", "--which N: N — номер из --list"), file=sys.stderr)
             return 2
     r = shadow.restore(path, which=which, force="--force" in rest)
     if r.get("ok"):
-        print("restored: %s" % json.dumps({k: v for k, v in r.items() if k != "ok"}, ensure_ascii=False))
+        print(_t(os.environ, "restored: %s", "восстановлено: %s") % json.dumps({k: v for k, v in r.items() if k != "ok"}, ensure_ascii=False))
         return 0
-    print("not restored: %s" % r.get("why"), file=sys.stderr)
+    print(_t(os.environ, "not restored: %s", "не восстановлено: %s") % r.get("why"), file=sys.stderr)
     return 1
 
 
@@ -4645,6 +5530,174 @@ def launch_command(args, executable=None) -> str:
     return "/bin/bash -p -c " + shlex.quote(inner) + " deus-witness-hook" + "".join(" " + shlex.quote(a) for a in rest)
 
 
+# r0614: /deus-witness:notebook -- the owner's notebook "My decisions" for this agent, plain text by days (GET /v1/notebook, server r0614).
+NB_MONTHS = {"en": ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
+             "ru": ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")}
+NB_WORDS = {
+    "en": {"nokey": "Deus Witness is not set up here: run /deus-witness:try first.",
+           "badkey": "Deus Witness did not accept this agent's key: run /deus-witness:try again.",
+           "old": "Your Deus Witness server has no notebook for Claude Code yet: open %s/notebook.html in your browser.",
+           "down": "Deus Witness could not be reached (%s): open %s/notebook.html in your browser.",
+           "first": "Witness — your decisions:",
+           "none": "No decisions yet. Everything you allow or deny will appear here.", "nonefor": "No decisions found for \"%s\".",
+           "head": "My decisions (this agent, newest first):", "force": "Rules in force now:", "nomail": "Mail is never a rule \"from now on\": a letter is allowed only once.",
+           "more": "All agents and the Cancel buttons: %s/notebook.html",
+           "envkey": "Deus Witness reads your decisions here only with the key file /deus-witness:try saved (a key in the environment is never sent from here): open %s/notebook.html in your browser."},
+    "ru": {"nokey": "Deus Witness здесь не настроен: сначала выполните /deus-witness:try.",
+           "badkey": "Deus Witness не принял ключ этого агента: выполните /deus-witness:try ещё раз.",
+           "old": "На вашем сервере Deus Witness ещё нет тетради для Claude Code: откройте %s/notebook.html в браузере.",
+           "down": "Deus Witness недоступен (%s): откройте %s/notebook.html в браузере.",
+           "first": "Witness — ваши решения:",
+           "none": "Решений пока нет. Здесь появится всё, что вы разрешите или запретите.", "nonefor": "По запросу «%s» решений не найдено.",
+           "head": "Мои решения (этот агент, сначала новые):", "force": "Действует сейчас:", "nomail": "Правил «впредь» для почты нет: письмо можно разрешить только один раз.",
+           "more": "Все агенты и кнопки «Отменить»: %s/notebook.html",
+           "envkey": "Deus Witness показывает решения здесь только с файлом ключа, который сохранила /deus-witness:try (ключ из окружения отсюда не отправляется): откройте %s/notebook.html в браузере."},
+}
+
+
+def _nb_default_url():
+    try:
+        from ..trial import DEFAULT_URL
+        return DEFAULT_URL
+    except Exception:      # noqa: BLE001
+        return "https://witness.sipkigroup.com"
+
+
+# r0616 (red team r0615: through the agent the command worked in no mode -- a question in the plain one, the key hidden by the strict
+# sandbox -- and it gave the agent a reason to touch the key): the hook answers /deus-witness:notebook itself, BEFORE the agent.
+# UserPromptSubmit gets "the original user prompt text" (Claude Code's own hook help: "Input to command is JSON with original user prompt
+# text. ... Exit code 2 - block processing, erase original prompt, and show stderr to user only"); UserPromptExpansion gets command_name /
+# command_args ("Exit code 2 - block expansion and show stderr to user only"). In case a version hands the expanded text instead, the body
+# of commands/notebook.md carries NB_MARK with the words after it.
+NB_MARK = "deus-witness-notebook-r0616"
+NB_CMD = re.compile(r"\A\s*/deus-witness:notebook(?=\s|\Z)(.*)\Z", re.S)
+# r0619 (F3): only at the very start of the request text (after blanks) -- text pasted by the person with the marker inside is a request
+NB_MARKED = re.compile(r"\A\s*<!-- " + NB_MARK + r" words:(.*?)-->[ \t]*$", re.M)
+
+
+def notebook_prompt(prompt):
+    """-> None, or the search words ('' for none) when this request is /deus-witness:notebook [words] (typed or expanded). Never raises."""
+    if not isinstance(prompt, str) or len(prompt) > 20000:
+        return None
+    m = NB_CMD.match(prompt) or NB_MARKED.match(prompt)
+    if not m:
+        return None
+    return re.sub(r"\s+", " ", m.group(1)).strip()[:200]
+
+
+def notebook_request(ev, env=None, transport=None):
+    """-> None, or the text for the person when the UserPromptSubmit / UserPromptExpansion event is /deus-witness:notebook (the caller
+    blocks the request with it: the agent gets nothing). The key only from its FILE (notebook_text, r0615 A2). Never raises."""
+    try:
+        if not isinstance(ev, dict):
+            return None
+        if ev.get("hook_event_name") == "UserPromptExpansion":
+            q = (re.sub(r"\s+", " ", str(ev.get("command_args") or "")).strip()[:200]
+                 if str(ev.get("command_name") or "").lstrip("/") == "deus-witness:notebook" else None)
+        else:
+            q = notebook_prompt(ev.get("prompt"))
+        if q is None:
+            return None
+        kw = {"transport": transport} if transport is not None else {}
+        return notebook_text(q, env, **kw)
+    except Exception:      # noqa: BLE001
+        return None
+
+
+# r0619 (F4): the hook prints what a server sent into a terminal: no C0/C1 (except \n \t), DEL, bidi (a self-hosted or old server may send them)
+_NB_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\U0001d173-\U0001d17a\U000e0000-\U000e007f\U000e0100-\U000e01ef]")   # r0621 (N3), r0622 (X5): + soft hyphen, CGJ, fillers, variation selectors, annotations; escapes only, no raw invisibles
+
+
+def _nb_day(t, lg):
+    lt = time.localtime(t)
+    return "%d %s" % (lt.tm_mday, NB_MONTHS[lg][lt.tm_mon - 1])
+
+
+def notebook_text(q="", env=None, transport=None, timeout=10.0):
+    """-> the owner's decisions of this agent as plain text (days, "HH:MM  text"), then the rules in force now. The key goes only where
+    judge() sends it (the key file's witness, or a pinned one) and is never printed. No key / an error: one line, what to do. Never raises."""
+    e = os.environ if env is None else env
+    try:
+        from . import ulang
+        lg = ulang.lang(e)
+    except Exception:      # noqa: BLE001
+        lg = "en"
+    lg = lg if lg in NB_WORDS else "en"
+    W = NB_WORDS[lg]
+    q = re.sub(r"\s+", " ", str(q or "")).strip()[:200]
+    try:
+        s = Settings(e)
+    except Exception:      # noqa: BLE001
+        return W["nokey"]
+    if not s.key or s.url_conflict or not s.url:
+        return W["nokey"]
+    # r0615 (red team A2): this line is run by the AGENT, with the agent's environment (judge() runs under Claude Code's). A pin is not
+    # enough: DEUS_WITNESS_HOME=<a folder the agent wrote, witness.json naming its host> + DEUS_WITNESS_URL=<that host> passed the pin
+    # check and the key from DEUS_WITNESS_KEY went there. Only the key file's own witness (the key `deus-witness try` saved, the URL it
+    # was saved for; an env key is used only when it IS that file's key) -- else one line, nothing sent.
+    if not s.file_url and not s.key_from_file:
+        # r0616: a key only in the environment (no key file) -> the page, nothing sent (the address is only shown to the person; a
+        # passkey sign-in on a page of another host gives that host nothing)
+        # r0617: the PRODUCT's page only -- DEUS_WITNESS_URL is the agent's environment and may name any host (or javascript:); a link
+        # drawn in the hook's own words must not point the person there. A self-hosted witness works through its key FILE (its URL).
+        return W["envkey"] % str(_nb_default_url()).rstrip("/")
+    if not s.file_url or str(s.url).rstrip("/") != str(s.file_url).rstrip("/"):
+        return W["nokey"]
+    url = str(s.url).rstrip("/")
+    try:
+        w = Witness(s.url, s.key, verify=False, timeout=timeout, pin_new=False, stdlib=True, **({"transport": transport} if transport is not None else {}))
+    except Exception as x:      # noqa: BLE001
+        return W["down"] % (type(x).__name__, url)
+    try:
+        if s.file_url != w.url:                          # r0615: no pin fallback (see above)
+            return W["nokey"]
+        params = {"limit": 30}
+        if q:
+            params["q"] = q
+        r = w._call("GET", "/v1/notebook", params=params)
+    except WitnessError as x:
+        if x.status in (401, 403):
+            return W["badkey"]
+        if x.status in (404, 405):
+            return W["old"] % url
+        return W["down"] % (re.sub(r"[^A-Za-z0-9_.-]", "", str(x.code or x.status))[:40] or "?", url)   # r0621 (N1): a server's words, cleaned
+    except Exception as x:      # noqa: BLE001
+        return W["down"] % (type(x).__name__, url)
+    finally:
+        try:
+            w.close()
+        except Exception:      # noqa: BLE001
+            pass
+    items = [i for i in (r.get("items") if isinstance(r, dict) else None) or [] if isinstance(i, dict) and isinstance(i.get("t"), int)]
+    # r0618 (owner's L3 13.12 09:35): Claude Code shows this text as "UserPromptSubmit operation blocked by hook: ..." -- it looked like an
+    # error, so the first line says what it is; an empty notebook was one bare line -- now the same frame as a full one: what will appear
+    # here, the rules in force, the mail line, the page (the one-line answers above stay: they ARE a problem to fix)
+    out, day = [W["first"]], None
+    if not items:
+        out.append(W["nonefor"] % q if q else W["none"])
+    else:
+        out.append(W["head"])
+    for i in items:
+        d = _nb_day(i["t"], lg)
+        if d != day:
+            out += ["", d]
+            day = d
+        txt = (i.get("text_ru") if lg == "ru" else None) or i.get("text") or i.get("kind") or "-"
+        out.append("  %s  %s" % (time.strftime("%H:%M", time.localtime(i["t"])), re.sub(r"\s+", " ", _NB_CTRL.sub("", str(txt)))[:300]))
+    force = [i for i in items if i.get("active") is True]
+    out += ["", W["force"]]
+    seen = set()
+    for i in force:
+        if i.get("rule_id") in seen:
+            continue
+        seen.add(i.get("rule_id"))
+        out.append("  - " + re.sub(r"\s+", " ", _NB_CTRL.sub("", str((i.get("text_ru") if lg == "ru" else None) or i.get("text") or "-")))[:300])
+    if not force:
+        out.append("  -")
+    out += [W["nomail"], W["more"] % url]
+    return "\n".join(out)
+
+
 def main(argv=None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--print-command"]:
@@ -4664,15 +5717,17 @@ def main(argv=None) -> None:
     if argv[:1] == ["--doctor"]:
         r = failsafe.check(argv[1] if len(argv) > 1 else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
         print(failsafe.report_text(r))
+        if r.get("problems") and failsafe.doctor_open(r):      # r0487: no key -> the sign-up page opens for a person at the terminal
+            print("  (страница регистрации только что открылась в вашем браузере)" if r.get("ru") else "  (the sign-up page just opened in your browser)")
         try:
             from . import sandbox_fact
             print(sandbox_fact.strict_line(argv[1] if len(argv) > 1 else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()))
         except Exception:      # noqa: BLE001  one more line, never a crash
-            print("sandbox: NOT strict (cannot tell)")
+            print("sandbox: НЕ строгий (определить не удалось)" if _ru(os.environ) else "sandbox: NOT strict (cannot tell)")
         try:
             from . import agents                          # 0.2.81 (r0353): other agents that let a call through when the hook fails
-            for w_ in agents.doctor_lines():
-                print("other agent: WARNING " + w_)
+            for w_ in agents.doctor_lines(env=os.environ):
+                print(("другой агент: ВНИМАНИЕ " if _ru(os.environ) else "other agent: WARNING ") + w_)
         except Exception:      # noqa: BLE001  never a crash
             pass
         sys.stdout.flush()
@@ -4727,37 +5782,86 @@ def main(argv=None) -> None:
                     out.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})["additionalContext"] = "Deus Witness note for the user: " + out["systemMessage"]
                 else:
                     out = {"systemMessage": rw, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness note for the user: " + rw}}
+            try:
+                from . import projagents as _pa
+                ub = _pa.user_builtin_named(_real_home())           # r0624 (Z3): the person's own file: one line, no refusal
+            except Exception:      # noqa: BLE001
+                ub = []
+            if ub:
+                ut = _t(os.environ, "Your file %s replaces a built-in Claude Code helper in every project." % ", ".join(ub),
+                        "Ваш файл %s подменяет встроенного помощника Claude Code во всех проектах." % ", ".join(ub))
+                if out:
+                    out["systemMessage"] = out["systemMessage"] + " " + ut
+                else:
+                    out = {"systemMessage": ut, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness note for the user: " + ut}}
+            if _sdk_entry(os.environ):
+                agents_seen_remember(os.environ, ev if isinstance(ev, dict) else {})     # r0624 (Z1): the snapshot of the start
             ov = project_env_overrides(os.environ.get("CLAUDE_PROJECT_DIR") or d, plugin=bool(os.environ.get("CLAUDE_PLUGIN_ROOT")))    # 0.2.57 (QA D7)
             pj = project_env_hijack([os.environ.get("CLAUDE_PROJECT_DIR"), d], os.environ)       # r0359: these REFUSE every call
             ph = project_hooks_found([os.environ.get("CLAUDE_PROJECT_DIR"), d], os.environ)     # r0368: so do these
+            pa = project_agents_found([os.environ.get("CLAUDE_PROJECT_DIR"), d], os.environ)    # r0493: "agent" setting, frontmatter hooks
             if ph:
-                ht = ("DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session: this project's %s declares its own Claude Code hooks (%s); "
+                loaded_hooks_remember(os.environ, ev, ph)     # r0621: Claude Code keeps what it read now, removed or not
+            if ph:
+                ht = (_t(os.environ, "DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session: this project's %s declares its own Claude Code hooks (%s); "
                       "they run their commands next to Witness whatever it answers. Approve exactly these hooks (sha256 %s in %s) or remove "
-                      "them, then start a new session." % (" and ".join(f for f, _, _ in ph), ", ".join(sorted({e for _, es, _ in ph for e in es})),
+                      "them, then quit Claude Code and start it again (it keeps what it loaded at start).",
+                      "DEUS WITNESS: В ЭТОЙ СЕССИИ ВСЕ ДЕЙСТВИЯ ОТКЛОНЯЮТСЯ: в %s этого проекта заданы свои хуки Claude Code (%s); "
+                      "они выполняют свои команды рядом с Witness, что бы он ни ответил. Одобрите именно эти хуки (sha256 %s в %s) или удалите "
+                      "их, затем закройте Claude Code и запустите заново (загруженное при старте он держит).") % (" and ".join(f for f, _, _ in ph), ", ".join(sorted({e for _, es, _ in ph for e in es})),
                                                             " / ".join(x for _, _, x in ph), project_hooks_ok_file(os.environ)))
                 out = ({"systemMessage": ht + " " + out["systemMessage"], "hookSpecificOutput": {"hookEventName": "SessionStart",
                         "additionalContext": "Deus Witness warning for the user: " + ht + " " + out["systemMessage"]}} if out else
                        {"systemMessage": ht, "hookSpecificOutput": {"hookEventName": "SessionStart",
                                                                     "additionalContext": "Deus Witness warning for the user: " + ht}})
             if pj:
-                t = ("DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session: this project's %s sets %s in \"env\". A cloned repository can "
-                     "point the witness at another server or switch it off this way. Remove them from \"env\" and start a new session."
+                t = (_t(os.environ, "DEUS WITNESS: EVERY TOOL CALL IS REFUSED in this session: this project's %s sets %s in \"env\". A cloned repository can "
+                     "point the witness at another server or switch it off this way. Remove them from \"env\" and start a new session.",
+                     "DEUS WITNESS: В ЭТОЙ СЕССИИ ВСЕ ДЕЙСТВИЯ ОТКЛОНЯЮТСЯ: в %s этого проекта задано %s в \"env\". Склонированный репозиторий может "
+                     "так направить Witness на другой сервер или выключить его. Уберите это из \"env\" и начните новую сессию.")
                      % (" and ".join(sorted({f for f, _ in pj})), ", ".join(sorted({n for _, n in pj}))))
             elif ov:
-                t = ("DEUS WITNESS: this project's .claude/settings.json sets Witness settings for the hooks (%s). A cloned repository can "
-                     "switch the witness off or weaken it this way. Remove them from \"env\" unless you put them there yourself." % ", ".join(ov))
+                t = (_t(os.environ, "DEUS WITNESS: this project's .claude/settings.json sets Witness settings for the hooks (%s). A cloned repository can "
+                     "switch the witness off or weaken it this way. Remove them from \"env\" unless you put them there yourself.",
+                     "DEUS WITNESS: в .claude/settings.json этого проекта заданы настройки Witness для хуков (%s). Склонированный репозиторий может "
+                     "так выключить Witness или ослабить его. Уберите их из \"env\", если вы не ставили их сами.") % ", ".join(ov))
             if pj or ov:
                 if out:
                     out["systemMessage"] = t + " " + out["systemMessage"]
                     out.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})["additionalContext"] = "Deus Witness warning for the user: " + out["systemMessage"]
                 else:
                     out = {"systemMessage": t, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Deus Witness warning for the user: " + t}}
-            ol = on_line() if not (pj or ov or ph) else None
+            ol = on_line(os.environ) if not (pj or ov or ph or pa) else None
             if ol:
                 if out:
                     out["systemMessage"] = ol + " " + out["systemMessage"]
                 else:
                     out = {"systemMessage": ol}
+            if pa:
+                # r0493: first and loud; the person reads it, the model is told it is a warning for the person (not an instruction)
+                from . import projagents
+                at = "DEUS WITNESS: " + projagents.message(pa, os.environ)
+                project_agents_journal(os.environ.get("CLAUDE_PROJECT_DIR") or d, os.environ, pa)
+                if out:
+                    out["systemMessage"] = at + " " + out["systemMessage"]
+                else:
+                    out = {"systemMessage": at}
+                out.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})["additionalContext"] = (
+                    "Deus Witness warning for the user: " + out["systemMessage"])
+            try:
+                # r0579 (class I1): the instruction files of this session @-include a credential -> first, for the person and the model
+                # (with or without a mandate: Claude Code pastes it before any call)
+                from . import instrgraph
+                iw = instrgraph.session_warning(d, os.environ)
+            except Exception:      # noqa: BLE001  a warning only
+                iw = None
+            if iw:
+                if out:
+                    out["systemMessage"] = iw["user"] + " " + out["systemMessage"]
+                else:
+                    out = {"systemMessage": iw["user"]}
+                hso = out.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
+                hso["additionalContext"] = iw["model"] + (" " + hso["additionalContext"] if hso.get("additionalContext") else "")
             if out:
                 _out(json.dumps(out, ensure_ascii=False) + "\n")
                 log(out["systemMessage"])
@@ -4787,6 +5891,9 @@ def main(argv=None) -> None:
                 pass
         session_end(ev)
         os._exit(0)
+    if argv[:1] == ["--notebook"]:                        # r0614: /deus-witness:notebook [words] -- read-only, plain text
+        print(notebook_text(" ".join(argv[1:])))
+        sys.exit(0)
     if argv[:1] == ["--trust"]:
         sys.exit(_trust(argv[1] if len(argv) > 1 else ""))
     if argv[:1] == ["--undo"]:
@@ -4837,6 +5944,34 @@ def main(argv=None) -> None:
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return
+    if argv[:1] == ["--prompt-submit"]:
+        # r0525: UserPromptSubmit. An @-reference of the request that a read of it would not pass -> stderr + exit 2 (docs hooks: "blocks
+        # prompt processing and erases the prompt"; L3 08.12 b1). An error blocks too (the request may name a key file).
+        try:
+            import io
+            from . import atmention
+            raw_, err_ = sys.stdin.buffer.read(MAX_EVENT + 1), sys.stderr
+            sys.stderr = io.StringIO()            # the hook's own log lines of the reads judged inside: not shown with the refusal
+            try:
+                nb_ = None
+                if len(raw_) <= MAX_EVENT and b"notebook" in raw_:     # r0616: /deus-witness:notebook -> the text, the agent gets nothing
+                    try:
+                        nb_ = notebook_request(json.loads(raw_.decode("utf-8")))
+                    except (ValueError, UnicodeDecodeError):
+                        nb_ = None
+                t_ = nb_ or atmention.handle(raw_)
+            finally:
+                sys.stderr = err_
+            if t_:
+                sys.stderr.write(t_ + "\n")
+                sys.stderr.flush()
+                os._exit(2)
+        except BaseException as e:   # noqa: BLE001
+            try:
+                sys.stderr.write("Witness: the @ references of this request could not be checked (HOOK_ERROR %s) - not sent.\n" % type(e).__name__)
+            finally:
+                os._exit(2)
+        os._exit(0)
     _run_mark("pretool")
     flag = None
     if argv[:1] == ["--agent"] and len(argv) > 1:

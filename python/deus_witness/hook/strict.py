@@ -30,8 +30,9 @@ from the second session after the key was saved, at most once in 7 days, never a
 2.1.323, fake key in a scratch folder): the Read tool does NOT honour sandbox.filesystem.denyRead (it read a file the sandbox denied to
 `cat`), a Read deny rule does stop it -- and Claude Code applies that rule to sandboxed commands too, so it adds nothing commands could
 read before (every path below is already in denyRead). `--undo-strict` takes out exactly these rules (READ_DENY minus the ones the
-backup had) and keeps any rule the person added since; the rest of the file comes back from the backup as before. No rule for the
-project's .env: it would also close .env to sandboxed commands (L3 above) and break tests that load it.
+backup had) and keeps any rule the person added since; the rest of the file comes back from the backup as before. No Read rule for
+the project's .env (it would also close .env to sandboxed commands and break tests that load it); denyRead does close the project's
+.env files since r0528 (root) and r0606 (nested: project_env_files), at the same price for tests that load them.
 r0268 (13.11): Linux and WSL2. Claude Code's sandbox there is bubblewrap + socat + its seccomp filter (no AF_UNIX sockets); L3 13.11 on
 Azure (Debian 12, Claude Code 2.1.323) gave the same four properties as Seatbelt (writes only in the project and /tmp/claude-<uid>,
 ~/.ssh closed, network only to the listed hosts, python / git work) and "Seccomp: 2" + EPERM on socket(AF_UNIX) inside. --setup-strict
@@ -158,6 +159,33 @@ def hide_names(env=None) -> list:
     return HIDE_ENV + extra[:32]
 
 
+def project_env_files(env=None) -> list:
+    """r0528 (adversary No. 17, 8): the project's .env / .env.* files (absolute paths, the regular files the hook's sandbox_fact lists),
+    so quiet mode covers them: a readable .env made the hook's fact "not strict" and the person got the sandbox's breakage (no network,
+    no ssh) without the quiet. Claude Code applies a denyRead entry that names a regular file (its own words, in the 2.1 binary: "a
+    denyRead entry or credential mask naming a path that is not a regular file (a fifo, socket or device node) cannot be applied on it")
+    and resolves an absolute path in user settings as it is (sandbox_fact._expand; a relative one goes to ~/.claude). Exact paths, not a
+    glob: "Glob patterns ... may be ignored by the sandbox ... add the exact paths" (same binary, for denyWrite; globs in denyRead are
+    expanded on Linux only). The project is the session's (CLAUDE_PROJECT_DIR); a .env made later, or another project's, is not covered:
+    the hook's fact then says not strict and Witness asks as in the plain mode (fail closed).
+    r0606 (sovet/12-stena-env-paketov-1212.md): the WHOLE project's (sandbox_fact.project_env_files: nested packages/*/.env too, the
+    dependency and VCS trees skipped), each by its path, by the project's real path and by its own real path (a link); no silent cut:
+    the walk that reached a bound writes what it found and the hook's fact carries the doubt sandbox_fact.ENV_CUT (not strict)."""
+    e = env if env is not None else os.environ
+    pr = e.get("CLAUDE_PROJECT_DIR") if isinstance(e, dict) or hasattr(e, "get") else None
+    if not isinstance(pr, str) or not os.path.isabs(pr) or not os.path.isdir(pr):
+        return []
+    found, _done = sandbox_fact.project_env_files(pr)
+    rp = os.path.realpath(pr)
+    out = []
+    for p in found:
+        rel = os.path.relpath(p, pr)
+        for q in (p, os.path.join(rp, rel), os.path.realpath(p)):
+            if os.path.isfile(q) and q not in out:
+                out.append(q)
+    return out
+
+
 def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, homes=None, tmp_run=None) -> dict:
     """The user settings with quiet mode. hosts: names to ADD to allowedDomains (the offer passes DEFAULT_HOSTS); the narrow names the
     person already listed are kept, a wide one is dropped. plat (r0268): darwin | linux | wsl2 -- the paths of that system; weaker: Linux
@@ -192,7 +220,7 @@ def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, 
         # (sandbox_fact.only_darwin_temp). Not found (getconf failed): nothing is written, mktemp -d -p "$TMPDIR" works (said in the offer).
         fs["allowWrite"] = [dt_]
     deny = [x for x in (fs.get("denyRead") or []) if isinstance(x, str)]
-    want = deny_list(plat, homes)
+    want = deny_list(plat, homes) + project_env_files(env)
     fs["denyRead"] = deny + [x for x in want if x not in deny]
     srcs = CRED_SOURCES_LINUX + WIN_SECRETS if plat in LINUX_FAMILY else CRED_SOURCES
     fs["allowRead"] = [x for x in (fs.get("allowRead") or []) if isinstance(x, str) and not any(x.rstrip("/").endswith(s) for s in SECRETS)

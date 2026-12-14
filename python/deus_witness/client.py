@@ -48,7 +48,7 @@ ALG_EDDSA = -8
 # e.g. a future ML-DSA-65 key) is ALG_UNSUPPORTED -- "cannot check", never accepted, never a crash.
 SIG_ALGS = {32: (ALG_EDDSA,)}
 H_ALG, H_KID, H_TYP = 1, 4, 16
-AGENT_PATHS = ("/v1/actions", "/v1/catalog", "/v1/coverage", "/v1/hook/", "/v1/salt", "/v1/exec/")     # paths that carry the agent key (r0423: + /v1/exec/)
+AGENT_PATHS = ("/v1/actions", "/v1/catalog", "/v1/coverage", "/v1/hook/", "/v1/salt", "/v1/exec/", "/v1/notebook")     # paths that carry the agent key (r0423: + /v1/exec/; r0614: + /v1/notebook)
 
 
 class WitnessError(Exception):

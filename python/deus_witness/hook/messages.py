@@ -17,3 +17,21 @@ LOCAL = {
     "REQUEST_MISMATCH": ("deny", "the receipt is for a different call than the one being run"),
     "HOOK_ERROR": ("deny", "the hook failed; the call does not run (fail-closed)"),
 }
+
+
+# r0543: the same hints for a person whose account language is Russian (hook.ulang); the codes stay Latin names
+LOCAL_RU = {
+    "RESERVED_KEY": "во входных данных инструмента есть зарезервированный ключ `_witness`",
+    "EVENT_MALFORMED": "Claude Code прислал событие, которое хук не может прочитать",
+    "EVENT_TOO_LARGE": "вызов инструмента слишком большой, чтобы его оценить",
+    "WITNESS_NOT_CONFIGURED": "у хука нет ключа агента (задайте DEUS_WITNESS_KEY)",
+    "WITNESS_UNAVAILABLE": "сервер Witness недоступен; без него действие не выполняется",
+    "WITNESS_TIMEOUT": "сервер Witness не ответил вовремя; без него действие не выполняется",
+    "WITNESS_BUSY": "сервер Witness сейчас занят (слишком много одновременных вызовов этого агента или сервер переполнен); ничего не выполнялось, сам Witness в порядке: повторите тот же вызов через несколько секунд",
+    "WITNESS_QUOTA": "дневной лимит этого аккаунта на сервере Witness исчерпан (в тексте сказано, когда он освободится); ничего не выполнялось: чтение файлов проекта по-прежнему работает, скажите об этом пользователю",
+    "WITNESS_KEY_CHANGED": "ключ сервера Witness не тот, что закреплён на этом компьютере",
+    "TRIAL_NOT_CLAIMED": "у этого пробного аккаунта ещё нет ключа доступа (ничего не выполнялось): откройте страницу пробы через `/deus-witness:try` или `uvx --from deus-witness deus-witness try` (или по показанной ссылке), коснитесь ключа доступа и повторите просьбу",
+    "TRIAL_REPLACED": "более новый `try` (/deus-witness:try или uvx --from deus-witness deus-witness try) заменил пробный аккаунт, в котором ждал этот вызов (того аккаунта больше нет, ничего не выполнялось): повторите тот же вызов, он пойдёт в новый пробный аккаунт",
+    "REQUEST_MISMATCH": "квитанция выдана на другой вызов, чем тот, который выполняется",
+    "HOOK_ERROR": "хук дал сбой; действие не выполняется (безопасный отказ)",
+}

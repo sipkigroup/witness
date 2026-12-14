@@ -48,7 +48,7 @@ SENT = ("the tool name and the full input of every call the hook sees (shell com
         "of git settings that start programs",
         "for shell commands: a summary of your Claude Code sandbox settings, your permission mode, and the NAMES (never the values) of "
         ".env files and token-like environment variables",
-        "the full list: https://github.com/sipkigroup/witness/blob/main/docs/data.md")
+        "the full list: {data}")          # r0487: links.data(url) (docs/data.md as a page on the witness), was a GitHub link
 
 
 def key_dirs(env=None) -> list:
@@ -145,10 +145,27 @@ _TRY_LINE = re.compile(r"(?:uvx(?: --quiet)? --from (?:\"deus-witness==[0-9][0-9
                        r"deus-witness try")
 
 
+# r0552 (rehearsal 09.12, step 1: 2 of 2 interactive, 1 of 7 `-p`): the model writes `deus-witness try 2>&1 || echo "__RC=$?"` or
+# `command -v deus-witness && deus-witness try` and got "every tool call is BLOCKED" with advice to run the same thing again -- a circle.
+# Harmless words around the line by a closed grammar (no other program, no variable but $?, no command substitution, no file written):
+# a `command -v deus-witness` check before it; redirections to /dev/null or between stdout/stderr after it; one `echo` of plain words
+# after `||` / `;` / `&&`. r0571: separators are [ \t] only and any line with \n / \r is not a try line. The grammar is the plugin's DW_TRY_RX (scripts/deus-witness-hook.sh) too; tests hold them equal.
+_RDR = r"(?:[ \t]+(?:2>&1|1>&2|>/dev/null|1>/dev/null|2>/dev/null|&>/dev/null))*"
+_WORD = r"(?:'[^']*'|\"(?:[^\"\\`$]|\$\?)*\"|[A-Za-z0-9_=:.,/@%+-]+)"
+TRY_RX = (r"(?:command -v deus-witness" + _RDR + r"[ \t]*&&[ \t]*)?" + _TRY_LINE.pattern + _RDR
+          + r"(?:[ \t]*(?:\|\||;|&&)[ \t]*echo(?:[ \t]+" + _WORD + r")*" + _RDR + r")?")
+_TRY_LINE_X = re.compile(TRY_RX)
+
+
 def is_try_line(cmd) -> bool:
-    """True for exactly `deus-witness try` or `uvx [--quiet] --from deus-witness[==X] deus-witness try` (no other words: no --force,
-    --url, nothing after)."""
-    return isinstance(cmd, str) and _TRY_LINE.fullmatch(cmd.strip()) is not None
+    """True for `deus-witness try` or `uvx [--quiet] --from deus-witness[==X] deus-witness try` (no other words of `try`: no --force,
+    --url), alone or with the harmless words of TRY_RX around it (r0552)."""
+    if not isinstance(cmd, str):
+        return False
+    c = cmd.strip()
+    if "\n" in c or "\r" in c:       # r0571: a second line is a second command (r0552 regression)
+        return False
+    return _TRY_LINE_X.fullmatch(c) is not None
 
 
 def _mark_try(env, project) -> None:
@@ -585,7 +602,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
     # N4 (27.10): what the hook sends is said once there is an account to send it to
     print("Deus Witness trial. The hook will send to %s:" % url, file=out)
     for s in SENT:
-        print("  - " + s, file=out)
+        print("  - " + s.replace("{data}", links.data(url)), file=out)
     print("  Privacy: %s/privacy.html   What is checked: %s/dl/docs/coverage.html" % (url, url), file=out)
     link = j["claim_url"]
     opened = shown = False if o.no_browser else _open_browser(link, opener)

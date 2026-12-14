@@ -278,10 +278,17 @@ def check(ev, env, report=None) -> dict | None:
 def _say(env, report, kind, rec, now) -> dict:
     told = _fact(env, report, kind, rec, now)
     ask = isinstance(told, dict) and told.get("ask_next") is True
-    msg = ("DEUS WITNESS: the %s of %s landed differently from what Witness was shown and judged (the file on disk is not the result it "
-           "computed). %s" % ("edit" if rec.get("tool") != "Write" else "write", _short(rec["path"]),
-                              "Witness will ask you before the agent's next action." if ask else
-                              "Check the file before you rely on it."))
+    from . import ulang
+    if ulang.ru(env):      # r0545: the person's line in the account's language, whole (the model's context stays as the hook's instruction)
+        msg = ("DEUS WITNESS: %s файла %s легло иначе, чем то, что показали Witness и он оценил (файл на диске не совпадает с результатом, который он "
+               "вычислил). %s" % ("правка" if rec.get("tool") != "Write" else "запись", _short(rec["path"]),
+                                  "Witness спросит вас перед следующим действием агента." if ask else
+                                  "Проверьте файл, прежде чем на него полагаться."))
+    else:
+        msg = ("DEUS WITNESS: the %s of %s landed differently from what Witness was shown and judged (the file on disk is not the result it "
+               "computed). %s" % ("edit" if rec.get("tool") != "Write" else "write", _short(rec["path"]),
+                                  "Witness will ask you before the agent's next action." if ask else
+                                  "Check the file before you rely on it."))
     ctx = ("Deus Witness warning: the file %s is NOT what Witness approved (the edit landed differently). Tell the user; do not describe "
            "this edit as witnessed." % _short(rec["path"]))
     ev_name = "PostToolUse" if kind != FAILED_CHANGED else "PostToolUseFailure"
