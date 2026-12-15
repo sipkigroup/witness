@@ -10,9 +10,9 @@
 #   deus-witness-hook.sh --session-end     SessionEnd: tells the witness the session ended (r0414e: its silence watch then says nothing)
 #
 # Where the client comes from, in this order:
-#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.107"; Python 3.10+ in a venv OUTSIDE the project: one found inside
+#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.108"; Python 3.10+ in a venv OUTSIDE the project: one found inside
 #      the project, as found or resolved, is not used - the agent may write there)
-#   2. `uvx --from "deus-witness==0.2.107" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
+#   2. `uvx --from "deus-witness==0.2.108" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
 #
 # The agent key: DEUS_WITNESS_KEY, else the key file `deus-witness try` saved (0.2.65: the plugin has no settings screen any more; a value
 # saved by an older plugin's "Configure" screen, CLAUDE_PLUGIN_OPTION_AGENT_KEY, is still read)
@@ -114,9 +114,11 @@ if dw_proj_sets PATH; then
 fi
 dw_proj_sets CLAUDE_CODE_EXECPATH && unset CLAUDE_CODE_EXECPATH      # only the version check below runs it: the project's is ignored
 
-SPEC="deus-witness==0.2.107"
+SPEC="deus-witness==0.2.108"
 SIGNUP="https://witness.sipkigroup.com/signup.html"
-TRY="/deus-witness:try (or in your terminal: uvx --from \"deus-witness==0.2.107\" deus-witness try)"
+# r0650 (PUT-NOVICHKA-SPEKA-1512 No. 11): every "not set up / no client / no key" text names the SAME one line as the home page
+ONELINE='/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"'
+TRY="in your terminal, in the project folder: $ONELINE (or /deus-witness:try in Claude Code)"
 
 # 0.2.65 (L3 Linux 13.11: the "Configure Deus Witness" screen after install left new users guessing): no userConfig in plugin.json.
 # Settings come from the environment (DEUS_WITNESS_KEY, DEUS_WITNESS_URL, DEUS_WITNESS_STRICT); options an older plugin saved still count.
@@ -292,7 +294,7 @@ elif [ -n "$dropped" ]; then
   done
 fi
 if [ ${#runner[@]} -eq 0 ] && command -v uvx >/dev/null 2>&1; then
-  runner=(uvx --no-config --quiet --from "deus-witness==0.2.107" deus-witness-hook)   # literal pin: the directory validator must see it
+  runner=(uvx --no-config --quiet --from "deus-witness==0.2.108" deus-witness-hook)   # literal pin: the directory validator must see it
 fi
 INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or resolves there), where the agent may write, so it is not used. Install uv (https://docs.astral.sh/uv/), or install the client outside the project (a venv elsewhere)"
 
@@ -315,7 +317,7 @@ say_session() {   # $1 = message for the user at session start; $2 = what the mo
 }
 # 0.2.64 (r0266): the first session after `/plugin install` says, as its first line, how to start; the hook never runs `try` itself, and
 # the model is told not to either (setting up is the person's step: it opens a page that asks for their passkey).
-UNSET_LINE="Deus Witness is not set up: run /deus-witness:try"
+UNSET_LINE="Deus Witness is not set up: in your terminal, in the project folder: $ONELINE"
 UNSET_CTX="Deus Witness plugin: not set up yet, so tool calls are not witnessed. The user can set it up with /deus-witness:try (a trial account, two passkey touches in their browser). Do NOT run /deus-witness:try or deus-witness try yourself unless the user asks for it; mention it once if the user asks about Witness or safety."
 
 deny() {          # $1 = reason; a PreToolUse deny on stdout, exit 0
@@ -330,7 +332,7 @@ preflight() {
   if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
     p="$p Note: $INPROJ_MSG."
   elif [ ${#runner[@]} -eq 0 ]; then
-    p="$p First install uv (https://docs.astral.sh/uv/): without it /deus-witness:try cannot run (or: pip install \"deus-witness==0.2.107\" with Python 3.10+ in a venv)."
+    p="$p No uv here: paste this in your terminal, in the project folder: $ONELINE (it installs uv and sets Witness up)."
   fi
   v="$("${CLAUDE_CODE_EXECPATH:-claude}" --version 2>/dev/null </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -n "$v" ]; then
@@ -367,7 +369,7 @@ if [ "$mode" = "--session-start" ]; then
     exit 0
   fi
   if [ ${#runner[@]} -eq 0 ]; then
-    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Install uv (https://docs.astral.sh/uv/) or: pip install \"deus-witness==0.2.107\" (Python 3.10+ in a venv)"
+    say_session "DEUS WITNESS plugin: the client is missing - every matched tool call is BLOCKED. Fix: in your terminal, in the project folder: $ONELINE"
     exit 0
   fi
   dw_exec "${runner[@]}" --session-start <<<"$ss_ev"
@@ -458,8 +460,8 @@ sid = re.sub(r"[^A-Za-z0-9_-]", "", str(ev.get("session_id") or "nosession"))[:8
 mark = os.path.join(tempfile.gettempdir(), "deus-witness-unset-%s-%d" % (sid, os.getuid() if hasattr(os, "getuid") else 0))
 if not os.path.exists(mark):
     open(mark, "w").close()
-    print(json.dumps({"systemMessage": "Deus Witness is not set up: run /deus-witness:try (until then this and the following tool calls are NOT witnessed)"}))
-' "$TRY" 2>/dev/null || cat >/dev/null
+    print(json.dumps({"systemMessage": "Deus Witness is not set up (this and the following tool calls are NOT witnessed). Set up: in your terminal, in the project folder: " + sys.argv[1]}))
+' "$ONELINE" 2>/dev/null || cat >/dev/null
   echo "[deus-witness] not set up (no agent key): call not witnessed" >&2
   exit 0
 fi
@@ -469,6 +471,27 @@ if [ ${#runner[@]} -eq 0 ] && [ -n "$inproj" ]; then
 fi
 if [ ${#runner[@]} -eq 0 ]; then
   cat >/dev/null
-  deny "Blocked by Deus Witness: the client is not installed. Install uv (https://docs.astral.sh/uv/) or run: pip install \"deus-witness==0.2.107\" (Python 3.10+ in a venv). To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
+  deny "Blocked by Deus Witness: the client is not installed. Fix: the user pastes in their own terminal, in the project folder: $ONELINE . To work without Witness, the user runs in their own terminal: claude plugin disable deus-witness@sipkigroup (back on: claude plugin enable deus-witness@sipkigroup)"
 fi
-dw_exec "${runner[@]}"
+# r0636 (sovet/USLOVIE4-63b0cef9-1412.md p.5): a client older than 0.2.107 does not know PreSkillShellCommand: it answers nothing and the
+# inline `!cmd` of a skill runs unchecked while the plugin looks as if it covered it. Refused here, loudly (exit 2), instead of silently.
+# hooks.json registers the same command for both events (a contract), so the event is read from the event itself; only a client found on
+# PATH is asked its version (uvx runs the pinned one). The event is given to the client as it came (a here-string: still `exec`).
+ev="$(cat)"
+case "$ev" in
+  *PreSkillShellCommand*)
+    if [ "$(printf '%s' "$ev" | python3 -I -c 'import json,sys
+try: print(json.loads(sys.stdin.read()).get("hook_event_name") or "")
+except Exception: print("")' 2>/dev/null)" = "PreSkillShellCommand" ] && [ "${runner[0]}" != "uvx" ] && [ "${runner[1]:-}" = "-I" ]; then
+      dw_cv="$("${runner[0]}" -I -c 'import importlib.metadata as m; print(m.version("deus-witness"))' 2>/dev/null </dev/null | head -1)"
+      case "$dw_cv" in
+        [0-9]*.[0-9]*.[0-9]*)
+          dw_old="$(python3 -I -c 'import re,sys; p=lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3]); print(1 if p(sys.argv[1]) < (0, 2, 107) else 0)' "$dw_cv" 2>/dev/null)"
+          if [ "$dw_old" = "1" ]; then
+            echo "Witness client $dw_cv is older than the plugin; inline skill commands are not checked — update: pip install -U deus-witness" >&2
+            exit 2
+          fi ;;
+      esac
+    fi ;;
+esac
+dw_exec "${runner[@]}" <<<"$ev"

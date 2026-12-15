@@ -8,7 +8,15 @@ offline, without us. The whole picture, with an 11-second demo: the [repository 
 
 ## Install
 
-Needs Claude Code 2.1.295+ and uv (`curl -LsSf https://astral.sh/uv/install.sh | sh`, then a new terminal). macOS, Linux, WSL.
+One line in a terminal, in your project's folder (macOS or Linux; on Windows use WSL; needs Claude Code 2.1.295+):
+
+```
+/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
+```
+
+It installs uv if you have none (no sudo), adds this plugin, makes a trial account and starts Claude Code with one trial question
+(the script is 40 lines: <https://witness.sipkigroup.com/go>). Claude Code already open, with uv
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`, then a new terminal):
 
 ```
 /plugin marketplace add sipkigroup/witness
@@ -16,7 +24,7 @@ Needs Claude Code 2.1.295+ and uv (`curl -LsSf https://astral.sh/uv/install.sh |
 /deus-witness:try
 ```
 
-The plugin runs `uvx --from deus-witness==0.2.107 deus-witness-hook` (a pinned PyPI package whose source is in this repository under
+The plugin runs `uvx --from deus-witness==0.2.108 deus-witness-hook` (a pinned PyPI package whose source is in this repository under
 `python/`). `try` makes a trial account and opens a page that asks for two passkey touches. Until you run `try` the plugin, by default,
 witnesses nothing (it says so when a session starts); after `try`, nothing runs until you touch the passkey. Fewer questions:
 `/deus-witness:quiet`. Details, SSH, an existing account, CI, MCP servers: [docs/install.md](../../docs/install.md);
@@ -35,9 +43,7 @@ your calls carry your agent key (`Authorization`). Not sent: your conversation (
 files the agent reads, the values of other environment variables. The plugin's `uvx` downloads the client from PyPI. What the witness
 keeps and for how long: <https://witness.sipkigroup.com/privacy.html>.
 
-Masked previews shrink to ~80 characters once the call is decided and to a hash after 30 days. An account lives while you use it and is
-erased 90 days after the last hook call or sign-in (a push warns you 14 days before); an unclaimed trial account whose hook never called
-is deleted after 7 days. Every field, and every request the client makes: [docs/data.md](../../docs/data.md).
+Masked previews shrink to ~80 characters once the call is decided and to a hash after 30 days. A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before. Every field, and every request the client makes: [docs/data.md](../../docs/data.md).
 
 ## Quiet mode changes your Claude Code settings
 
@@ -48,7 +54,7 @@ is limited to a short list of hosts (npm, PyPI, GitHub downloads; you add your o
 keychain and browser cookies are added to `sandbox.filesystem.denyRead`; the Witness key and GitHub / npm / PyPI token names are hidden
 from commands (`sandbox.credentials`); `permissions.deny` gets `Read(...)` rules for `~/.ssh`, `~/.aws` and the like; npm and uv caches move
 into Claude Code's temp folder (`env`); settings that weaken the sandbox are removed and wide host entries are dropped. The old file is
-kept next to it as `~/.claude/settings.json.bak-strict-<date>`, and `uvx --from "deus-witness==0.2.107" deus-witness-hook --undo-strict`
+kept next to it as `~/.claude/settings.json.bak-strict-<date>`, and `uvx --from "deus-witness==0.2.108" deus-witness-hook --undo-strict`
 (in your terminal) restores it. Quiet mode starts with your next Claude Code session. Without quiet mode the plugin writes no
 Claude Code setting. Line by line: [docs/quiet-mode.md](../../docs/quiet-mode.md).
 
@@ -71,7 +77,7 @@ Claude Code setting. Line by line: [docs/quiet-mode.md](../../docs/quiet-mode.md
 ## Turn it off / remove it
 
 Off for now: `claude plugin disable deus-witness@sipkigroup` in your own terminal, then restart Claude Code. Remove: undo quiet mode
-first if you turned it on (`uvx --from "deus-witness==0.2.107" deus-witness-hook --undo-strict`), then
+first if you turned it on (`uvx --from "deus-witness==0.2.108" deus-witness-hook --undo-strict`), then
 `claude plugin uninstall deus-witness@sipkigroup` and `claude plugin marketplace remove sipkigroup`;
 `rm -rf ~/.config/deus-witness` deletes the agent key.
 

@@ -8,23 +8,32 @@ Claude Code works on its own. Before the few things a sandbox cannot undo or con
 outside the sandbox, a file that starts itself later, an irreversible change in your project - Deus Witness asks you, in your browser or on
 your phone. One passkey touch answers; the answer is a signed receipt anyone can check offline, without us.
 
-## Install (3 lines in Claude Code)
+## Install (one line)
 
-Needs Claude Code 2.1.295+ and [uv](https://docs.astral.sh/uv/): `curl -LsSf https://astral.sh/uv/install.sh | sh`, then a new
-terminal. macOS, Linux, WSL.
+Paste it in a terminal, in your project's folder (macOS or Linux; on Windows use WSL; needs Claude Code 2.1.295+):
 
 ```
-/plugin marketplace add sipkigroup/witness
-/plugin install deus-witness@sipkigroup
-/deus-witness:try
+/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
 ```
 
-`try` makes a trial account (no sign-up form) and opens a page that asks for two passkey touches. Until then nothing runs: a call
-waits up to 45 s, then it is refused with `TRIAL_NOT_CLAIMED` and the link to that page. On a server or over SSH (no browser there):
+It installs [uv](https://docs.astral.sh/uv/) if you have none (no sudo), adds the Witness plugin to Claude Code, makes a free trial
+account (no sign-up form; two passkey touches on the page it opens), turns on the sandbox you leave ticked there and starts Claude Code
+with one trial question. Until those touches nothing runs: a call waits up to 45 s, then it is refused with `TRIAL_NOT_CLAIMED` and the
+link to that page. The script is 40 lines, read it first if you like: <https://witness.sipkigroup.com/go>.
+
+With uv already: `uvx deus-witness start`. Claude Code already open: `/plugin marketplace add sipkigroup/witness`,
+`/plugin install deus-witness@sipkigroup`, `/deus-witness:try`. On a server or over SSH (no browser there):
 `uvx --from deus-witness deus-witness try` in your own terminal prints the link. Fewer questions: `/deus-witness:quiet`
 ([quiet mode](docs/quiet-mode.md)). All install details: [docs/install.md](docs/install.md).
 
 Is the hosted witness up? Status page (kept off our server): <https://sipkigroup.github.io/witness-server/>.
+
+## Using Dictator? (Claude Code from Telegram)
+Dictator cannot add plugins from a chat, so set Witness up once on the Mac, in Terminal, in the project folder you give Dictator:
+```
+cd ~/your-project && /bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)" go --no-launch
+```
+A page opens on the Mac: press the button and touch Touch ID twice, then press "Get questions on your phone" there (if it says notifications are blocked, allow them for the site, or open the page on your phone). After that, write tasks to Dictator in Telegram as usual: a risky step waits for your touch, and until you answer, the agent tells Dictator it is waiting. Another project folder later: `cd` there and run `uvx --from deus-witness deus-witness try` (one touch).
 
 ## What you will see
 
@@ -57,7 +66,7 @@ attack probes let through. What these numbers do and do not show: [docs/measured
   working, project, home and temp directory paths (`$HOME`, so your user name), the Claude Code session id, file hashes and masked
   settings go to the hosted witness (Sipki LLC) or to one you run yourself; the plugin's `uvx` downloads the client from PyPI. Your
   conversation does not. Every field: [docs/data.md](docs/data.md).
-- **Trial account:** it lives while you use it (erased 90 days after the last hook call or sign-in; a push warns you 14 days before; an unclaimed one whose hook never called goes after 7 days). Right after you make an account Deus Witness offers recovery codes.
+- **Trial account:** A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before. Right after you make an account Deus Witness offers recovery codes.
 - **Few questions only in quiet mode.** Without it Deus Witness asks about most commands (our friction stand: ~40-110 questions on the
   first day instead of 0-6). Quiet mode needs Claude Code's strict sandbox: macOS; Linux and WSL2 after
   `sudo apt install bubblewrap socat` (not yet tested live on Linux and WSL2). Containers are not supported.
