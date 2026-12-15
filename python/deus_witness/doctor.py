@@ -298,8 +298,9 @@ def render(r: dict) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("doctor", "try", "run", "audit", "lock", "jail")
-USAGE = ("deus-witness audit [--json] [--project DIR]\n"
+SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail")
+USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plugin, account, sandbox, first question\n"
+         "       deus-witness audit [--json] [--project DIR]\n"
          "       deus-witness audit start | stop [--delete] | status | report [--days N] [--json] [--share FILE]\n"
          "       deus-witness try [--project DIR] [--no-browser] [--force]\n"
          "       deus-witness run [--] claude <args...>\n"
@@ -308,6 +309,9 @@ USAGE = ("deus-witness audit [--json] [--project DIR]\n"
          "       deus-witness doctor [--json] [--no-network] [--project DIR]\n"
          "       deus-witness [--url U] [--no-verify-aar] -- <upstream MCP server command...>")
 EPILOG_TEMPLATE = """commands:
+  start     NEW HERE? Start with this, in your project's folder: adds the Witness plugin to Claude Code, makes a trial account (two
+            passkey touches on the page it opens), turns on the sandbox you ticked there, starts Claude Code with one trial question
+            (see: deus-witness start --help)
   audit     how open is your Claude Code to the agent: grade A-F, what it can do without asking, how to close each (read only, no
             network, no account; --json for machines; exit code 0 always)
   audit start|stop|status|report
@@ -340,6 +344,14 @@ EPILOG = epilog()                              # the default service's text (kep
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="deus-witness", formatter_class=argparse.RawDescriptionHelpFormatter, usage=USAGE, epilog=epilog(links.configured_url()))
     sub = ap.add_subparsers(dest="cmd", required=True)
+    # r0649: the other subcommands are served by cli() before this parser runs; they are registered here only so that --help lists them all
+    for name, hlp in (("start", "NEW HERE? one command: plugin, trial account, sandbox, first question (start here)"),
+                      ("try", "make a trial account in one command (agent key saved locally, passkey touches in the browser)"),
+                      ("run", "run Claude Code in CI / cron and fail when the Witness hook did not run in it"),
+                      ("audit", "how open is your Claude Code: grade A-F, no account, no network (also: audit start|stop|status|report)"),
+                      ("lock", "pin the Witness hook with Claude Code managed settings (--print, --plan, --check)"),
+                      ("jail", "run the agent under its own OS account (--plan, --check, run -- <agent>)")):
+        sub.add_parser(name, help=hlp, add_help=False)
     d = sub.add_parser("doctor", help="where can the agent go around the witness (reads configs, changes nothing)")
     d.add_argument("--json", action="store_true")
     d.add_argument("--no-network", action="store_true", help="no network probes (no socket is opened)")
@@ -367,6 +379,9 @@ def cli() -> None:
     if argv[:1] == ["jail"]:                  # r0369: deus_witness/jail.py (--plan prints; run needs root, drops to the agent account)
         from .jail import main as jail_main
         sys.exit(jail_main(argv[1:]))
+    if argv[:1] == ["start"]:                 # r0650 (PUT-NOVICHKA-SPEKA-1512 No. 1, 12): deus_witness/start.py
+        from .start import run as start_run
+        sys.exit(start_run(argv[1:]))
     if argv[:1] == ["try"]:                   # 0.2.28: deus_witness/trial.py
         from .trial import run as trial_run
         sys.exit(trial_run(argv[1:]))

@@ -410,7 +410,28 @@ def serve(stdin=None, stdout=None, env=None):
         stdout.flush()
 
 
-def main():
+HELP = """usage: deus-witness-exec            (a stdio MCP server; Claude Code starts it, you do not run it by hand)
+
+The Witness executor: runs, OUTSIDE Claude Code's sandbox, ONE thing - a command you approved once with a passkey. It takes only a
+receipt (the request id of that approval), never the command text of the agent, and refuses when anything differs from what you signed.
+
+Off by default: without DEUS_WITNESS_EXEC_OUTSIDE=1 in its environment it lists no tool. On, it has one tool, witness_execute.
+It also needs the agent key (DEUS_WITNESS_KEY, or the key file `deus-witness try` saved) and DEUS_WITNESS_URL for a self-hosted witness.
+
+Example (an MCP client config, e.g. .mcp.json):
+  {"mcpServers": {"witness-exec": {"command": "deus-witness-exec", "env": {"DEUS_WITNESS_EXEC_OUTSIDE": "1"}}}}
+or with uv: "command": "uvx", "args": ["--from", "deus-witness", "deus-witness-exec"].
+
+options:
+  -h, --help   show this help and exit
+"""
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if any(a in ("-h", "--help") for a in argv):
+        sys.stdout.write(HELP)
+        return
     serve()
 
 

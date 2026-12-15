@@ -67,6 +67,10 @@ def _name(ev):
     return hashlib.sha256(("%s\0%s" % (sid if isinstance(sid, str) else "", tid)).encode("utf-8")).hexdigest() + ".json"
 
 
+SKILL_WRAPPED_MSG = ("This inline skill command must run inside Witness's wrapper, which Claude Code does not allow for inline commands; "
+                     "run it as an ordinary command")
+
+
 def pin(ev, out, env, orig=None, cosmetic=(), contained=None) -> dict:
     """A witnessed allow -> the same output with updatedInput = the judged tool_input (unless the hook already set one, e.g. the env mask),
     and a record for the check. Anything else is returned as it is. Never raises."""
@@ -77,6 +81,17 @@ def pin(ev, out, env, orig=None, cosmetic=(), contained=None) -> dict:
         if orig is None:
             orig = ev.get("tool_input") if isinstance(ev, dict) else None
         if not isinstance(orig, dict):
+            return out
+        if isinstance(ev, dict) and ev.get("hook_event_name") == "PreSkillShellCommand":
+            # r0636: Claude Code blocks ANY updatedInput on an injected (!cmd) command ("hook changed the command"), also one equal to
+            # the original: an allow with no updatedInput lets it run. A wrapper that really changes the command cannot be passed on
+            # (fail-closed): a plain deny that says why. PreToolUse is untouched.
+            upd, real = hs.get("updatedInput"), ev.get("tool_input")     # `orig` may already be the wrapped form: compare with the event's own
+            if upd is not None and _bare(upd, cosmetic) != _bare(real, cosmetic):
+                return {"hookSpecificOutput": {"hookEventName": hs.get("hookEventName") or "PreSkillShellCommand",
+                                               "permissionDecision": "deny", "permissionDecisionReason": SKILL_WRAPPED_MSG}}
+            hs.pop("updatedInput", None)
+            _record(ev, _bare(real, cosmetic), env, contained=contained)
             return out
         if "updatedInput" not in hs:
             hs["updatedInput"] = json.loads(json.dumps(orig))

@@ -4,6 +4,14 @@
 MCP proxy, Claude Code hook and SDK for Deus Witness™: your agent's tool calls go to a witness service outside the agent before they
 run; a decision made against the rules you signed gets a signed receipt (a few automatic refusals stay in the server database only).
 
+## Quick start (Claude Code on macOS or Linux, about 3 minutes)
+```
+/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
+```
+Paste it in a terminal, in your project's folder. It installs uv if you have none (no sudo), adds the Witness plugin to Claude Code, makes a free trial account (two Touch ID touches on the page it opens; an account nobody claims is erased after 7 days), turns on the sandbox you leave ticked there and starts Claude Code with one trial question. The script is 40 lines: https://witness.sipkigroup.com/go. With uv already: `uvx deus-witness start`. Claude Code already open: `/plugin marketplace add sipkigroup/witness`, `/plugin install deus-witness@sipkigroup`, `/deus-witness:try`.
+- **Any other MCP client (Cursor, Codex, ...):** `pip install deus-witness` (Python 3.10+, in a venv) or `uvx deus-witness`, with an agent key from your dashboard; see Install below.
+- **No account, nothing to install first:** `uvx deus-witness audit` grades how open your Claude Code is (read only, no network, no account).
+
 **What is different:** your passkey signs exactly what you saw and exactly the command that will run - unlike the approve buttons of
 apps such as Pushary and Happy. A dialog the agent rewords or fakes (Lies-in-the-Loop, Loopjacking) cannot get your signature on
 another command: the signature covers the hash of the screen you were shown and the hash of the exact arguments. Anyone can check the
@@ -11,6 +19,13 @@ receipt offline, without us.
 
 **Constitution:** the laws Deus Witness keeps whatever the setting or the price, each with the test that checks it:
 https://witness.sipkigroup.com/constitution.html
+
+## Using Dictator? (Claude Code from Telegram)
+Dictator cannot add plugins from a chat, so set Witness up once on the Mac, in Terminal, in the project folder you give Dictator:
+```
+cd ~/your-project && /bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)" go --no-launch
+```
+A page opens on the Mac: press the button and touch Touch ID twice, then press "Get questions on your phone" there (if it says notifications are blocked, allow them for the site, or open the page on your phone). After that, write tasks to Dictator in Telegram as usual: a risky step waits for your touch, and until you answer, the agent tells Dictator it is waiting. Another project folder later: `cd` there and run `uvx --from deus-witness deus-witness try` (one touch).
 
 ## How open is your Claude Code? (no account, 10 seconds)
 ```
@@ -47,8 +62,7 @@ Fastest start for Claude Code (0.2.28+, no sign-up form): `deus-witness try` in 
 agent key to `~/.config/deus-witness/agent-key.json` (mode 600; the hook and the Claude Code plugin use it when `DEUS_WITNESS_KEY` is not
 set; 0.2.50: when that is not writable, to the next of `~/Library/Application Support/deus-witness` on macOS or `~/.deus-witness`, and it says
 where) and opens a page in your browser: when the agent first needs you, that page asks for two passkey touches (Touch ID / Windows Hello / phone):
-one makes your account's key, one signs the recommended rules. Nothing is allowed before that touch. Unkept, the trial account is erased
-after 7 days.
+one makes your account's key, one signs the recommended rules. Nothing is allowed before that touch. A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before.
 (or `pipx install deus-witness`). Then one entry in your MCP client config (the example of the quickstart and of the dashboard; the bundled demo tools, nothing real happens; after `--` put the command of the MCP server you want witnessed):
 ```json
 {"mcpServers": {"witnessed": {"command": "deus-witness-mcp",

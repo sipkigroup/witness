@@ -400,7 +400,44 @@ def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
         return None
 
 
-def _status(old, url, transport):
+def rules_url(base, folder) -> str:
+    """r0637: the rules page with this folder already in it (mandate.html?folder=...; the page's sign-in keeps it: login.js `next` allows
+    only [A-Za-z0-9_=&%.-], so every other character, "~" too, is percent-encoded)."""
+    from urllib.parse import quote
+    return "%s/mandate.html?folder=%s" % (base.rstrip("/"), quote(folder, safe="").replace("~", "%7E"))
+
+
+def rules_problem(m, folder) -> str | None:
+    """r0637 (owner's L3 14.12): the one line that says why this folder is not covered, from GET /v1/trial/status "mandate", or None (no
+    problem, or a witness that does not say)."""
+    if not isinstance(m, dict) or not isinstance(m.get("active"), bool):
+        return None
+    if not m["active"]:
+        return "You have no Witness rules yet."
+    exp = m.get("exp") if isinstance(m.get("exp"), int) and m.get("expired") is True else None
+    miss = m.get("covers") is False
+    day = time.strftime("%Y-%m-%d", time.localtime(exp)) if exp is not None else None
+    if day and miss:
+        return "Your Witness rules expired on %s and do not cover %s." % (day, folder)
+    if day:
+        return "Your Witness rules expired on %s." % day
+    if miss:
+        return "Your Witness rules do not cover %s." % folder
+    return None
+
+
+def _say_rules(why, base, folder, out, opener=None, no_browser=False) -> None:
+    """r0637: instead of "it is yours, nothing changed": what is wrong (one line) and what to do (one line), with the rules page open."""
+    link = rules_url(base, folder)
+    opened = False if no_browser else _open_browser(link, opener)
+    print(why, file=out)
+    if opened:
+        print("Next: sign new rules with one passkey touch on the page that just opened (%s)." % link, file=out)
+    else:
+        print("Next: open %s and sign new rules with one passkey touch." % link, file=out)
+
+
+def _status(old, url, transport, project=None, info=None):
     """2710u (polygon series 2, proposal 1): GET /v1/trial/status with the previous trial key, BEFORE anything is made or erased.
     -> "claimed" (it has a passkey, or was kept), "unclaimed", "gone" (401: expired or withdrawn already), or None: a witness without this
     endpoint (older than 2710u: 404) or no answer -> the old order (retire first)."""
@@ -408,7 +445,7 @@ def _status(old, url, transport):
     import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=base.rstrip("/"), timeout=15.0, transport=transport) as h:
-            r = h.get("/v1/trial/status", headers={"Authorization": "Bearer " + old["key"]})
+            r = h.get("/v1/trial/status", headers={"Authorization": "Bearer " + old["key"]}, params={"project": project} if project else None)
     except httpx.HTTPError:
         return None
     if r.status_code == 401:
@@ -418,6 +455,8 @@ def _status(old, url, transport):
     except ValueError:
         return None
     if r.status_code == 200 and isinstance(j, dict) and isinstance(j.get("claimed"), bool):
+        if isinstance(info, dict) and isinstance(j.get("mandate"), dict):
+            info["mandate"] = j["mandate"]             # r0637: the term of the signed rules and whether they cover `project`
         return "claimed" if j["claimed"] else "unclaimed"
     return None
 
@@ -451,6 +490,7 @@ def _withdraw(key, url, transport) -> bool:
         return False                           # cannot ask: it expires by itself (7 days) and nothing holds its key
 
 
+COHORT_RX = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TERMS_TEXT = "By continuing you agree to the Terms (%s/terms.html) and Privacy (%s/privacy.html)."
 
 
@@ -515,7 +555,15 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
     ap.add_argument("--internal", action="store_true", help=argparse.SUPPRESS)       # our own test runs: never counted by the witness
     ap.add_argument("--profile", choices=("default", "auto"), default="default",
                     help="auto: ask only what cannot be undone (with Claude Code's auto mode); the trial page shows it ticked")   # r0296
+    # r0650: the pilot's cohort (server r0650m: "invite" -> pilot-<code>, "cohort" tga_<ad>_<channel>); a label only, checked here and there
+    ap.add_argument("--invite", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--cohort", default=None, help=argparse.SUPPRESS)
     o = ap.parse_args(argv)
+    for k in ("invite", "cohort"):
+        v = getattr(o, k)
+        if v is not None and not COHORT_RX.fullmatch(v):
+            print("deus-witness try: --%s takes letters, digits, _ and - (up to 64); nothing changed." % k, file=out)
+            return 2
     from .hook.form import default_form, refuse_reason
     why = refuse_reason(o.project, e.get("HOME"))    # 29.10 (RT-BASHRC-2910): before anything is made or retired
     if why:
@@ -546,9 +594,14 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
         # 0.2.39: the same person runs `try` again: the previous trial account goes if it has no passkey yet (else an older page could
         # claim an account the hook no longer uses: the hook would wait for nobody). 2710u: a refusal must not cost the working one, so
         # with a witness that says the state first, nothing is erased before the new account exists.
-        st = _status(old, url, transport)
+        info = {}
+        st = _status(old, url, transport, os.path.realpath(o.project), info)
         if st == "claimed" and not o.force:
             _unmark_try(e)
+            why = rules_problem(info.get("mandate"), os.path.realpath(o.project))
+            if why:                            # r0637: expired rules / another folder: the rules page for THIS folder, one touch
+                _say_rules(why, old.get("url") or url, os.path.realpath(o.project), out, opener, o.no_browser)
+                return 0
             _say_claimed(key_path(e), old.get("url") or url, out, e)
             return 2
         if st in ("claimed", "unclaimed"):
@@ -565,6 +618,9 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
     body = {"form": default_form(o.project, home=e.get("HOME"), profile=o.profile), "client": {"name": "deus-witness", "version": __version__}}
     if o.internal or e.get("DEUS_WITNESS_INTERNAL") == "1":
         body["internal"] = True
+    for k in ("invite", "cohort"):
+        if getattr(o, k):
+            body[k] = getattr(o, k)
     # r0289 (TERMS-REVIEW #1): the notice of the terms comes BEFORE the account is made, in one line, with the links of this witness
     print(TERMS_TEXT % (url, url), file=out)
     import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
