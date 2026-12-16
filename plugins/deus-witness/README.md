@@ -14,6 +14,8 @@ One line in a terminal, in your project's folder (macOS or Linux; on Windows use
 /bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
 ```
 
+If Claude Code asks about terminal setup on first start, choose 2 (later).
+
 It installs uv if you have none (no sudo), adds this plugin, makes a trial account and starts Claude Code with one trial question
 (the script is 40 lines: <https://witness.sipkigroup.com/go>). Claude Code already open, with uv
 (`curl -LsSf https://astral.sh/uv/install.sh | sh`, then a new terminal):
@@ -24,7 +26,7 @@ It installs uv if you have none (no sudo), adds this plugin, makes a trial accou
 /deus-witness:try
 ```
 
-The plugin runs `uvx --from deus-witness==0.2.108 deus-witness-hook` (a pinned PyPI package whose source is in this repository under
+The plugin runs `uvx --from deus-witness==0.2.109 deus-witness-hook` (a pinned PyPI package whose source is in this repository under
 `python/`). `try` makes a trial account and opens a page that asks for two passkey touches. Until you run `try` the plugin, by default,
 witnesses nothing (it says so when a session starts); after `try`, nothing runs until you touch the passkey. Fewer questions:
 `/deus-witness:quiet`. Details, SSH, an existing account, CI, MCP servers: [docs/install.md](../../docs/install.md);
@@ -54,7 +56,7 @@ is limited to a short list of hosts (npm, PyPI, GitHub downloads; you add your o
 keychain and browser cookies are added to `sandbox.filesystem.denyRead`; the Witness key and GitHub / npm / PyPI token names are hidden
 from commands (`sandbox.credentials`); `permissions.deny` gets `Read(...)` rules for `~/.ssh`, `~/.aws` and the like; npm and uv caches move
 into Claude Code's temp folder (`env`); settings that weaken the sandbox are removed and wide host entries are dropped. The old file is
-kept next to it as `~/.claude/settings.json.bak-strict-<date>`, and `uvx --from "deus-witness==0.2.108" deus-witness-hook --undo-strict`
+kept next to it as `~/.claude/settings.json.bak-strict-<date>`, and `uvx --from "deus-witness==0.2.109" deus-witness-hook --undo-strict`
 (in your terminal) restores it. Quiet mode starts with your next Claude Code session. Without quiet mode the plugin writes no
 Claude Code setting. Line by line: [docs/quiet-mode.md](../../docs/quiet-mode.md).
 
@@ -77,7 +79,7 @@ Claude Code setting. Line by line: [docs/quiet-mode.md](../../docs/quiet-mode.md
 ## Turn it off / remove it
 
 Off for now: `claude plugin disable deus-witness@sipkigroup` in your own terminal, then restart Claude Code. Remove: undo quiet mode
-first if you turned it on (`uvx --from "deus-witness==0.2.108" deus-witness-hook --undo-strict`), then
+first if you turned it on (`uvx --from "deus-witness==0.2.109" deus-witness-hook --undo-strict`), then
 `claude plugin uninstall deus-witness@sipkigroup` and `claude plugin marketplace remove sipkigroup`;
 `rm -rf ~/.config/deus-witness` deletes the agent key.
 

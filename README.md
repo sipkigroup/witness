@@ -16,6 +16,8 @@ Paste it in a terminal, in your project's folder (macOS or Linux; on Windows use
 /bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
 ```
 
+If Claude Code asks about terminal setup on first start, choose 2 (later).
+
 It installs [uv](https://docs.astral.sh/uv/) if you have none (no sudo), adds the Witness plugin to Claude Code, makes a free trial
 account (no sign-up form; two passkey touches on the page it opens), turns on the sandbox you leave ticked there and starts Claude Code
 with one trial question. Until those touches nothing runs: a call waits up to 45 s, then it is refused with `TRIAL_NOT_CLAIMED` and the
