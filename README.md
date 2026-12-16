@@ -4,9 +4,10 @@
 
 <p align="center"><img src="docs/img/witness-15s.gif" width="760" alt="The agent runs curl to send notes.txt to paste.example; the phone shows one Deus Witness question with Allow once / Allow this from now on / Deny; after Allow once the call runs and the activity log says: Ran, you allowed it"></p>
 
-Claude Code works on its own. Before the few things a sandbox cannot undo or contain - publishing, sending data out, a program
-outside the sandbox, a file that starts itself later, an irreversible change in your project - Deus Witness asks you, in your browser or on
-your phone. One passkey touch answers; the answer is a signed receipt anyone can check offline, without us.
+Claude Code works on its own. The steps that can't be undone need your Touch ID: publishing, sending data out, a program outside the
+sandbox, a file that starts itself later, an irreversible change in your project. You see the exact command in your browser and
+answer with one passkey touch; until you answer, the step does not run. The answer is a signed receipt anyone can check
+offline, without us.
 
 ## Install (one line)
 
@@ -76,9 +77,9 @@ attack probes let through. What these numbers do and do not show: [docs/measured
 ## Turn it off / remove it
 
 Off for now: `claude plugin disable deus-witness@sipkigroup` in your own terminal, then restart Claude Code (back on: `enable`).
-Remove: [undo quiet mode](docs/quiet-mode.md#undo) if you turned it on, then `claude plugin uninstall deus-witness@sipkigroup` and
-`claude plugin marketplace remove sipkigroup`; `rm -rf ~/.config/deus-witness` deletes the agent key. The agent cannot do this for
-you: Deus Witness refuses it like any change to its own settings. Full list of what stays on disk: [docs/install.md](docs/install.md#remove).
+Remove it all with one command, in your own terminal: `uvx deus-witness uninstall` (`deus-witness uninstall` if you installed it with pip). It asks you to type yes, puts the sandbox settings back from your backup and removes the plugin and its marketplace; the agent key stays unless you add `--forget-key`.
+The agent cannot do this for you: Deus Witness refuses it like any change to its own settings. By hand instead: [undo quiet mode](docs/quiet-mode.md#undo), then
+`claude plugin uninstall deus-witness@sipkigroup` and `claude plugin marketplace remove sipkigroup`. Full list of what stays on disk: [docs/install.md](docs/install.md#remove).
 
 ## More
 
