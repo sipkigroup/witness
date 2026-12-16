@@ -104,8 +104,12 @@ READ_DENY_ALL = READ_DENY + [r for r in READ_DENY_LINUX if r not in READ_DENY]
 
 def read_deny(plat="darwin") -> list:
     return READ_DENY_LINUX if plat in LINUX_FAMILY else READ_DENY
+# r0657 (Р-1512-strict-set (а)): strictAllowlist FALSE. With it on, a host off the list was refused in every mode before any hook
+# saw it, and the agent sent the person to `! curl` past Witness (L2 15.12, экран 20). Off, in auto mode a host the command does not
+# name is still refused by the proxy, a named one (allowed_domains) reaches PreToolUse and is asked with Touch ID; other modes are not
+# quiet (server sandbox.net_locked). allowUnsandboxedCommands stays false: no retry outside the sandbox.
 BLOCK = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "excludedCommands": [],
-         "network": {"allowedDomains": [], "strictAllowlist": True, "allowUnixSockets": [], "allowAllUnixSockets": False, "allowLocalBinding": False},
+         "network": {"allowedDomains": [], "strictAllowlist": False, "allowUnixSockets": [], "allowAllUnixSockets": False, "allowLocalBinding": False},
          "filesystem": {"denyRead": ["~/" + s for s in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA]}}
 # 11.11 (r0260, class (г) of the dev hold-out, L2 10.11): in this sandbox `npm view` / `npm install` fail writing ~/.npm (cache, logs),
 # `git clone` / `git init` fail copying the sample hooks into the new .git/hooks (Seatbelt denies hooks/), and `pip download` saw
@@ -428,7 +432,8 @@ LIMIT = ("In quiet mode a push or a publish the agent runs cannot use your login
 
 
 def _hosts_line(cmd):
-    return ("Network: the agent's commands reach only " + ", ".join(DEFAULT_HOSTS) + " (npm install and pip install work). "
+    return ("Network: the agent's commands reach " + ", ".join(DEFAULT_HOSTS) + " (npm install and pip install work); in auto mode "
+            "any other host is asked in Witness each time (Touch ID). "
             "Add your own host: %s --setup-strict --host example.com (in your terminal; a host name, no *)." % cmd)
 
 
@@ -717,6 +722,81 @@ def _key_file(env) -> bool:
         return False
 
 
+# r0656 (OBHOD-L2-1512, screen 25): only what --setup-strict writes goes back to the backup's value -- `sandbox`, `env` and
+# permissions.deny (0.2.64, r0266: exactly our Read rules go; a deny rule the person added after --setup-strict stays). Every other key of
+# the settings is the CURRENT one (a plugin, a model, an allow rule the person or Claude Code set after the backup are kept).
+TOUCHED = ("sandbox", "env")
+
+
+def merge_back(old: dict, cur: dict) -> dict:
+    out = {k: v for k, v in cur.items() if k not in TOUCHED and k != "permissions"}
+    for k in TOUCHED:
+        if k in old:
+            out[k] = old[k]
+    cp = cur.get("permissions") if isinstance(cur.get("permissions"), dict) else None
+    op = old.get("permissions") if isinstance(old.get("permissions"), dict) else None
+    od = [x for x in (op or {}).get("deny") or []] if isinstance((op or {}).get("deny"), list) else []
+    cd = [x for x in (cp or {}).get("deny") or []] if isinstance((cp or {}).get("deny"), list) else []
+    added = [x for x in cd if x not in od and x not in READ_DENY_ALL]
+    if cp is not None or op is not None:
+        perm = dict(cp if cp is not None else op)
+        deny = od + added
+        if deny or "deny" in (op or {}):
+            perm["deny"] = deny
+        else:
+            perm.pop("deny", None)
+        if perm or op is not None:
+            out["permissions"] = perm
+    return out
+
+
+# r0656 (OBHOD-L2-1512, screen 25): `--undo-strict` did not hold -- `deus-witness start` leaves the mark {"by": "start"} and the hook's
+# r0651b repeat (strict_consent_notice) took the undone sandbox for "a project start did not cover" and wrote it again at the next
+# session (a second settings.json.bak-strict-*). The person's undo is an explicit no: the mark says "refused", and neither the hook nor
+# `deus-witness start` turns the sandbox on while it says so. Only the person's own --setup-strict (or a yes typed in `deus-witness try`)
+# clears it.
+CONSENT_FILE = "strict-consent.json"
+
+
+def _consent_path(env=None) -> str:
+    from ..trial import home_dir
+    return os.path.join(home_dir(env), CONSENT_FILE)
+
+
+def refuse(env=None, now=None) -> None:
+    """Remember the person's no to the sandbox (the mark next to the key) and stop the session-start reminder. Never raises."""
+    try:
+        p = _consent_path(env)
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"t": int(now if now is not None else time.time()), "state": "refused", "by": "undo", "refused": True}, f)
+        os.replace(p + ".tmp", p)
+    except OSError:
+        pass
+    declined(env, now)
+
+
+def refused(env=None) -> bool:
+    try:
+        with open(_consent_path(env), encoding="utf-8") as f:
+            mk = json.load(f)
+        return isinstance(mk, dict) and mk.get("refused") is True
+    except (OSError, ValueError, ImportError):
+        return False
+
+
+def unrefuse(env=None) -> None:
+    """The person turned the sandbox on themselves: the no is over (the mark says so; the hook still never repeats a setup). Never raises."""
+    try:
+        if refused(env):
+            p = _consent_path(env)
+            with open(p + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"t": int(time.time()), "state": "on-now", "by": "person"}, f)
+            os.replace(p + ".tmp", p)
+    except OSError:
+        pass
+
+
 def undo(env=None) -> int:
     p = settings_path(env)
     d = os.path.dirname(p)
@@ -733,25 +813,15 @@ def undo(env=None) -> int:
     except (ValueError, OSError, UnicodeDecodeError):
         old = cur = None
     if isinstance(old, dict) and isinstance(cur, dict):
-        # 0.2.64 (r0266): exactly our Read rules go; a deny rule the person added after --setup-strict stays
-        op = old.get("permissions") if isinstance(old.get("permissions"), dict) else None
-        od = [x for x in (op or {}).get("deny") or []] if isinstance((op or {}).get("deny"), list) else []
-        cp = cur.get("permissions") if isinstance(cur.get("permissions"), dict) else {}
-        cd = [x for x in cp.get("deny") or []] if isinstance(cp.get("deny"), list) else []
-        added = [x for x in cd if x not in od and x not in READ_DENY_ALL]
-        if added:
-            op = op if op is not None else {}
-            op["deny"] = od + added
-            old["permissions"] = op
-            raw = (json.dumps(old, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        raw = (json.dumps(merge_back(old, cur), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     with open(p + ".tmp", "wb") as g:
         g.write(raw)
     os.replace(p + ".tmp", p)
     print("restored %s from %s" % (p, src))
+    refuse(env)                                       # r0656: the person's undo is remembered: nothing turns the sandbox on again by itself
     # r0273 (ISPYTANIE-MAC-S-NULYA-1311, P2): what stays on disk, said once; nothing is deleted here (a backup is the person's way back)
-    print("kept: %d backup file(s) %s.bak-strict-* (delete them when you no longer need them). Removing Witness altogether: "
-          "`claude plugin uninstall %s`, then `rm -rf %s` (the agent key and pins)." % (
-              len(baks), p, "deus-witness@sipkigroup", _key_dir(env)))
+    print("kept: %d backup file(s) %s.bak-strict-* (delete them when you no longer need them). The sandbox stays off until you turn "
+          "it on yourself (deus-witness-hook --setup-strict). Removing Witness altogether: `uvx deus-witness uninstall`." % (len(baks), p))
     return 0
 
 

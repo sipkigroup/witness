@@ -1406,7 +1406,8 @@ def trial_deny(res) -> dict:
 SETUP_LINE = re.compile(r"(?:uvx --from deus-witness )?deus-witness try")
 SETUP_DECLINED = "You declined the setup check. Nothing ran. Witness is on: give your agent a task."
 REFUSED_NOT_RUN = ("This step was NOT executed. Do not retry it on your own. If the user asks for it again, send the same call again: Witness "
-                   "asks them again. Continue with the rest of the user's original request.")
+                   "asks them again. Do not suggest that the user run it themselves (with `!`, in another terminal or by copying the "
+                   "command): the user said no, and that would skip Witness. Continue with the rest of the user's original request.")   # r0657 (г)
 REFUSED_SAY = "Declined. Nothing ran. Ask your agent again if you change your mind."
 APPROVED_SAY = "Approved \u2014 the agent goes on."
 WAIT_SAY = "Witness is waiting for your answer on the page that just opened."
@@ -2789,7 +2790,13 @@ STRICT_TEXT = ("(this call switches Claude Code's strict sandbox -- quiet mode -
                "approve this exact call in Witness (passkey), or run it in your own terminal)")
 
 
+# r0656: `deus-witness uninstall` (the client's own command: plugin, sandbox, marks) switches the witness off -- the same lock.
+UNINSTALL_RX = re.compile(r"(?:\bdeus-witness(?!-)|\bdeus_witness(?:\.doctor)?)\b[^;&|\n]*?\buninstall\b")
+
+
 def strict_switch(cmd) -> bool:
+    if isinstance(cmd, str) and UNINSTALL_RX.search(cmd):
+        return True
     if not isinstance(cmd, str) or not STRICT_SWITCH.search(cmd) or not STRICT_CLIENT.search(cmd):
         return False
     return not ("--dry-run" in cmd and "--undo-strict" not in cmd)
@@ -4757,8 +4764,8 @@ def strict_consent_notice(flag, env, platform=None) -> str | None:
                     mk = json.load(f)
             except (OSError, ValueError):
                 return None
-            if not (isinstance(mk, dict) and mk.get("by") == "start" and not mk.get("redo")):
-                return None
+            if not (isinstance(mk, dict) and mk.get("by") == "start" and not mk.get("redo") and not mk.get("refused")):
+                return None                               # r0656: a mark that says "refused" (the person's undo) is never redone
             from . import strict
             if strict.state(env, platform) != "off":
                 return None
@@ -5090,7 +5097,7 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
             if res.verdict == "deny" or res.status in ("refused", "expired"):
                 break                                     # the first refusal decides; nothing is consumed
         for k, (m, res) in enumerate(results):
-            if res.status == "refused" and tool_name == "Bash" and strict_switch(inp.get("command")) and "--undo-strict" not in str(inp.get("command")):
+            if res.status == "refused" and tool_name == "Bash" and strict_switch(inp.get("command")) and "--setup-strict" in str(inp.get("command")):
                 try:                                      # r0263: the owner's Reject of quiet mode = an explicit no: no more reminders
                     from . import strict as _st
                     _st.declined()
@@ -6263,8 +6270,16 @@ def main(argv=None) -> None:
                     sys.exit(1)
             except EOFError:
                 sys.exit(1)
-            sys.exit(strict.setup(hosts=hosts, show=False, weaker=weaker, asked=extra))   # r0263 (L3): the change was shown above; not printed twice
-        sys.exit(strict.setup(write=not dry, hosts=hosts, weaker=weaker, asked=extra) if argv[0] == "--setup-strict" else strict.undo())
+            rc_ = strict.setup(hosts=hosts, show=False, weaker=weaker, asked=extra)   # r0263 (L3): the change was shown above; not printed twice
+            if rc_ == 0:
+                strict.unrefuse()                         # r0656: the person turned it on themselves: their earlier undo is over
+            sys.exit(rc_)
+        if argv[0] == "--undo-strict":
+            sys.exit(strict.undo())                       # r0656: remembered as the person's no (strict.refuse)
+        rc_ = strict.setup(write=not dry, hosts=hosts, weaker=weaker, asked=extra)
+        if rc_ == 0 and not dry:
+            strict.unrefuse()
+        sys.exit(rc_)
     if argv[:1] == ["--quiet-offer"]:
         from . import strict
         if argv[1:] not in ([], ["--full"]):

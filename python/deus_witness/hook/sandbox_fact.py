@@ -1481,8 +1481,13 @@ def strict_reasons(f, home) -> list:
         why.append("network: allowLocalBinding")
     if f.get("mach_lookup"):
         why.append("network: allowMachLookup")
-    if f.get("strict_allowlist") is not True and f.get("managed_domains_only") is not True:
-        why.append("network: sandbox.network.strictAllowlist is not true in user or managed settings")
+    if f.get("strict_allowlist") is not True and f.get("managed_domains_only") is not True and f.get("permission_mode") is not None \
+            and f.get("permission_mode") != "auto":
+        # r0657 (Р-1512-strict-set (а)+(г)): quiet mode no longer sets strictAllowlist. In auto mode the proxy refuses a host the command
+        # does not name and the witness asks about one it names (allowed_domains); in any other mode it is not quiet (bypassPermissions
+        # lets any host through, default / acceptEdits prompt in the terminal). No mode known (the doctor, SessionStart): the witness
+        # decides per call by the event's mode (server sandbox.net_locked).
+        why.append("network: permission mode %s without sandbox.network.strictAllowlist (quiet only in auto mode)" % str(f.get("permission_mode"))[:32])
     if not f.get("env_scrub") and f.get("env_hidden") is not True:
         why.append("the agent key is visible to commands (DEUS_WITNESS_KEY in the environment, not in sandbox.credentials.envVars): "
                    "run deus-witness-hook --setup-strict again")
@@ -1519,7 +1524,8 @@ def strict_line(project, env=None, home=None, platform=None) -> str:
                     "could publish there in your name, so commands that run code are asked (%s)" % (
                         ", ".join(wh[:4]), ("credential in " + ", ".join(cf[:2])) if cf else
                         "close the sources: deus-witness-hook --setup-strict"))
-        return "sandbox: strict (client estimate; the witness decides for each call by the permission mode and the command)"
+        return ("sandbox: strict in auto mode (client estimate; the witness decides for each call by the permission mode and the command; "
+                "a new host is asked with Touch ID, other permission modes ask as usual)")
     return "sandbox: NOT strict (%s)" % "; ".join(why[:6])
 
 
@@ -1565,16 +1571,64 @@ def _hint_texts(v, out, depth=0):
             _hint_texts(x, out, depth + 1)
 
 
+# r0657 (Р-1512-strict-set (г); L2 15.12 экран 20): the sandbox's proxy refused a host. Without a word the agent told the person to run
+# `! curl ...` -- a command typed after `!` runs outside the sandbox and outside every hook: no question, no record. The words of the
+# refusal, as Claude Code 2.1.348 prints them (L2 15.12 E1 / X1):
+#   strictAllowlist on:   "... host is not on the allow list"; a retry with allowed_domains: "allowed_domains cannot widen network access"
+#   auto mode, no lock:   "<sandbox_violations> deny network-outbound HOST:443 (not in this command's allowed_domains ..."
+NET_REFUSED = re.compile(r"deny network-outbound|not in this command's allowed_domains|host is not on the allow ?list|"
+                         r"allowed_domains cannot widen network access")
+NET_LOCKED = re.compile(r"allowed_domains cannot widen network access|host is not on the allow ?list")
+HINT_NET = ("Deus Witness note: Claude Code's sandbox refused this connection (the host is not on its list). Do not ask the user to run "
+            "the command themselves (with `!`, in another terminal or by copying it): that skips Witness and leaves no record. If the "
+            "task needs this host, run the same command again with the host named in allowed_domains: Witness asks the user (Touch ID) "
+            "and the command stays in the sandbox. If the user declines, stop and say so.")
+HINT_NET_LOCKED = ("Deus Witness note: this computer's sandbox refuses every host off its list (sandbox.network.strictAllowlist), so no "
+                   "command of this session can reach it. Do not ask the user to run the command themselves (with `!`, in another "
+                   "terminal or by copying it): that skips Witness and leaves no record. Tell the user the task needs that host, and that "
+                   "running `deus-witness-hook --setup-strict` again (then a new session) lets Witness ask them about new hosts instead.")
+
+
+# r0657b (R0657-ATAKA 3): the words of the proxy's refusal are looked for ONLY where Claude Code itself writes them -- the trailing
+# <sandbox_violations> block of the error text, the stderr of the tool's answer (and any field of it but stdout), Claude Code's own
+# "allowed_domains cannot widen" refusal at the start of the error. A file printed by `cat` (stdout: data) that quotes the words is no
+# refusal. Honest limit: a failing command whose OWN output ends with a forged block still gets the hint; the hint changes no decision
+# (a retry with allowed_domains is a question with Touch ID).
+_SBV_TAIL = re.compile(r"<sandbox_violations>((?:(?!<sandbox_violations>).)*)</sandbox_violations>\s*\Z", re.S)
+
+
+def _net_texts(ev):
+    out = []
+    e = ev.get("error")
+    if isinstance(e, str):
+        m = _SBV_TAIL.search(e[-HINT_MAX_SCAN:])
+        if m:
+            out.append(m.group(1))
+        if re.match(r"\s*(?:Error:\s*)?allowed_domains cannot widen network access", e):
+            out.append(e[:400])
+    r = ev.get("tool_response")
+    if isinstance(r, dict):
+        for k, v in r.items():
+            if k != "stdout":
+                _hint_texts(v, out)
+    return out
+
+
 def after_hint(ev) -> dict | None:
-    """-> the hook output with the hint for the agent, or None. Only Bash; only the git refusal on a .git/config path."""
+    """-> the hook output with the hint for the agent, or None. Only Bash; the git refusal on a .git/config path (r0400), or the sandbox
+    proxy's refusal of a host (r0657)."""
     try:
         if not isinstance(ev, dict) or ev.get("hook_event_name") not in HINT_AFTER or ev.get("tool_name") != "Bash":
             return None
         out = []
         _hint_texts(ev.get("error"), out)
         _hint_texts(ev.get("tool_response"), out)
-        if not any(GIT_CONFIG_DENIED.search(t) for t in out):
-            return None
-        return {"hookSpecificOutput": {"hookEventName": ev["hook_event_name"], "additionalContext": HINT_GIT}}
+        if any(GIT_CONFIG_DENIED.search(t) for t in out):
+            return {"hookSpecificOutput": {"hookEventName": ev["hook_event_name"], "additionalContext": HINT_GIT}}
+        net = _net_texts(ev)
+        if any(NET_REFUSED.search(t) for t in net):
+            locked = any(NET_LOCKED.search(t) for t in net)
+            return {"hookSpecificOutput": {"hookEventName": ev["hook_event_name"], "additionalContext": HINT_NET_LOCKED if locked else HINT_NET}}
+        return None
     except Exception:      # noqa: BLE001
         return None

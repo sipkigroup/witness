@@ -298,7 +298,7 @@ def render(r: dict) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail")
+SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall")
 USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plugin, account, sandbox, first question\n"
          "       deus-witness audit [--json] [--project DIR]\n"
          "       deus-witness audit start | stop [--delete] | status | report [--days N] [--json] [--share FILE]\n"
@@ -307,6 +307,7 @@ USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plu
          "       deus-witness lock --print | --plan | --check\n"
          "       deus-witness jail --plan | --check | run -- <agent command>\n"
          "       deus-witness doctor [--json] [--no-network] [--project DIR]\n"
+         "       deus-witness uninstall [--yes] [--forget-key]\n"
          "       deus-witness [--url U] [--no-verify-aar] -- <upstream MCP server command...>")
 EPILOG_TEMPLATE = """commands:
   start     NEW HERE? Start with this, in your project's folder: adds the Witness plugin to Claude Code, makes a trial account (two
@@ -350,7 +351,8 @@ def main(argv=None) -> int:
                       ("run", "run Claude Code in CI / cron and fail when the Witness hook did not run in it"),
                       ("audit", "how open is your Claude Code: grade A-F, no account, no network (also: audit start|stop|status|report)"),
                       ("lock", "pin the Witness hook with Claude Code managed settings (--print, --plan, --check)"),
-                      ("jail", "run the agent under its own OS account (--plan, --check, run -- <agent>)")):
+                      ("jail", "run the agent under its own OS account (--plan, --check, run -- <agent>)"),
+                      ("uninstall", "remove Witness: its sandbox settings back from your backup, the plugin, its marks (--forget-key: the key too)")):
         sub.add_parser(name, help=hlp, add_help=False)
     d = sub.add_parser("doctor", help="where can the agent go around the witness (reads configs, changes nothing)")
     d.add_argument("--json", action="store_true")
@@ -382,6 +384,9 @@ def cli() -> None:
     if argv[:1] == ["start"]:                 # r0650 (PUT-NOVICHKA-SPEKA-1512 No. 1, 12): deus_witness/start.py
         from .start import run as start_run
         sys.exit(start_run(argv[1:]))
+    if argv[:1] == ["uninstall"]:             # r0656 (OBHOD-L2-1512, screen 25): deus_witness/uninstall.py
+        from .uninstall import run as uninstall_run
+        sys.exit(uninstall_run(argv[1:]))
     if argv[:1] == ["try"]:                   # 0.2.28: deus_witness/trial.py
         from .trial import run as trial_run
         sys.exit(trial_run(argv[1:]))

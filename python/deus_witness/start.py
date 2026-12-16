@@ -106,6 +106,8 @@ def sandbox_on(env, out, platform=None) -> str:
     Leaves the hook's mark (strict-consent.json) so the hook does not do it again in the session."""
     from .hook import strict
     plat = platform or sys.platform
+    if strict.refused(env):
+        return "refused"                              # r0656: the person turned it off (--undo-strict / uninstall): not again by itself
     st = strict.state(env, plat)
     res = st
     if st == "off":
@@ -190,6 +192,8 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subpr
         res = sandbox_on(dict(e, CLAUDE_PROJECT_DIR=proj), out, plat)   # r0651b (R0651-ATAKA N2): the project's .env is closed too
         if res in ("on-now", "on"):
             _say(out, "4/4 Sandbox: on (Claude Code's own; fewer questions). Undo: uvx --from deus-witness deus-witness-hook --undo-strict")
+        elif res == "refused":
+            _say(out, "4/4 Sandbox: off, as you chose (--undo-strict). Turn it on again: uvx --from deus-witness deus-witness-hook --setup-strict")
         else:
             _say(out, "4/4 Sandbox: could not be turned on here (%s); Witness will ask more often." % res)
     else:

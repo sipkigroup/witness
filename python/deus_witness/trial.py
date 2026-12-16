@@ -394,6 +394,8 @@ def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
         buf = _io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = strict.setup(env, platform=platform, show=False)
+        if rc == 0:
+            strict.unrefuse(env)                      # r0656: the person typed yes: an earlier undo is over
         print(buf.getvalue().rstrip(), file=out)
         return strict.state(env, platform) if rc == 0 else st
     except Exception:      # noqa: BLE001  an offer only
