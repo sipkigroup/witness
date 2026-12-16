@@ -106,8 +106,8 @@ def read_deny(plat="darwin") -> list:
     return READ_DENY_LINUX if plat in LINUX_FAMILY else READ_DENY
 # r0657 (Р-1512-strict-set (а)): strictAllowlist FALSE. With it on, a host off the list was refused in every mode before any hook
 # saw it, and the agent sent the person to `! curl` past Witness (L2 15.12, экран 20). Off, in auto mode a host the command does not
-# name is still refused by the proxy, a named one (allowed_domains) reaches PreToolUse and is asked with Touch ID; other modes are not
-# quiet (server sandbox.net_locked). allowUnsandboxedCommands stays false: no retry outside the sandbox.
+# name is still refused by the proxy, a named one (allowed_domains) reaches PreToolUse and is asked with Touch ID; default / acceptEdits
+# stay quiet too (r0659, Деус 16.12: Claude Code asks in the terminal), bypassPermissions is not quiet (server sandbox.net_locked). allowUnsandboxedCommands stays false: no retry outside the sandbox.
 BLOCK = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "excludedCommands": [],
          "network": {"allowedDomains": [], "strictAllowlist": False, "allowUnixSockets": [], "allowAllUnixSockets": False, "allowLocalBinding": False},
          "filesystem": {"denyRead": ["~/" + s for s in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA]}}

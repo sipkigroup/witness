@@ -22,7 +22,7 @@ No browser here (SSH, a container)? The link is written to your terminal (/dev/t
 (0.2.34), nothing is saved, the trial account is withdrawn (POST /v1/trial/retire) and the exit code is 3: run `deus-witness try` yourself in
 a terminal (`uvx --from deus-witness deus-witness try`), not through the agent.
 A quick start account nobody claims with a passkey and whose hook never calls is erased after 7 days; an account in use is kept (server r0288:
-erased only after 90 days with no hook call and no sign-in, with a push 14 days before). Free for one person; if this ever changes, existing
+erased only after 90 days with no hook call and no sign-in, with a push 14 days before). Free for individuals and teams up to 10; if this ever changes, existing
 accounts stay free on the limits in force at that time, announced at least 30 days in advance. Before the account is made it prints one
 line: using the witness means agreeing to its Terms and Privacy summary (r0289)."""
 from __future__ import annotations

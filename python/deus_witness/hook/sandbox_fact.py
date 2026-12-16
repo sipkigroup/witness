@@ -1433,6 +1433,10 @@ def linux_reasons(f) -> list:
     return why
 
 
+# r0659 (Деус 16.12, итог 56): = server hookjudge/sandbox.NET_LOCKED_MODES
+NET_LOCKED_MODES = ("auto", "default", "acceptEdits", "plan")
+
+
 def strict_reasons(f, home) -> list:
     """Every unmet condition (empty list = strict as far as the client can tell)."""
     why = []
@@ -1482,12 +1486,15 @@ def strict_reasons(f, home) -> list:
     if f.get("mach_lookup"):
         why.append("network: allowMachLookup")
     if f.get("strict_allowlist") is not True and f.get("managed_domains_only") is not True and f.get("permission_mode") is not None \
-            and f.get("permission_mode") != "auto":
+            and f.get("permission_mode") not in NET_LOCKED_MODES:
+        # r0659 (Деус 16.12, итог 56): default / acceptEdits / plan are quiet too -- Claude Code asks the person in the terminal about a
+        # host off the list, it does not let it out silently (= server sandbox.NET_LOCKED_MODES). Not quiet: bypassPermissions, unknown.
         # r0657 (Р-1512-strict-set (а)+(г)): quiet mode no longer sets strictAllowlist. In auto mode the proxy refuses a host the command
         # does not name and the witness asks about one it names (allowed_domains); in any other mode it is not quiet (bypassPermissions
         # lets any host through, default / acceptEdits prompt in the terminal). No mode known (the doctor, SessionStart): the witness
         # decides per call by the event's mode (server sandbox.net_locked).
-        why.append("network: permission mode %s without sandbox.network.strictAllowlist (quiet only in auto mode)" % str(f.get("permission_mode"))[:32])
+        why.append("network: permission mode %s without sandbox.network.strictAllowlist (quiet only in auto / default / acceptEdits mode)"
+                   % str(f.get("permission_mode"))[:32])
     if not f.get("env_scrub") and f.get("env_hidden") is not True:
         why.append("the agent key is visible to commands (DEUS_WITNESS_KEY in the environment, not in sandbox.credentials.envVars): "
                    "run deus-witness-hook --setup-strict again")
@@ -1524,8 +1531,9 @@ def strict_line(project, env=None, home=None, platform=None) -> str:
                     "could publish there in your name, so commands that run code are asked (%s)" % (
                         ", ".join(wh[:4]), ("credential in " + ", ".join(cf[:2])) if cf else
                         "close the sources: deus-witness-hook --setup-strict"))
-        return ("sandbox: strict in auto mode (client estimate; the witness decides for each call by the permission mode and the command; "
-                "a new host is asked with Touch ID, other permission modes ask as usual)")
+        return ("sandbox: strict in auto, default and acceptEdits mode (client estimate; the witness decides for each call by the permission "
+                "mode and the command; a host the command names is asked with Touch ID, another one is refused in auto mode and asked by "
+                "Claude Code in the terminal otherwise; bypassPermissions asks as usual)")
     return "sandbox: NOT strict (%s)" % "; ".join(why[:6])
 
 
