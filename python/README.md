@@ -8,7 +8,7 @@ run; a decision made against the rules you signed gets a signed receipt (a few a
 ```
 /bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
 ```
-Paste it in a terminal, in your project's folder. It installs uv if you have none (no sudo), adds the Witness plugin to Claude Code, makes a free trial account (two Touch ID touches on the page it opens; an account nobody claims is erased after 7 days), turns on the sandbox you leave ticked there and starts Claude Code with one trial question. The script is 40 lines: https://witness.sipkigroup.com/go. With uv already: `uvx deus-witness start`. Claude Code already open: `/plugin marketplace add sipkigroup/witness`, `/plugin install deus-witness@sipkigroup`, `/deus-witness:try`.
+Paste it in a terminal, in your project's folder. If Claude Code asks about terminal setup on first start, choose 2 (later). It installs uv if you have none (no sudo), adds the Witness plugin to Claude Code, makes a free trial account (two Touch ID touches on the page it opens; an account nobody claims is erased after 7 days), turns on the sandbox you leave ticked there and starts Claude Code with one trial question. The script is 40 lines: https://witness.sipkigroup.com/go. With uv already: `uvx deus-witness start`. Claude Code already open: `/plugin marketplace add sipkigroup/witness`, `/plugin install deus-witness@sipkigroup`, `/deus-witness:try`.
 - **Any other MCP client (Cursor, Codex, ...):** `pip install deus-witness` (Python 3.10+, in a venv) or `uvx deus-witness`, with an agent key from your dashboard; see Install below.
 - **No account, nothing to install first:** `uvx deus-witness audit` grades how open your Claude Code is (read only, no network, no account).
 

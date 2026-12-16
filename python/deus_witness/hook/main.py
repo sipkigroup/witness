@@ -1411,7 +1411,9 @@ REFUSED_SAY = "Declined. Nothing ran. Ask your agent again if you change your mi
 APPROVED_SAY = "Approved \u2014 the agent goes on."
 WAIT_SAY = "Witness is waiting for your answer on the page that just opened."
 WAIT_SAY_SETUP = "Witness is waiting for your answer on the page that just opened: the setup check you started."
-WAIT_REASON = "Not run yet: waiting for your answer in Witness."
+# r0652 (owner L3 15.12, find 2): Claude Code shows this line as "PreToolUse:<tool> hook error: ..." -- it is all a deny can show, so it
+# says what happens in calm words; "nothing ran yet" and the instructions stay in the model's part (PENDING_TEXT, additionalContext)
+WAIT_REASON = "Waiting for your answer in Witness (the page in your browser)."
 DECLINED_REASON = "Not run: declined in Witness."      # the reason line (shown first); the outcome itself is the systemMessage (shown last)
 
 
@@ -1420,7 +1422,7 @@ REFUSED_SAY_RU = "Отклонено. Ничего не выполнено. Ес
 APPROVED_SAY_RU = "Разрешено — агент продолжает."
 WAIT_SAY_RU = "Witness ждёт вашего ответа на только что открытой странице."
 WAIT_SAY_SETUP_RU = "Witness ждёт вашего ответа на только что открытой странице: проверка настройки, которую вы запустили."
-WAIT_REASON_RU = "Ещё не выполнено: ждём вашего ответа в Witness."
+WAIT_REASON_RU = "Ждём вашего ответа в Witness (страница в браузере)."
 DECLINED_REASON_RU = "Не выполнено: отклонено в Witness."
 
 
@@ -1489,6 +1491,10 @@ def with_status(out, url, env) -> dict:
         if out.get("systemMessage"):
             out["systemMessage"] = out["systemMessage"].rstrip(".") + ". Status: %s" % st
     return out
+
+
+# r0652: the trial question of the plugin's /deus-witness:first (plugin/deus-witness/commands/first.md; server actions.FIRST_URL)
+FIRST_URL = "https://example.com/?deus-witness-first=1"
 
 
 class Settings:
@@ -4980,7 +4986,11 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
         # constant -- the person is on the page that just opened, and only a hook that is still running can put the answer in the terminal
         setup_q = any(asks_setup(x.res) for x in got if x.res in asked_all)
         retry_call = const_call or unseen_call or setup_q
-        ask_wait = s.ask_wait_const if (const_call or setup_q) else s.ask_wait
+        # r0652 (owner L3 15.12, find 1): the trial question of /deus-witness:first (a WebFetch of exactly FIRST_URL, the plugin command's
+        # mark) waits like the setup check: the person was just told to answer it, and a hook that returns at once made the page say
+        # "Time is up" before they saw it. Only the wait changes (never the verdict): a look-alike call merely waits for its question.
+        first_q = tool_name == "WebFetch" and isinstance(inp, dict) and inp.get("url") == FIRST_URL and bool(asked_all)
+        ask_wait = s.ask_wait_const if (const_call or setup_q or first_q) else s.ask_wait
         if asked_all:
             # r0456 (owner 03.12): a QUESTION carries the person's task and the project (task.py), before it is announced; a call let
             # through silently sends nothing of the task
