@@ -97,7 +97,7 @@ import time
 from .. import __version__, _compat, links
 from . import quietfacts  # noqa: E402  r0393s: facts only (a token in a cache file; git's executable mode of a deleted path)
 from . import cfgkeys  # noqa: E402  r0392k: a fact only (does an Edit change what an agent's config starts), the server decides
-from . import archlinks, editcheck, effectcheck, envmask, netproxy, rocontain, failsafe, fingerprint, gitref, localread, mask, offline, outrep, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
+from . import archlinks, editcheck, effectcheck, envmask, netproxy, rocontain, failsafe, fingerprint, gitpush, gitref, localread, mask, offline, outrep, pin, progid, samefile, samplefile, sandbox_fact, secretset, selfpath, shadow
 from ..client import NOT_RUN_DENY, NOT_RUN_DENY_RETRY, AARError, ActionResult, Witness, WitnessError, WitnessKeyChanged, WitnessNotPinned, args_sha256, busy, request_sha256
 from .form import default_form
 from .messages import LOCAL
@@ -3230,6 +3230,10 @@ class Facts:
         # r0366: {folder: secretset.under(...)} (the credential files a walk of it reads: names only) and {git config file: yes / no on a
         # password / token in a remote address} -- sent empty: the witness asks (an older hook, which sends neither, is never asked)
         self.fs["secrets"], self.fs["gitcred"] = {}, {}
+        # r0667 (L2 17.12): {"<cwd>\n<remote>": the address `git push <remote>` sends to, as git resolves it here (gitpush.answer: no user,
+        # no password, no query), or null} -- sent empty: the witness asks (an older hook sends no key: a push is then never covered
+        # "from now on", asked each time)
+        self.fs["gitpush"] = {}
         self._secrets, self._env_all = None, env
         self.exec = "off" if self.env.get("DEUS_WITNESS_EXEC_SCAN") == "0" else None
         self.spec = None                              # the fingerprint list of the last walk (a preview's digest is made with it)
@@ -3787,6 +3791,15 @@ class Facts:
             raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")
         for p in gc:
             self.fs["gitcred"][p] = bool(secretset.cred_file(p))
+        gpu = need.get("gitpush") or []               # r0667: the address a `git push <remote>` of this call sends to (git's own answer)
+        if not isinstance(gpu, list) or len(gpu) > 4 or not all(
+                isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) and 0 < len(y) <= 4096 and "\n" not in y for y in x) for x in gpu):
+            raise Fail("HOOK_ERROR", "(bad witness answer)")
+        if not all(_is_abs(d) and self.related(d) and gitpush.NAME.fullmatch(r) and r in self.text for d, r in gpu):
+            raise Fail("HOOK_ERROR", "(the witness asked about a path unrelated to this call)")   # the remote is a word of the call
+        for d, r in gpu:
+            self.fs["gitpush"][d + "\n" + r] = gitpush.answer(d, r, env=self._env_all if isinstance(self._env_all, dict) else None,
+                                                                 avoid=(self.root,), session_id=self.session_id, bash=True)   # r0667b
         smp = need.get("sample") or []                # r0335: is this .env template only names (samplefile.py, text of the call's own file)
         if not isinstance(smp, list) or len(smp) > 16 or not all(isinstance(p, str) and 0 < len(p) <= 4096 for p in smp):
             raise Fail("HOOK_ERROR", "(bad witness answer)")
