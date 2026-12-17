@@ -235,7 +235,7 @@ byte for byte (`--undo PATH --list` shows the copies).
 ### Quiet mode needs the OS sandbox
 
 Quiet operation is not a property of the mandate list. It exists only while the witness has a fresh fact that Claude Code runs under the
-strict OS sandbox (macOS only), and the fact is checked fail-closed: if it is missing, stale, or the settings changed in this session, the
+strict OS sandbox (macOS; Linux and WSL2 with bubblewrap + socat, see below), and the fact is checked fail-closed: if it is missing, stale, or the settings changed in this session, the
 witness behaves as if there were no sandbox. **Without it you get questions with a button**: a line the classifier cannot read (`$(...)`,
 `eval`, a function, a path a variable hides) and a file the agent wrote and now runs are asked, as before 0.2.58. We do not promise a number
 of questions per hour; it depends on your work and has not yet been measured on a real owner day (that is the 0.2.58 trial). Other gains of

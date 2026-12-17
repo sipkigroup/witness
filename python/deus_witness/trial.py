@@ -402,6 +402,20 @@ def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
         return None
 
 
+def claim_link(url, platform=None) -> str:
+    """r0663d: the claim link with the platform of the machine that runs `try`/`start` (darwin | linux | wsl2 | wsl1 | win32 ...) as
+    ?os=..., before the #c= part (the secret stays after the #, never sent). The page shows the quiet-mode line by it (web/js/trial.js)."""
+    try:
+        from .hook import strict
+        plat = strict._platform(platform)
+    except Exception:      # noqa: BLE001  a hint only
+        return url
+    if not isinstance(url, str) or "?" in url.split("#", 1)[0] or not re.fullmatch(r"[a-z0-9]{3,12}", str(plat)):
+        return url
+    head, sep, tail = url.partition("#")
+    return head + "?os=" + str(plat) + sep + tail
+
+
 def rules_url(base, folder) -> str:
     """r0637: the rules page with this folder already in it (mandate.html?folder=...; the page's sign-in keeps it: login.js `next` allows
     only [A-Za-z0-9_=&%.-], so every other character, "~" too, is percent-encoded)."""
@@ -545,9 +559,12 @@ def hook_places(project, env) -> dict:
     return out
 
 
-def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
+def run(argv=None, env=None, transport=None, opener=None, out=None, platform=None) -> int:
     e = dict(os.environ if env is None else env)
     out = out or sys.stdout
+    if links.native_windows(platform):                # r0663f (live Windows 16.12): no trial account for a platform the witness cannot judge
+        print("deus-witness try: " + links.WINDOWS_TEXT + " Nothing changed.", file=out)
+        return 2
     ap = argparse.ArgumentParser(prog="deus-witness try", description=__doc__.split("\n\n")[0])
     ap.add_argument("--url", default=e.get("DEUS_WITNESS_URL") or DEFAULT_URL)
     ap.add_argument("--project", default=e.get("CLAUDE_PROJECT_DIR") or os.getcwd(), help="project directory (default: current)")
@@ -662,7 +679,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None) -> int:
     for s in SENT:
         print("  - " + s.replace("{data}", links.data(url)), file=out)
     print("  Privacy: %s/privacy.html   What is checked: %s/dl/docs/coverage.html" % (url, url), file=out)
-    link = j["claim_url"]
+    link = claim_link(j["claim_url"])          # r0663d: + ?os=<platform of THIS machine>: the page offers the sandbox line by the client, not the browser
     opened = shown = False if o.no_browser else _open_browser(link, opener)
     if not shown:
         shown = _to_tty("\nOpen this link in YOUR browser (do not paste it into the agent; it is shown once):\n  %s\n\n" % link)

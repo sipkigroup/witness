@@ -19,6 +19,20 @@ DEFAULT_STATUS = "https://sipkigroup.github.io/witness-server/"
 _PLAIN = re.compile(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~\-/]*)?")
 
 
+# r0663f (live Windows 16.12): native Windows is not supported -- the witness takes POSIX paths only (every call was refused 400 while the
+# client said "is on"). One plain line wherever the person starts or uses Witness on win32; the hook stays fail-closed there.
+WINDOWS_TEXT = ("Deus Witness runs on macOS, Linux and Windows through WSL2. On Windows, open Ubuntu (WSL2) and run the install line there.")
+WINDOWS_TEXT_RU = ("Deus Witness работает на macOS, Linux и Windows через WSL2. На Windows откройте Ubuntu (WSL2) и выполните строку "
+                   "установки там.")
+
+
+def native_windows(platform=None) -> bool:
+    """True on native Windows (sys.platform win32 / cygwin / msys), never inside WSL (that is linux)."""
+    import sys
+    p = platform if platform is not None else sys.platform
+    return p in ("win32", "cygwin", "msys")
+
+
 def site(url=None) -> str:
     """The witness base for a link: `url` if it is a plain http(s) URL (no trailing slash), else the default service."""
     if isinstance(url, str):

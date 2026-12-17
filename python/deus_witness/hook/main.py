@@ -1310,7 +1310,7 @@ def decision(kind: str | None, reason: str = "") -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": kind, "permissionDecisionReason": reason}}
 
 
-USER_SEES = {"APPROVAL_RATE", "AGENT_FROZEN", "RESOURCE", "PERSIST_PLACE", "AGENT_CONFIG_UNAPPROVED", "STRICT_SWITCH_UNAPPROVED", "WITNESS_UNAVAILABLE", "BAD_KEY", "RECIPIENT",
+USER_SEES = {"WINDOWS_NATIVE", "WITNESS_REQUEST_REFUSED", "APPROVAL_RATE", "AGENT_FROZEN", "RESOURCE", "PERSIST_PLACE", "AGENT_CONFIG_UNAPPROVED", "STRICT_SWITCH_UNAPPROVED", "WITNESS_UNAVAILABLE", "BAD_KEY", "RECIPIENT",
              "WITNESS_TIMEOUT", "WITNESS_BUSY", "WITNESS_QUOTA", "PROJECT_ENV"}
 
 
@@ -1376,6 +1376,19 @@ def deny(code: str, rid: str | None = None, detail: str = "", texts: dict | None
                        (NOT_RUN_DENY_RETRY if "retry" in text.lower() else NOT_RUN_DENY))
     if code in USER_SEES:                                 # 0.2.58 (L2 chel01, p.2): shown in the Claude Code window, not only to the model
         out["systemMessage"] = ("Deus Witness отклонил действие: %s%s" if ru else "Deus Witness refused a call: %s%s") % (code, (" - " + detail.strip("()")[:240]) if detail else (" - " + hint if hint else ""))
+    return out
+
+
+def windows_line(env=None) -> str:
+    """r0663f: the one line for native Windows (links.WINDOWS_TEXT), in the account's language."""
+    e = os.environ if env is None else env
+    return links.WINDOWS_TEXT_RU if _ru(e) else links.WINDOWS_TEXT
+
+
+def windows_deny() -> dict:
+    """r0663f: native Windows: the call does not run (fail-closed), and the reason is the platform, not the network."""
+    out = deny("WINDOWS_NATIVE", detail=windows_line(), hint=False)
+    out["systemMessage"] = "Deus Witness: " + windows_line()
     return out
 
 
@@ -5274,6 +5287,15 @@ def _judge(ev, s, witness, deadline, state, tool_name, inp) -> dict:
                 offline.mark_down(s.env, w.url, e.detail)    # 0.2.63 (Н1): the next calls do not wait for it again (offline.DOWN_S)
             out = down_deny("WITNESS_UNAVAILABLE", "%s%s" % (e.code, " (%s: no answer within %.0f s)" % (e.detail, s.connect if "Connect" in e.detail else s.reply) if slow else ""), s.env)
             return unreachable(ev, s, state, "WITNESS_UNAVAILABLE %s" % e.code, out)
+        if 400 <= (e.status or 0) <= 499:
+            # r0663f (live Windows 16.12): a 4xx is the witness answering and refusing THIS request, not "cannot be reached" (that sent people
+            # to check their network). Native Windows: the witness takes POSIX paths only -- said as such, the call stays refused
+            if links.native_windows():
+                return windows_deny()
+            return deny("WITNESS_REQUEST_REFUSED", detail="(%s)" % _t(
+                os.environ, "the witness refused this request: HTTP %s %s%s; nothing ran. Tell the user; `deus-witness-hook --doctor` checks the setup",
+                "сервер Witness отклонил этот запрос: HTTP %s %s%s; ничего не выполнялось. Скажите пользователю; `deus-witness-hook --doctor` проверяет "
+                "настройку") % (e.status, e.code, (": " + str(e.detail)[:200]) if e.detail else ""), hint=False)
         return deny("WITNESS_UNAVAILABLE", detail=e.code)
     except Exception as e:      # noqa: BLE001  whatever goes wrong while judging, the call does not run
         log("cannot judge (%s)" % type(e).__name__)
@@ -6085,6 +6107,15 @@ def main(argv=None) -> None:
                                                                              "additionalContext": "Deus Witness warning for the user: " + t_}},
                                 ensure_ascii=False) + "\n")
                 log(t_)
+                sys.stdout.flush()
+                os._exit(0)
+            if links.native_windows():
+                # r0663f (live Windows 16.12): the session said "Deus Witness is on" while the witness refused every call (400, a Windows
+                # path). Native Windows: one plain line, never "is on"; the calls stay fail-closed (windows_deny)
+                wt_ = windows_line(os.environ)
+                _out(json.dumps({"systemMessage": wt_, "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                                              "additionalContext": "Deus Witness warning for the user: " + wt_}},
+                                ensure_ascii=False) + "\n")
                 sys.stdout.flush()
                 os._exit(0)
             _run_report(ev)

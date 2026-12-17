@@ -1108,6 +1108,8 @@ LINUX_KINDS = ("linux", "wsl2", "wsl1")
 SECCOMP_ARCH = ("x86_64", "amd64", "aarch64", "arm64")
 PROC_VERSION = "/proc/version"
 BINFMT = "/proc/sys/fs/binfmt_misc"
+WSL_CONF = "/etc/wsl.conf"
+WSL_RUN = "/run/WSL"
 WIN_MNT = "/mnt"
 WIN_SKIP = {"public", "default", "default user", "all users", "defaultapppool", "wdagutilityaccount"}
 # 13.11 (r0268): where a Linux desktop keeps what CRED_SOURCES (macOS) names -- browsers' cookie stores (Chrome / Chromium cookies are
@@ -1153,9 +1155,46 @@ def _which(name):
     return shutil.which(name)
 
 
-def wsl_interop(base=None):
-    """True: Windows programs can be started from Linux (binfmt WSLInterop / WSLInterop-late enabled); False: registered disabled or not
-    registered while binfmt_misc is readable; None: cannot tell (binfmt_misc not mounted / unreadable) -> the witness fails closed."""
+def wsl_conf_interop(path=None):
+    """/etc/wsl.conf [interop] enabled -> False only for an explicit enabled=false; True / None otherwise (unset, unreadable, malformed).
+    The file is the person's intent (root-owned; WSL reads it when the distribution starts), not the fact: see wsl_interop."""
+    import configparser
+    cp = configparser.ConfigParser(strict=False, interpolation=None, inline_comment_prefixes=("#", ";"))
+    try:
+        with open(path or WSL_CONF, encoding="utf-8", errors="replace") as f:
+            cp.read_string(f.read(65536))
+        v = cp.get("interop", "enabled", fallback=None)
+    except (OSError, configparser.Error, UnicodeError):
+        return None
+    if v is None:
+        return None
+    v = v.strip().strip('"').strip().lower()
+    return False if v == "false" else (True if v == "true" else None)
+
+
+def wsl_session_interop(env=None, run=None) -> bool:
+    """r0663f: does THIS boot of the distribution serve interop? WSL gives each session with interop on its own socket (/run/WSL/<pid>_interop,
+    named in WSL_INTEROP). Live 16.12 (WSL 3.0.5): interop off -> WSL_INTEROP unset and only 1_interop / 2_interop in /run/WSL; on, and also
+    with wsl.conf edited to false WITHOUT `wsl --shutdown` -> WSL_INTEROP set and a <pid>_interop socket. True also when /run/WSL is unreadable."""
+    e = os.environ if env is None else env
+    if e.get("WSL_INTEROP"):
+        return True
+    try:
+        names = os.listdir(run or WSL_RUN)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return any(n.endswith("_interop") and n not in ("1_interop", "2_interop") for n in names)
+
+
+def wsl_interop(base=None, conf=None, env=None, run=None):
+    """True: Windows programs can be started from Linux; False: they cannot; None: cannot tell -> the witness fails closed.
+    binfmt (WSLInterop / WSLInterop-late): registered disabled, or not registered while binfmt_misc is readable -> False; unreadable -> None.
+    r0663f (live WSL 3.0.5, 16.12): with /etc/wsl.conf [interop] enabled=false the binfmt entry still says "enabled" and cmd.exe fails
+    (rc=1, UtilAcceptVsock timeout after 10 s). So an enabled entry is False only when BOTH say off: wsl.conf has an explicit enabled=false
+    (root-owned) AND this boot serves no interop session (wsl_session_interop: the hook's own WSL_INTEROP unset and no per-session socket) --
+    wsl.conf edited to false without `wsl --shutdown` keeps .exe working (live: rc=0) and stays True. A cheap check: it runs on every call."""
     b = base or BINFMT
     try:
         names = os.listdir(b)
@@ -1166,7 +1205,7 @@ def wsl_interop(base=None):
             try:
                 with open(os.path.join(b, n), encoding="utf-8", errors="replace") as f:
                     if f.readline().strip() == "enabled":
-                        return True
+                        return False if wsl_conf_interop(conf) is False and not wsl_session_interop(env, run) else True
             except OSError:
                 return None
     return False

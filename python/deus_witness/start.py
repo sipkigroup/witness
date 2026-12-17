@@ -101,19 +101,64 @@ def wait_ready(env, out, wait_s, transport=None, sleep=time.sleep, clock=time.ti
         sleep(2)
 
 
-def sandbox_on(env, out, platform=None) -> str:
+FIRST_RUN = ("Claude Code has not been opened in this folder yet. Run `claude` here once, finish its first screens (text style, your API key) "
+             "and answer \"Yes, I trust this folder\", type /exit, then run the same line again (your account and rules are kept).")
+
+
+def _claude_json(env):
+    d = env.get("CLAUDE_CONFIG_DIR")
+    return os.path.join(d, ".claude.json") if d else os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude.json")
+
+
+def first_run_done(env, proj) -> bool:
+    """r0663c (L3 Ubuntu 16.12): Claude Code's own first screens (text style, sign-in / API key, "Do you trust the files in this folder?"
+    with "No, exit" first) came up over the trial question start launched; the Enter that was meant for the question closed Claude Code.
+    True when Claude Code's own state file (~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json) says both: hasCompletedOnboarding, and the
+    trust dialog accepted for this folder or a folder above it (L3 16.12, Claude Code 2.1.351: a subfolder of a trusted folder opens with no
+    dialog, a new folder shows it; declining or leaving it writes nothing). Unreadable / absent / another shape: False (one line, no launch)."""
+    try:
+        with open(_claude_json(env), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(d, dict) or d.get("hasCompletedOnboarding") is not True:
+        return False
+    k = env.get("ANTHROPIC_API_KEY")
+    if isinstance(k, str) and len(k) >= 20:
+        # L3 16.12: a key in the environment that Claude Code has not been asked about yet brings "Detected a custom API key ... Do you want
+        # to use this API key?" ("No (recommended)" first), also after the onboarding; the answer is kept as the key's last 20 characters
+        # in customApiKeyResponses.approved / .rejected (checked on the VM: the stored entry == key[-20:]). Only compared, never printed.
+        r = d.get("customApiKeyResponses")
+        if not (isinstance(r, dict) and any(isinstance(r.get(x), list) and k[-20:] in r[x] for x in ("approved", "rejected"))):
+            return False
+    ps = d.get("projects")
+    if not isinstance(ps, dict):
+        return False
+    p = os.path.realpath(proj)
+    while True:
+        v = ps.get(p)
+        if isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True:
+            return True
+        up = os.path.dirname(p)
+        if up == p:
+            return False
+        p = up
+
+
+def sandbox_on(env, out, platform=None, problems=None) -> str:
     """Write Claude Code's strict sandbox now (the person ticked it on the page and signed it). -> 'on-now' | 'on' | why not.
-    Leaves the hook's mark (strict-consent.json) so the hook does not do it again in the session."""
+    Leaves the hook's mark (strict-consent.json) so the hook does not do it again in the session.
+    r0663: Linux / WSL2 too -- strict.state / strict.setup run their own preflight (strict.linux_problems); problems: its test arguments."""
     from .hook import strict
-    plat = platform or sys.platform
+    plat = strict._platform(platform)
     if strict.refused(env):
         return "refused"                              # r0656: the person turned it off (--undo-strict / uninstall): not again by itself
-    st = strict.state(env, plat)
+    st = strict.state(env, plat, problems=problems)
     res = st
     if st == "off":
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            rc = strict.setup(env, platform=plat, show=False)
+            rc = strict.setup(env, platform=plat, show=False, problems=problems)
         res = "on-now" if rc == 0 and strict.state(env, plat) == "on" else "failed"
     try:
         d = trial.home_dir(env)
@@ -126,7 +171,7 @@ def sandbox_on(env, out, platform=None) -> str:
 
 
 def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subprocess.run, execvp=os.execvp, isatty=None,
-        sleep=time.sleep, clock=time.time, platform=None) -> int:
+        sleep=time.sleep, clock=time.time, platform=None, problems=None) -> int:
     e = dict(os.environ if env is None else env)
     out = out or sys.stdout
     ap = argparse.ArgumentParser(prog="deus-witness start", description=__doc__.split("\n\n")[0])
@@ -143,8 +188,13 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subpr
         if v is not None and not trial.COHORT_RX.fullmatch(v):
             _say(out, "--%s takes letters, digits, _ and - (up to 64). Nothing changed." % k)
             return 2
+    from . import links
+    if links.native_windows(platform):                # r0663f (live Windows 16.12): nothing is made for a platform the witness cannot judge
+        _say(out, links.WINDOWS_TEXT + " Nothing changed.")
+        return 2
     proj = os.path.realpath(o.project)
-    plat = platform or sys.platform
+    from .hook import strict
+    plat = strict._platform(platform)                  # r0663: darwin | linux | wsl2 | wsl1 | sys.platform (sandbox_fact.os_kind)
     claude = shutil.which("claude", path=e.get("PATH"))
     if not claude:
         _say(out, "Claude Code is not installed (no `claude` on PATH). Install it (https://docs.claude.com/en/docs/claude-code/setup), "
@@ -188,20 +238,34 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subpr
     _say(out, "    Done: the account is yours and your rules are signed.")
     # 4. the sandbox the person ticked (signed with the rules)
     m = st.get("mandate") or {}
-    if m.get("strict") is True and plat == "darwin":
-        res = sandbox_on(dict(e, CLAUDE_PROJECT_DIR=proj), out, plat)   # r0651b (R0651-ATAKA N2): the project's .env is closed too
+    why = None
+    if m.get("strict") is True and plat in ("darwin",) + strict.LINUX_FAMILY:
+        res = sandbox_on(dict(e, CLAUDE_PROJECT_DIR=proj), out, plat, problems)   # r0651b (R0651-ATAKA N2): the project's .env is closed too
+        if res == "not-ready":                        # r0663: Linux / WSL2 -- the same preflight --setup-strict runs, in its own words
+            why = strict.linux_problems(plat, **(problems or {}))
         if res in ("on-now", "on"):
             _say(out, "4/4 Sandbox: on (Claude Code's own; fewer questions). Undo: uvx --from deus-witness deus-witness-hook --undo-strict")
         elif res == "refused":
             _say(out, "4/4 Sandbox: off, as you chose (--undo-strict). Turn it on again: uvx --from deus-witness deus-witness-hook --setup-strict")
+        elif why:
+            _say(out, "4/4 Sandbox: off, this machine is not ready for it (Witness will ask more often): " + why[0])
+            for w in why[1:]:
+                _say(out, "    " + w)
         else:
             _say(out, "4/4 Sandbox: could not be turned on here (%s); Witness will ask more often." % res)
+    elif m.get("strict") is True:
+        _say(out, "4/4 Sandbox: off. " + (strict.WSL1 if plat == "wsl1" else
+                                          "Claude Code's sandbox runs only on macOS, Linux and WSL2, not on this system (%s); "
+                                          "Witness will ask more often." % plat))
     else:
-        _say(out, "4/4 Sandbox: off (not ticked on the page%s)." % ("" if plat == "darwin" else ", or not macOS"))
+        _say(out, "4/4 Sandbox: off (not ticked on the page).")
     # 5. Claude Code with the trial question
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if isatty is None else isatty
     if o.no_launch or not tty:
         _say(out, "Next: in this folder run   claude \"%s\"   (one trial question, one touch), then work as usual." % FIRST)
+        return 0
+    if not first_run_done(e, proj):
+        _say(out, FIRST_RUN)                          # r0663c: the trial question would be lost under Claude Code's first screens
         return 0
     _say(out, "Starting Claude Code with one trial question: answer it on the page with one touch.")
     out.flush()
