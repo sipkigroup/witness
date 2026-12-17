@@ -1,5 +1,7 @@
 # Deus Witness™
 
+[![PyPI](https://img.shields.io/pypi/v/deus-witness)](https://pypi.org/project/deus-witness/) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) [![Releases](https://img.shields.io/github/v/release/sipkigroup/witness)](https://github.com/sipkigroup/witness/releases)
+
 **Auto mode decides what is safe. Deus Witness proves a human said yes to the dangerous part - and to exactly that.**
 
 <p align="center"><img src="docs/img/witness-15s.gif" width="760" alt="The agent runs curl to send notes.txt to paste.example; the phone shows one Deus Witness question with Allow once / Allow this from now on / Deny; after Allow once the call runs and the activity log says: Ran, you allowed it"></p>
@@ -72,7 +74,7 @@ attack probes let through. What these numbers do and do not show: [docs/measured
 - **Trial account:** A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before. Right after you make an account Deus Witness offers recovery codes.
 - **Few questions only in quiet mode.** Without it Deus Witness asks about most commands (our friction stand: ~40-110 questions on the
   first day instead of 0-6). Quiet mode needs Claude Code's strict sandbox: macOS; Linux and WSL2 after
-  `sudo apt install bubblewrap socat` (not yet tested live on Linux and WSL2). Containers are not supported.
+  `sudo apt install bubblewrap socat` (tested live on Ubuntu 24.04 and WSL2). Containers are not supported.
 
 ## Turn it off / remove it
 
