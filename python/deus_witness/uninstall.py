@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 
-from . import trial
+from . import links, trial
 from .hook import strict
 
 PLUGIN = "deus-witness@sipkigroup"
@@ -96,6 +96,7 @@ def run(argv=None, env=None, out=None, runner=subprocess.run, isatty=None, ask=N
             _say(out, "Nothing changed.")
             return 1
     rc = 0
+    site = links.configured_url(e)                    # before step 3 may delete the key file that names it
     # 1. the sandbox
     if sandbox_ours(e):
         buf = io.StringIO()
@@ -149,6 +150,9 @@ def run(argv=None, env=None, out=None, runner=subprocess.run, isatty=None, ask=N
         _say(out, "Kept: %d backup file(s) %s.bak-strict-* (delete them when you no longer need them)." % (len(baks), p))
     if rc == 0:
         _say(out, "Done: Claude Code runs as it did before Witness (start a new Claude Code session).")
+    # r0665: removing the client does not touch the server (the trust page says so); the one line that tells where to delete the rest
+    _say(out, "Your account and its journal stay on the server until you delete the account: %s/devices.html (Delete account)." % site)
+    _say(out, links.help_line("cli-uninstall"))      # r0665h (owner 17.12): support is one tap away, the answer comes right away
     return rc
 
 

@@ -172,8 +172,35 @@ def sandbox_on(env, out, platform=None, problems=None) -> str:
 
 def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subprocess.run, execvp=os.execvp, isatty=None,
         sleep=time.sleep, clock=time.time, platform=None, problems=None) -> int:
-    e = dict(os.environ if env is None else env)
+    """r0665h (owner 17.12): every run ends with one line naming the support bot -- help-cli-start when it went through, help-cli-error
+    when it stopped on a problem or was interrupted. Before Claude Code replaces this process (execvp) the line is printed first."""
     out = out or sys.stdout
+    said = []
+
+    def _help(place):
+        if not said:
+            said.append(place)
+            from . import links
+            _say(out, links.help_line(place))
+    try:
+        rc = _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock, platform, problems, _help)
+    except KeyboardInterrupt:
+        _say(out, "\nStopped.")
+        _help("cli-error")
+        return 130
+    except SystemExit as x:                            # argparse: --help (0) or a wrong option (2)
+        if x.code not in (0, None):
+            _help("cli-error")
+        raise
+    except BaseException:
+        _help("cli-error")
+        raise
+    _help("cli-start" if rc == 0 else "cli-error")
+    return rc
+
+
+def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock, platform, problems, _help) -> int:
+    e = dict(os.environ if env is None else env)
     ap = argparse.ArgumentParser(prog="deus-witness start", description=__doc__.split("\n\n")[0])
     ap.add_argument("--url", default=e.get("DEUS_WITNESS_URL") or trial.DEFAULT_URL)
     ap.add_argument("--project", default=os.getcwd(), help="project directory (default: current)")
@@ -268,6 +295,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subpr
         _say(out, FIRST_RUN)                          # r0663c: the trial question would be lost under Claude Code's first screens
         return 0
     _say(out, "Starting Claude Code with one trial question: answer it on the page with one touch.")
+    _help("cli-start")                                 # r0665h: before execvp, which never returns
     out.flush()
     try:
         os.chdir(proj)

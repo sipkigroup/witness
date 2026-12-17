@@ -26,6 +26,25 @@ WINDOWS_TEXT_RU = ("Deus Witness работает на macOS, Linux и Windows �
                    "установки там.")
 
 
+# r0665h (owner 17.12: "a Help button right in the product ... so they know they have support and get an answer right away"): the support bot
+# answers at once and reads screenshots; `help-<place>` tells it where the person got stuck (the bot knows: approve, trial, site, cli-start,
+# cli-error, cli-uninstall; anything else -> drugoe). The bot is the vendor's support, the same for every witness; it never needs the account.
+HELP_BOT = "https://t.me/DeusWitnessBot"
+HELP_PLACES = ("approve", "trial", "site", "cli-start", "cli-error", "cli-uninstall")
+
+
+def help_url(place: str) -> str:
+    """The support bot's link for one place (one of HELP_PLACES; anything else is a bug: ValueError)."""
+    if place not in HELP_PLACES:
+        raise ValueError(place)
+    return "%s?start=help-%s" % (HELP_BOT, place)
+
+
+def help_line(place: str) -> str:
+    """One line for the terminal (English, as every text of the client): where to ask, and that the answer comes right away."""
+    return "%s %s - answers right away." % ("Questions or a problem?" if place == "cli-uninstall" else "Stuck?", help_url(place))
+
+
 def native_windows(platform=None) -> bool:
     """True on native Windows (sys.platform win32 / cygwin / msys), never inside WSL (that is linux)."""
     import sys

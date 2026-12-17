@@ -361,6 +361,17 @@ def way_out(env=None) -> str:
     the person (systemMessage) and to the model (the deny), which must not run it itself: the hook refuses that line like any other."""
     from . import ulang
     ru = ulang.lang(env if env is not None else os.environ) == "ru"      # r0543
+    return _way_out(ru, env) + _help(ru)
+
+
+def _help(ru) -> str:
+    """r0665h (owner 17.12): one sentence naming the support bot (help-cli-error), in the account's language like the rest (r0545)."""
+    from .. import links
+    u = links.help_url("cli-error")
+    return (". Застряли? Поддержка: %s - ответ приходит сразу" % u) if ru else (". Stuck? Support: %s - answers right away" % u)
+
+
+def _way_out(ru, env) -> str:
     if ru and (env or {}).get("CLAUDE_PLUGIN_ROOT"):
         return ("Чтобы работать без Witness, пока он недоступен, пользователь сам в своём терминале выполняет `claude plugin disable %s` и "
                 "перезапускает Claude Code; чтобы включить обратно: `claude plugin enable %s`" % (PLUGIN_ID, PLUGIN_ID))
