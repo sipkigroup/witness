@@ -312,8 +312,28 @@ def install_line(read=None) -> str:
     return "Debian / Ubuntu: sudo apt install bubblewrap socat; Fedora / RHEL: sudo dnf install bubblewrap socat"
 
 
-def linux_problems(plat, weaker=False, which=None, read=None, run=None, machine=None, binfmt=None) -> list:
-    """r0268: why Claude Code's sandbox cannot be quiet mode here, each a sentence a person acts on ([] = go). Never raises."""
+def apparmor_lines() -> list:
+    """r0669b: the AppArmor fix as (command, heredoc body or None) steps; paste_block makes them one paste."""
+    return [("sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'", APPARMOR_PROFILE), ("sudo apparmor_parser -r /etc/apparmor.d/bwrap", None)]
+
+
+def paste_block(cmds) -> str:
+    """r0669b: the steps as ONE shell command a person pastes as is: joined with && on the first line, the heredoc bodies (quoted 'EOF':
+    nothing is expanded) after it. One command, so bash reads the whole paste before the first sudo asks for the password (a later
+    pasted line is never taken as the password or as the answer to apt's question); the first failing step stops the rest."""
+    head = " && ".join(c for c, _ in cmds)
+    return head + "".join("\n" + b + "EOF" for _, b in cmds if b)
+
+
+YES = {"sudo apt install ": "sudo apt install -y ", "sudo dnf install ": "sudo dnf install -y ", "sudo zypper install ": "sudo zypper install -y ",
+       "sudo pacman -S ": "sudo pacman -S --noconfirm "}
+
+
+def linux_problems(plat, weaker=False, which=None, read=None, run=None, machine=None, binfmt=None, cmds=None) -> list:
+    """r0268: why Claude Code's sandbox cannot be quiet mode here, each a sentence a person acts on ([] = go). Never raises.
+    r0669b: cmds (a list) -> also gets the steps that fix it (for paste_block) (only for what a known command fixes: bubblewrap /
+    socat missing on a known distribution, the Ubuntu 24.04 AppArmor rule, user namespaces off); the sentences then point to "the
+    lines below" instead of quoting them. Nothing is run here."""
     rd = read or _read
     try:
         if plat == "wsl1":
@@ -323,8 +343,20 @@ def linux_problems(plat, weaker=False, which=None, read=None, run=None, machine=
         lx = sandbox_fact.linux_probe(plat, which=which, machine=machine, binfmt=binfmt, mnt=None)
         miss = [n for n in ("bwrap", "socat") if not lx.get(n)]
         if miss:
-            return ["Claude Code's sandbox on Linux needs bubblewrap and socat; not found: %s. Install them: %s -- then run this again."
-                    % (", ".join("bubblewrap (bwrap)" if n == "bwrap" else n for n in miss), install_line(rd))]
+            names = ", ".join("bubblewrap (bwrap)" if n == "bwrap" else n for n in miss)
+            il = install_line(rd)
+            if cmds is None or not il.startswith("sudo "):
+                return ["Claude Code's sandbox on Linux needs bubblewrap and socat; not found: %s. Install them: %s -- then run this again."
+                        % (names, il)]
+            cmds.append((next((v + il[len(k):] for k, v in YES.items() if il.startswith(k)), il), None))   # a paste cannot answer [Y/n]
+            aa = (rd(PROC + "/kernel/apparmor_restrict_unprivileged_userns") or "").strip()
+            if aa == "1" and "bwrap" in miss:          # Ubuntu 24.04: the fresh bwrap would be stopped next; one pass instead of two
+                cmds.extend(apparmor_lines())
+                return ["Claude Code's sandbox on Linux needs bubblewrap and socat; not found: %s. The lines below install them and, "
+                        "because this system stops programs like bubblewrap from creating user namespaces "
+                        "(kernel.apparmor_restrict_unprivileged_userns = 1, Ubuntu 24.04), allow it for bubblewrap only "
+                        "(an AppArmor profile /etc/apparmor.d/bwrap)." % names]
+            return ["Claude Code's sandbox on Linux needs bubblewrap and socat; not found: %s. The line below installs them." % names]
         out = []
         if lx.get("arch") not in sandbox_fact.SECCOMP_ARCH:
             out.append("This machine is %s: Claude Code's filter that closes Unix sockets (docker.sock, ssh-agent, the keyring) exists "
@@ -347,7 +379,12 @@ def linux_problems(plat, weaker=False, which=None, read=None, run=None, machine=
             aa = (rd(PROC + "/kernel/apparmor_restrict_unprivileged_userns") or "").strip()
             mx = (rd(PROC + "/user/max_user_namespaces") or "").strip()
             clone = (rd(PROC + "/kernel/unprivileged_userns_clone") or "").strip()
-            if aa == "1":
+            if aa == "1" and cmds is not None:
+                cmds.extend(apparmor_lines())
+                out.append("Ubuntu 24.04 (and 23.10+) stops programs like bubblewrap from creating user namespaces "
+                           "(kernel.apparmor_restrict_unprivileged_userns = 1), so Claude Code's sandbox cannot start (bwrap: %s). "
+                           "The lines below allow it for bubblewrap only (an AppArmor profile /etc/apparmor.d/bwrap)." % first)
+            elif aa == "1":
                 out.append("Ubuntu 24.04 (and 23.10+) stops programs like bubblewrap from creating user namespaces "
                            "(kernel.apparmor_restrict_unprivileged_userns = 1), so Claude Code's sandbox cannot start (bwrap: %s). "
                            "Allow it for bubblewrap only: save this as /etc/apparmor.d/bwrap --\n%s"
@@ -355,6 +392,8 @@ def linux_problems(plat, weaker=False, which=None, read=None, run=None, machine=
                            "kernel.apparmor_restrict_unprivileged_userns=0, and to keep it after a reboot add that line to "
                            "/etc/sysctl.d/60-userns.conf.) Then run this again." % (first, APPARMOR_PROFILE))
             elif mx == "0" or clone == "0":
+                if cmds is not None:
+                    cmds.append(("sudo sysctl -w user.max_user_namespaces=15000" if mx == "0" else "sudo sysctl -w kernel.unprivileged_userns_clone=1", None))
                 out.append("User namespaces are switched off on this machine (%s), so bubblewrap cannot start (bwrap: %s). Switch them on: "
                            "%s -- then run this again." % ("user.max_user_namespaces = 0" if mx == "0" else
                                                            "kernel.unprivileged_userns_clone = 0", first,
@@ -431,9 +470,10 @@ LIMIT = ("In quiet mode a push or a publish the agent runs cannot use your login
          "Code's sandbox protects every .git/config): the agent is told the form that works, git clone --separate-git-dir=DIR.git URL DIR.")
 
 
-def _hosts_line(cmd):
+def _hosts_line(cmd, plat=None):
+    from ..trial import passkey_how                   # r0669b: no "Touch ID" on Linux / WSL2
     return ("Network: the agent's commands reach " + ", ".join(DEFAULT_HOSTS) + " (npm install and pip install work); in auto mode "
-            "any other host is asked in Witness each time (Touch ID). "
+            "any other host is asked in Witness each time (%s). " % passkey_how(plat) +
             "Add your own host: %s --setup-strict --host example.com (in your terminal; a host name, no *)." % cmd)
 
 
@@ -493,7 +533,7 @@ def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False
     cur = _load(p)[0]
     print("QUIET MODE: offer. " + QUIET_LINE, file=out)
     if full:
-        print(_hosts_line(cmd), file=out)
+        print(_hosts_line(cmd, plat), file=out)
     print(KEEPS + " " + LIMIT, file=out)
     new = strict_settings(cur, DEFAULT_HOSTS, env, plat=plat, homes=_homes(plat))
     hs2, cf_ = cred_cut(new, DEFAULT_HOSTS, (), env)    # r0417: the same hosts --setup-strict will write

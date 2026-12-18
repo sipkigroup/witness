@@ -402,6 +402,18 @@ def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
         return None
 
 
+def passkey_how(platform=None) -> str:
+    """r0669b (clean Ubuntu 24.04, 17.12): how THIS machine's person confirms a passkey, in the words they see. macOS: Touch ID; WSL2: the
+    browser is Windows' own, so Windows Hello; Linux: no Touch ID there, the browser offers the phone or a security key."""
+    try:
+        from .hook import strict
+        plat = strict._platform(platform)
+    except Exception:      # noqa: BLE001  a hint only
+        plat = None
+    return {"darwin": "Touch ID", "wsl2": "Windows Hello", "wsl1": "Windows Hello",
+            "linux": "your phone or a security key"}.get(plat, "Touch ID / Windows Hello / phone")
+
+
 def claim_link(url, platform=None) -> str:
     """r0663d: the claim link with the platform of the machine that runs `try`/`start` (darwin | linux | wsl2 | wsl1 | win32 ...) as
     ?os=..., before the #c= part (the secret stays after the #, never sent). The page shows the quiet-mode line by it (web/js/trial.js)."""
@@ -679,7 +691,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
     for s in SENT:
         print("  - " + s.replace("{data}", links.data(url)), file=out)
     print("  Privacy: %s/privacy.html   What is checked: %s/dl/docs/coverage.html" % (url, url), file=out)
-    link = claim_link(j["claim_url"])          # r0663d: + ?os=<platform of THIS machine>: the page offers the sandbox line by the client, not the browser
+    link = claim_link(j["claim_url"], platform)   # r0663d: + ?os=<platform of THIS machine>: the page offers the sandbox line by the client, not the browser
     opened = shown = False if o.no_browser else _open_browser(link, opener)
     if not shown:
         shown = _to_tty("\nOpen this link in YOUR browser (do not paste it into the agent; it is shown once):\n  %s\n\n" % link)
@@ -732,7 +744,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
               "there too; an older plugin does NOT (update it: /plugin update deus-witness)." % ("; ".join("%s (%s)" % (_tilde(d, e), w) for d, w in skipped),
                                                                                                  _tilde(os.path.dirname(path), e)), file=out)
     page = "the browser page that just opened" if opened else "the page at the link above"     # 0.2.40: --no-browser shows a link
-    touches = (page + " asks for two passkey touches (Touch ID / Windows Hello / phone): one makes the passkey, one signs the rules - "
+    touches = (page + " asks for two passkey touches (%s): one makes the passkey, one signs the rules - " % passkey_how(platform) +
                "nothing is allowed before that, and the agent cannot do it for you.")
     places = hook_places(o.project, e)
     vals = set(places.values())

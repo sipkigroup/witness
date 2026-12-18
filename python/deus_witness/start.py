@@ -7,9 +7,13 @@ It does, in this order, saying one line per step:
      deus-witness@sipkigroup`), unless the plugin is already there;
   2. makes a trial account (as `deus-witness try`) and opens the rules page in your browser;
   3. waits until you have touched your passkey twice on that page (GET /v1/trial/status: the account is yours and the rules are signed);
-  4. if you left "sandbox" ticked on the page (macOS), writes Claude Code's strict sandbox into ~/.claude/settings.json (a backup is kept;
+  4. if you left "sandbox" ticked on the page (macOS, Linux, WSL2), writes Claude Code's strict sandbox into ~/.claude/settings.json (a backup is kept;
      undo: deus-witness-hook --undo-strict) BEFORE Claude Code starts, so the very first session already runs in it (no /exit);
   5. starts Claude Code in the project with /deus-witness:first: one harmless trial question you answer with one touch.
+
+On Linux / WSL2, when the sandbox is ticked but this machine needs a one-time sudo step first (bubblewrap / socat missing, Ubuntu
+24.04's AppArmor rule, user namespaces off), step 4 prints the exact lines to paste and exits with 3 without starting Claude Code;
+run the same line again afterwards. Exit: 0 done, 1 / 2 a problem (said), 3 that sudo step, 130 interrupted.
 
 Nothing here can approve anything: only your passkey on the page does. The link that claims the account goes only to the browser (as with
 `try`); this command never prints it."""
@@ -33,6 +37,7 @@ PLUGIN = "deus-witness@sipkigroup"
 FIRST = "/deus-witness:first"
 MIN_CLAUDE = (2, 1, 295)
 ONE_LINE = '/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"'   # what the home page, go and the hook all name
+NOT_READY = 3     # r0669b: Linux / WSL2, the sandbox ticked on the page needs a one-time sudo step first (the lines are printed)
 
 
 def _say(out, s):
@@ -245,14 +250,27 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         buf = io.StringIO()
         targs = ["--project", proj, "--url", o.url] + (["--internal"] if o.internal else []) + \
             sum((["--" + k, getattr(o, k)] for k in ("invite", "cohort") if getattr(o, k)), [])
-        rc = trial.run(targs, env=e, transport=transport, opener=opener, out=buf)
+        opened = []                                   # r0669b: "a page opened" only when the browser said it did
+
+        def _open(u, new=0):
+            import webbrowser
+            r = bool((opener or webbrowser.open)(u, new=new))
+            opened.append(r)
+            return r
+        rc = trial.run(targs, env=e, transport=transport, opener=_open, out=buf, platform=plat)
         text = buf.getvalue()
         if rc not in (0, 2) or (rc == 2 and trial.load_key(e) is None):
             _say(out, text.rstrip())
             return rc
         if "Next: sign new rules" in text or "Next: open " in text:    # r0637: expired rules / another folder: the rules page opened
             _say(out, text.rstrip())
-        _say(out, "2/4 A page opened in your browser. There: press the button and touch Touch ID twice (make your passkey, sign the rules).")
+        how = trial.passkey_how(plat)
+        if opened and opened[-1]:
+            _say(out, "2/4 A page opened in your browser. There: press the button and confirm with %s twice (make your passkey, sign the "
+                      "rules)." % how)
+        else:                                         # the claim link went to this terminal only (trial: /dev/tty), never to this output
+            _say(out, "2/4 Open the link shown above in your browser (on this computer or another one). There: press the button and "
+                      "confirm with %s twice (make your passkey, sign the rules)." % how)
         _say(out, "3/4 Waiting for you on that page... (Ctrl-C stops waiting; the page keeps working)")
         try:
             st = wait_ready(e, out, o.wait, transport, sleep, clock, proj)
@@ -269,7 +287,17 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     if m.get("strict") is True and plat in ("darwin",) + strict.LINUX_FAMILY:
         res = sandbox_on(dict(e, CLAUDE_PROJECT_DIR=proj), out, plat, problems)   # r0651b (R0651-ATAKA N2): the project's .env is closed too
         if res == "not-ready":                        # r0663: Linux / WSL2 -- the same preflight --setup-strict runs, in its own words
-            why = strict.linux_problems(plat, **(problems or {}))
+            fix = []
+            why = strict.linux_problems(plat, cmds=fix, **(problems or {}))
+            if why and fix:                           # r0669b (clean Ubuntu 24.04, 17.12): a known fix -> stop BEFORE Claude Code covers it
+                _say(out, "4/4 Sandbox: this machine is not ready for it yet, so Claude Code is not started now. " + why[0])
+                for w in why[1:]:
+                    _say(out, "    " + w)
+                _say(out, "    Paste these lines into this terminal as they are (one command; sudo asks for your password):\n")
+                _say(out, strict.paste_block(fix) + "\n")
+                _say(out, "Then run the same line again. (To go on without the sandbox instead, Witness asking more often: "
+                          "run   claude \"%s\"   in this folder.)" % FIRST)
+                return NOT_READY
         if res in ("on-now", "on"):
             _say(out, "4/4 Sandbox: on (Claude Code's own; fewer questions). Undo: uvx --from deus-witness deus-witness-hook --undo-strict")
         elif res == "refused":
