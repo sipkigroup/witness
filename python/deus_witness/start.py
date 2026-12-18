@@ -106,8 +106,12 @@ def wait_ready(env, out, wait_s, transport=None, sleep=time.sleep, clock=time.ti
         sleep(2)
 
 
-FIRST_RUN = ("Claude Code has not been opened in this folder yet. Run `claude` here once, finish its first screens (text style, your API key) "
-             "and answer \"Yes, I trust this folder\", type /exit, then run the same line again (your account and rules are kept).")
+FIRST_RUN = ("Claude Code has not finished its first start on this computer yet. Type claude and press Enter, finish its first screens "
+             "(sign-in or API key), type /exit, then paste the same line again (your account and rules are kept).")
+# r0670b (L3 18.12, Claude Code 2.1.352, signed in): `claude "<prompt>"` in a new folder shows only the trust screen ("No, exit" first);
+# after "Yes, I trust this folder" the prompt is NOT lost: it is sent and answered. So an untrusted folder no longer stops start.
+TRUST_LINE = 'Claude Code may ask whether to trust this folder: choose "Yes, I trust this folder" (arrow up, then Enter).'
+MOVED = "DEUS_WITNESS_MOVED"     # set to 1 by web/go when it left the home folder for another one: then no "here" / "this folder"
 
 
 def _claude_json(env):
@@ -115,18 +119,22 @@ def _claude_json(env):
     return os.path.join(d, ".claude.json") if d else os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude.json")
 
 
-def first_run_done(env, proj) -> bool:
-    """r0663c (L3 Ubuntu 16.12): Claude Code's own first screens (text style, sign-in / API key, "Do you trust the files in this folder?"
-    with "No, exit" first) came up over the trial question start launched; the Enter that was meant for the question closed Claude Code.
-    True when Claude Code's own state file (~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json) says both: hasCompletedOnboarding, and the
-    trust dialog accepted for this folder or a folder above it (L3 16.12, Claude Code 2.1.351: a subfolder of a trusted folder opens with no
-    dialog, a new folder shows it; declining or leaving it writes nothing). Unreadable / absent / another shape: False (one line, no launch)."""
+def _state(env):
     try:
         with open(_claude_json(env), encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
-        return False
-    if not isinstance(d, dict) or d.get("hasCompletedOnboarding") is not True:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def onboarding_done(env) -> bool:
+    """r0663c (L3 Ubuntu 16.12): Claude Code's own first screens (text style, sign-in / API key) came up over the trial question start
+    launched; the Enter meant for the question closed Claude Code. True when Claude Code's state file (~/.claude.json, or
+    $CLAUDE_CONFIG_DIR/.claude.json) says hasCompletedOnboarding and, with ANTHROPIC_API_KEY set, that key was answered already.
+    Unreadable / absent / another shape: False (one line, no launch)."""
+    d = _state(env)
+    if d is None or d.get("hasCompletedOnboarding") is not True:
         return False
     k = env.get("ANTHROPIC_API_KEY")
     if isinstance(k, str) and len(k) >= 20:
@@ -136,7 +144,14 @@ def first_run_done(env, proj) -> bool:
         r = d.get("customApiKeyResponses")
         if not (isinstance(r, dict) and any(isinstance(r.get(x), list) and k[-20:] in r[x] for x in ("approved", "rejected"))):
             return False
-    ps = d.get("projects")
+    return True
+
+
+def trusted(env, proj) -> bool:
+    """The trust dialog accepted for this folder or a folder above it (L3 16.12, Claude Code 2.1.351: a subfolder of a trusted folder
+    opens with no dialog, a new folder shows it; declining or leaving it writes nothing)."""
+    d = _state(env)
+    ps = d.get("projects") if d else None
     if not isinstance(ps, dict):
         return False
     p = os.path.realpath(proj)
@@ -148,6 +163,16 @@ def first_run_done(env, proj) -> bool:
         if up == p:
             return False
         p = up
+
+
+def first_run_done(env, proj) -> bool:
+    """Both: the first screens done and this folder (or one above) trusted, i.e. Claude Code opens straight on the question."""
+    return onboarding_done(env) and trusted(env, proj)
+
+
+def _tilde(p, env):
+    h = os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
+    return "~" + p[len(h):] if p == h or p.startswith(h + os.sep) else p
 
 
 def sandbox_on(env, out, platform=None, problems=None) -> str:
@@ -225,6 +250,7 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         _say(out, links.WINDOWS_TEXT + " Nothing changed.")
         return 2
     proj = os.path.realpath(o.project)
+    where = _tilde(proj, e) if e.get(MOVED) == "1" else "this folder"   # r0670b: web/go moved here; the person's terminal did not
     from .hook import strict
     plat = strict._platform(platform)                  # r0663: darwin | linux | wsl2 | wsl1 | sys.platform (sandbox_fact.os_kind)
     claude = shutil.which("claude", path=e.get("PATH"))
@@ -296,12 +322,12 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
                 _say(out, "    Paste these lines into this terminal as they are (one command; sudo asks for your password):\n")
                 _say(out, strict.paste_block(fix) + "\n")
                 _say(out, "Then run the same line again. (To go on without the sandbox instead, Witness asking more often: "
-                          "run   claude \"%s\"   in this folder.)" % FIRST)
+                          "run   claude \"%s\"   in %s.)" % (FIRST, where))
                 return NOT_READY
         if res in ("on-now", "on"):
-            _say(out, "4/4 Sandbox: on (Claude Code's own; fewer questions). Undo: uvx --from deus-witness deus-witness-hook --undo-strict")
+            _say(out, "4/4 Sandbox: on (Claude Code's own; fewer questions).")
         elif res == "refused":
-            _say(out, "4/4 Sandbox: off, as you chose (--undo-strict). Turn it on again: uvx --from deus-witness deus-witness-hook --setup-strict")
+            _say(out, "4/4 Sandbox: off, as you chose earlier.")
         elif why:
             _say(out, "4/4 Sandbox: off, this machine is not ready for it (Witness will ask more often): " + why[0])
             for w in why[1:]:
@@ -317,11 +343,13 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     # 5. Claude Code with the trial question
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if isatty is None else isatty
     if o.no_launch or not tty:
-        _say(out, "Next: in this folder run   claude \"%s\"   (one trial question, one touch), then work as usual." % FIRST)
+        _say(out, "Next: in %s run   claude \"%s\"   (one trial question, one touch), then work as usual." % (where, FIRST))
         return 0
-    if not first_run_done(e, proj):
+    if not onboarding_done(e):
         _say(out, FIRST_RUN)                          # r0663c: the trial question would be lost under Claude Code's first screens
         return 0
+    if not trusted(e, proj):                          # r0670b: only the trust screen comes; the question survives "Yes, I trust"
+        _say(out, TRUST_LINE)
     _say(out, "Starting Claude Code with one trial question: answer it on the page with one touch.")
     _help("cli-start")                                 # r0665h: before execvp, which never returns
     out.flush()
