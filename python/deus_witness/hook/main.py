@@ -1153,7 +1153,27 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
                           "срок ваших правил Witness истёк %s, поэтому каждое действие отклоняется или идёт на вопрос. Что сделать: %s")
                         % (time.strftime("%Y-%m-%d", time.localtime(exp)), fix_try))
             cov = True if cov is False else cov            # the same fix signs rules for this folder: said once
+        home_why = None
         if cov is False and pj:
+            from .form import refuse_reason
+            try:
+                home_why = refuse_reason(pj, e.get("HOME"))
+            except Exception:      # noqa: BLE001  the old line below
+                home_why = None
+        if home_why is not None:
+            # B+ (Fable 18.12; walk-through 86, A'): Claude Code opened in the home folder (or above it). The home folder is never a
+            # project (refuse_reason), so "cd ~ && uvx ... try" or "add this folder" led nowhere; one plain line, no command, no link.
+            # Only the text changes: the verdicts are the same (a save here is asked, as before).
+            rf = kp if isinstance(kp, str) and kp else None
+            if rf:
+                hm = os.path.realpath(e.get("HOME") or os.path.expanduser("~"))
+                rr = os.path.realpath(rf)
+                rf = "~" + rr[len(hm):] if rr.startswith(hm + os.sep) else rr
+            warn.append(T("This is your home folder: Witness asks before each save here",
+                          "Это ваша домашняя папка: здесь Witness спрашивает перед каждым сохранением")
+                        + ((". " + T("Your rules without questions are for %s", "Ваши правила без вопросов — для папки %s") % rf)
+                           if rf else ""))
+        elif cov is False and pj:
             warn.append(T("your Witness rules do NOT cover this folder (%s%s), so the agent cannot save files here. Fix: %s, or add this "
                           "folder on %s",
                           "ваши правила Witness НЕ охватывают эту папку (%s%s), поэтому агент не сможет здесь сохранять файлы. Что сделать: %s "
@@ -1253,6 +1273,12 @@ def quiet_hint(project, env=None, platform=None) -> str | None:
             return None
         f = sandbox_fact.fact({}, os.path.realpath(project) if project else None, env=dict(e))
         why = sandbox_fact.strict_reasons(f, e.get("HOME") or os.path.expanduser("~"))
+        if why and project:
+            from .form import refuse_reason
+            if refuse_reason(os.path.realpath(project), e.get("HOME")) is not None:
+                # B+ follow-up (walk-through 87, A'): the home folder is never a project (its .env files are past counting); its first
+                # screen says one line (session_warnings); "not in effect" stays in deus-witness-hook --doctor
+                return None
         if why:
             return (_t(e, "Deus Witness: quiet mode is set but not in effect in this session (%s); start a new Claude Code session, or see "
                     "deus-witness-hook --doctor.", "Deus Witness: тихий режим включён, но в этой сессии не действует (%s); начните новую сессию "
