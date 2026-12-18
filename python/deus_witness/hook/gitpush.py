@@ -45,7 +45,11 @@ _KEEP = ("PATH", "HOME", "SYSTEMROOT", "LANG", "TMPDIR", "TEMP", "TMP", "USERPRO
 # GIT_* variables that do not change where a push goes (who signs it, the editor, the prompt); any other GIT_* -> no answer
 _GIT_HARMLESS = {"GIT_TERMINAL_PROMPT", "GIT_EDITOR", "GIT_PAGER", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
                  "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE", "GIT_ASKPASS", "GIT_SEQUENCE_EDITOR",
-                 "GIT_MERGE_AUTOEDIT", "GIT_OPTIONAL_LOCKS", "GIT_PS1_SHOWDIRTYSTATE"}
+                 "GIT_MERGE_AUTOEDIT", "GIT_OPTIONAL_LOCKS", "GIT_PS1_SHOWDIRTYSTATE",
+                 # r0668 (L2 17.12 on 0.2.114: no "Goes to", no "from now on" for any push under the strict sandbox): Witness's own
+                 # sandbox profile puts GIT_TEMPLATE_DIR="" into Claude Code's settings env (hook/strict.py), so every hook saw it and
+                 # answered None. It names the template folder `git init` / `git clone` copy from; a push never reads it
+                 "GIT_TEMPLATE_DIR"}
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$", re.S)
 _SCP = re.compile(r"^(?:[^@/:\s]+@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):(.*)$", re.S)
 _BAD = re.compile(r"[\x00-\x20\x7f]")
