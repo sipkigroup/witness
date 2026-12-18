@@ -13,7 +13,7 @@ offline, without us.
 
 ## Install (one line)
 
-Paste it in a terminal, in your project's folder (macOS or Linux; on Windows use WSL; needs Claude Code 2.1.295+):
+Paste it in a terminal, in any folder (macOS or Linux; on Windows use WSL; needs Claude Code 2.1.295+):
 
 ```
 /bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"
@@ -22,9 +22,13 @@ Paste it in a terminal, in your project's folder (macOS or Linux; on Windows use
 If Claude Code asks about terminal setup on first start, choose 2 (later).
 
 It installs [uv](https://docs.astral.sh/uv/) if you have none (no sudo), adds the Witness plugin to Claude Code, makes a free trial
-account (no sign-up form; two passkey touches on the page it opens), turns on the sandbox you leave ticked there and starts Claude Code
-with one trial question. Until those touches nothing runs: a call waits up to 45 s, then it is refused with `TRIAL_NOT_CLAIMED` and the
-link to that page. The script is 40 lines, read it first if you like: <https://witness.sipkigroup.com/go>.
+account (no sign-up form; two passkey touches on the page it opens) and turns on Claude Code's sandbox with a backup of your settings.
+No trial question. Pasted in a project folder, it does not start Claude Code: open it there as usual afterwards.
+Pasted in the home folder, it opens Claude Code by itself in the folder where you last used it (or in a new ~/witness-trial).
+The page shows Installed, Connected, then Active after the first call that goes through Witness. Your rules cover that one folder;
+another folder is added with one touch.
+Until those touches nothing runs: a call waits up to 45 s, then it is refused with `TRIAL_NOT_CLAIMED` and the
+link to that page. The script is 88 lines, read it first if you like: <https://witness.sipkigroup.com/go>.
 
 With uv already: `uvx deus-witness start`. Claude Code already open: `/plugin marketplace add sipkigroup/witness`,
 `/plugin install deus-witness@sipkigroup`, `/deus-witness:try`. On a server or over SSH (no browser there):
