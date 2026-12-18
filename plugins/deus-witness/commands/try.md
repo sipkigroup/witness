@@ -1,12 +1,12 @@
 ---
 description: Set up Deus Witness in about 2 minutes - a trial account, two passkey prompts in your browser, then the waiting call; no sign-up form
-allowed-tools: Bash(deus-witness try), Bash(uvx --quiet --from "deus-witness==0.2.115" deus-witness try)
+allowed-tools: Bash(deus-witness try), Bash(uvx --quiet --from "deus-witness==0.2.116" deus-witness try)
 ---
 Set up Deus Witness for this project with a trial account. Use the Bash tool to run exactly ONE of these commands in the project
 directory, the first that works (do not add arguments):
 
 1. `deus-witness try`
-2. `uvx --quiet --from "deus-witness==0.2.115" deus-witness try`
+2. `uvx --quiet --from "deus-witness==0.2.116" deus-witness try`
 
 If neither exists, tell the user to paste this one line in their own terminal, in the project folder, and stop:
 `/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"` (it installs uv if needed and sets everything up).
@@ -27,4 +27,4 @@ Do not ask the user about quiet mode or the sandbox and do not run --setup-stric
 
 Rules: do not open, print, search for or repeat any link; do not read or print the key file; do not try to finish the browser page yourself -
 after the first touch only the user's passkey signs (before it, a program that controls the user's browser could claim the account, which is why you must not touch the page). If the command says it could not show the link safely, tell the user to run
-`uvx --from deus-witness==0.2.115 deus-witness try` themselves in their own terminal (or `deus-witness try` if they installed it with pip).
+`uvx --from deus-witness==0.2.116 deus-witness try` themselves in their own terminal (or `deus-witness try` if they installed it with pip).
