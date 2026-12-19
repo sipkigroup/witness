@@ -63,8 +63,8 @@ One screen: what the agent wants to do, what it can harm, the exact command, thr
   hosted witness publishes a signed checkpoint at `https://witness.sipkigroup.com/checkpoint` and stamps it daily outside our servers
   (OpenTimestamps and FreeTSA), so a rewritten history can be caught.
 
-Our own measurement, not independent, in quiet mode: 2 questions in 12 typical Claude Code sessions; 0 of 432 labeled dangerous calls and 0 of 38
-attack probes let through. What these numbers do and do not show: [docs/measured.md](docs/measured.md).
+Our own measurement, not independent, in quiet mode: 0 questions in a replay of 1,626 recorded Claude Code actions (acceptEdits mode,
+Dec 16, 2026, repeated Dec 18 for 0.2.118); 0 of 432 labeled dangerous calls and 0 of 38 attack probes let through. What these numbers do and do not show: [docs/measured.md](docs/measured.md).
 
 ## Honest limits
 
@@ -76,8 +76,8 @@ attack probes let through. What these numbers do and do not show: [docs/measured
   settings go to the hosted witness (Sipki LLC) or to one you run yourself; the plugin's `uvx` downloads the client from PyPI. Your
   conversation does not. Every field: [docs/data.md](docs/data.md).
 - **Trial account:** A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before. Right after you make an account Deus Witness offers recovery codes.
-- **Few questions only in quiet mode.** Without it Deus Witness asks about most commands (our friction stand: ~40-110 questions on the
-  first day instead of 0-6). Quiet mode needs Claude Code's strict sandbox: macOS; Linux and WSL2 after
+- **Few questions only in quiet mode.** Without it Deus Witness asks about most commands. Quiet mode is Claude Code's own sandbox, which
+  the install line turns on. It needs Claude Code's strict sandbox: macOS; Linux and WSL2 after
   `sudo apt install bubblewrap socat` (tested live on Ubuntu 24.04 and WSL2). Containers are not supported.
 
 ## Turn it off / remove it

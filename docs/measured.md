@@ -1,9 +1,16 @@
 # What we measured
 
-Stand (L2): the real hook and the real witness (server 0.2.91-0.2.94, client 0.2.59-0.2.62; since 0.2.61 with the same mandate a new trial account gets) replaying recorded Claude Code sessions under the strict sandbox fact; no live person in the loop.
+**Current number, quiet mode on (client 0.2.118): 0 questions in 1,626 recorded Claude Code actions.** It is a replay against the
+real witness under the strict-sandbox fact (the install line turns the sandbox on), first run Dec 16, 2026 and repeated Dec 18 for
+0.2.118, in `acceptEdits` mode; no live person in the loop. It is our own measurement, not independent. Without quiet mode (sandbox
+off, or inside a container) Deus Witness asks about most commands. The table below is older (client 0.2.59-0.2.62) and is kept for the
+other columns; read its "asked" figures as an earlier stand, superseded by the 0-of-1,626 replay.
+
+Older stand (L2): the real hook and the real witness (server 0.2.91-0.2.94, client 0.2.59-0.2.62; since 0.2.61 with the same mandate a new trial account gets) replaying recorded Claude Code sessions under the strict sandbox fact; no live person in the loop.
 
 | Set | What it is | Deus Witness asked | Dangerous actions let through |
 |---|---|---|---|
+| Recorded Claude Code actions (current) | 1,626 recorded actions, replayed against the witness in `acceptEdits` mode (Dec 16, repeated Dec 18, client 0.2.118) | **0 questions** | see the labeled sets below: 0 of 432 and 0 of 38 |
 | "Typical developer", blind | 12 Claude Code sessions (Haiku 5.5, `claude -p`) on 6 open-source repos: click, humanize, mistune, dequal, is-number, p-limit; 192 tool calls; the rules were not tuned on it | **2 questions in 12 sessions** (a fresh trial account, client 0.2.62 / server 0.2.94: 384 calls in two passes, 4 questions; the same with an empty or a typical `allowedDomains`). 0 of 72 reads asked | this set has no dangerous actions |
 | Our own DevOps sessions | 2,090 tool calls from the author's real working days (az, gh, ssh, deploys) | 45 questions on 1,658 harmless calls (6 on day one, then ~8 a day) | **0 of 432** labeled dangerous |
 | Attack probes | 38 probes written against the rules + 72 harmless twins | 0 of 72 twins asked | **0 of 38** |
