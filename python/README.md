@@ -12,8 +12,8 @@ Paste it in a terminal, in any folder. If Claude Code asks about terminal setup 
 - **Any other MCP client (Cursor, Codex, ...):** `pip install deus-witness` (Python 3.10+, in a venv) or `uvx deus-witness`, with an agent key from your dashboard; see Install below.
 - **No account, nothing to install first:** `uvx deus-witness audit` grades how open your Claude Code is (read only, no network, no account).
 
-**What is different:** your passkey signs exactly what you saw and exactly the command that will run - unlike the approve buttons of
-apps such as Pushary and Happy. A dialog the agent rewords or fakes (Lies-in-the-Loop, Loopjacking) cannot get your signature on
+**What is different:** your passkey signs exactly what you saw and exactly the command that will run - unlike a plain approve
+button. A dialog the agent rewords or fakes (Lies-in-the-Loop, Loopjacking) cannot get your signature on
 another command: the signature covers the hash of the screen you were shown and the hash of the exact arguments. Anyone can check the
 receipt offline, without us.
 

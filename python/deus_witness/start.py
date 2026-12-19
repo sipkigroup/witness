@@ -341,7 +341,44 @@ def sandbox_on(env, out, platform=None, problems=None) -> str:
     return res
 
 
-def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subprocess.run, execvp=os.execvp, isatty=None,
+def _in_uv_cache(path, env, realpath=os.path.realpath) -> bool:
+    """An environment uv made for one run (uvx / uv tool run): it lives in uv's cache (archive-v0/<id>, or under UV_CACHE_DIR)."""
+    r = realpath(path).rstrip(os.sep) + os.sep
+    if os.sep + "archive-v0" + os.sep in r:
+        return True
+    c = env.get("UV_CACHE_DIR")
+    return bool(c) and r.startswith(realpath(c).rstrip(os.sep) + os.sep)
+
+
+def own_env_off(env, prefix=None, base_prefix=None, realpath=os.path.realpath) -> dict:
+    """r0672c (robot 19.12, T1): the line runs under uvx, and uvx puts ITS environment's bin (~/.cache/uv/archive-v0/<id>/bin, with
+    deus-witness-hook of the /go pin) first on PATH. Claude Code started from here inherited it, and the plugin's script takes the first
+    `deus-witness-hook` on PATH over its own pin -> the newcomer's first screen was "plugin X runs client Y ... Fix: update both".
+    Returns a copy of env for `claude`: this client's own environment's bin (sys.prefix/bin, every copy, as given or resolved) is taken
+    off PATH, unless the person activated that environment themselves (VIRTUAL_ENV names it and it is not in uv's cache); VIRTUAL_ENV is
+    dropped with it when it named that environment. Not a venv (prefix == base_prefix: a system Python, /usr/bin) -> nothing changes.
+    The rest of PATH (order, relative and empty entries) and every other variable stay the person's. (uvx also sets UV=<its uv>: kept,
+    it names the person's own uv and is not looked at by the plugin.)"""
+    e = dict(env)
+    prefix = sys.prefix if prefix is None else prefix
+    base_prefix = sys.base_prefix if base_prefix is None else base_prefix
+    rp = realpath(prefix)
+    if rp == realpath(base_prefix):
+        return e
+    venv = e.get("VIRTUAL_ENV")
+    named = bool(venv) and realpath(venv) == rp
+    if named and not _in_uv_cache(prefix, e, realpath):
+        return e
+    own = {realpath(os.path.join(prefix, d)) for d in ("bin", "Scripts")}
+    if "PATH" in e:
+        parts = e["PATH"].split(os.pathsep)
+        e["PATH"] = os.pathsep.join(p for p in parts if not (os.path.isabs(p) and realpath(p) in own))
+    if named:
+        e.pop("VIRTUAL_ENV", None)
+    return e
+
+
+def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subprocess.run, execvp=None, isatty=None,
         sleep=time.sleep, clock=time.time, platform=None, problems=None) -> int:
     """r0665h (owner 17.12): every run ends with one line naming the support bot -- help-cli-start when it went through, help-cli-error
     when it stopped on a problem or was interrupted. Before Claude Code replaces this process (execvp) the line is printed first."""
@@ -371,7 +408,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subpr
 
 
 def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock, platform, problems, _help) -> int:
-    e = dict(os.environ if env is None else env)
+    e = own_env_off(os.environ if env is None else env)     # r0672c: uvx's own bin never reaches `claude`
     ap = argparse.ArgumentParser(prog="deus-witness start", description=__doc__.split("\n\n")[0])
     ap.add_argument("--url", default=e.get("DEUS_WITNESS_URL") or trial.DEFAULT_URL)
     ap.add_argument("--project", default=os.getcwd(), help="project directory (default: current)")
@@ -396,6 +433,8 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     from .hook import strict
     plat = strict._platform(platform)                  # r0663: darwin | linux | wsl2 | wsl1 | sys.platform (sandbox_fact.os_kind)
     claude = shutil.which("claude", path=e.get("PATH"))
+    if claude:
+        claude = os.path.abspath(claude)              # r0672c: exec'd after chdir(proj); a relative PATH entry must not move it
     if not claude:
         _say(out, "Claude Code is not installed (no `claude` on PATH). Install it (https://docs.claude.com/en/docs/claude-code/setup), "
                   "then run the same line again.")
@@ -534,7 +573,7 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         _say(out, STARTING_IN % (t, trial.passkey_how(plat)))
         _help("cli-start")                             # r0665h: before execvp, which never returns
         out.flush()
-        execvp(claude, [claude])
+        _exec(execvp, claude, [claude], e)
         return 0
     if o.no_launch or not tty:
         _say(out, "Next: in %s run   claude \"%s\"   (one trial question, one touch), then work as usual." % (where, FIRST))
@@ -559,8 +598,17 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         os.chdir(proj)
     except OSError:
         pass
-    execvp(claude, [claude, FIRST])
+    _exec(execvp, claude, [claude, FIRST], e)
     return 0
+
+
+def _exec(execvp, claude, args, env):
+    """r0672c: Claude Code replaces this process with env (own_env_off: the person's PATH, not uvx's); os.execvp used this process's
+    environ, uvx's bin first. execvp given = our tests' stand-in (file, args)."""
+    if execvp is None:
+        os.execve(claude, args, env)
+    else:
+        execvp(claude, args)
 
 
 def main(argv=None) -> None:

@@ -1030,6 +1030,21 @@ def _t(env, en, ru):
     return ru if _ru(env) else en
 
 
+_CLIENT_FILE = __file__
+
+
+def _client_in_uv_cache(env) -> bool:
+    """r0672d: the client runs from uv's cache (the install line uses uvx): its file is under archive-v0, or under UV_CACHE_DIR."""
+    try:
+        r = os.path.realpath(_CLIENT_FILE)
+        if os.sep + "archive-v0" + os.sep in r or (os.sep + ".cache" + os.sep + "uv" + os.sep) in r:
+            return True
+        c = (env or {}).get("UV_CACHE_DIR")
+        return bool(c) and r.startswith(os.path.realpath(c).rstrip(os.sep) + os.sep)
+    except Exception:      # noqa: BLE001
+        return False
+
+
 def version_warnings(env, latest=None):
     """0.2.57 (QA 03.11, D9): an old plugin pins an old client and nobody notices. -> the warnings (the plugin 0.2.57+ exports its version;
     `latest` = the newest client the witness knows, from GET /v1/hook/status)."""
@@ -1042,10 +1057,16 @@ def version_warnings(env, latest=None):
                  "плагин Deus Witness старше 0.2.57 (он ждёт ответа 600 с и держит старый клиент). Что сделать: /plugin -> "
                  "deus-witness -> Update (или: claude plugin update deus-witness@sipkigroup)"))
     elif pv and _vtuple(pv) and _vtuple(VERSION) and _vtuple(pv) != _vtuple(VERSION):
-        w.append(_t(e, "plugin %s runs client %s (a deus-witness-hook on PATH wins over the plugin's pin). Fix: update both to the same version "
-                 "(/plugin update; pip install -U deus-witness)",
-                 "плагин %s запускает клиент %s (deus-witness-hook из PATH главнее версии плагина). Что сделать: обновите оба до одной версии "
-                 "(/plugin update; pip install -U deus-witness)") % (pv, VERSION))
+        if _client_in_uv_cache(e):
+            w.append(_t(e, "plugin %s runs client %s (the client from the install line is not the plugin's version). Fix: paste the install line "
+                     "from the home page (witness.sipkigroup.com) again; it updates both",
+                     "плагин %s запускает клиент %s (клиент из строки установки не той версии, что плагин). Что сделать: вставьте строку "
+                     "установки с главной (witness.sipkigroup.com) ещё раз, обновится и то и другое") % (pv, VERSION))
+        else:
+            w.append(_t(e, "plugin %s runs client %s (a deus-witness-hook on PATH wins over the plugin's pin). Fix: update both to the same version "
+                     "(/plugin update; pip install -U deus-witness)",
+                     "плагин %s запускает клиент %s (deus-witness-hook из PATH главнее версии плагина). Что сделать: обновите оба до одной версии "
+                     "(/plugin update; pip install -U deus-witness)") % (pv, VERSION))
     if isinstance(latest, str) and _vtuple(latest) and _vtuple(VERSION) and _vtuple(VERSION) < _vtuple(latest):
         w.append(_t(e, "client %s is older than %s, the newest this witness knows. Fix: /plugin -> deus-witness -> Update",
                     "клиент %s старее %s, самого нового из известных этому серверу. Что сделать: /plugin -> deus-witness -> Update") % (VERSION, latest))
@@ -1149,8 +1170,9 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
             cov = False                                   # an older witness: the trial mandate is the one made for the key file's folder
         exp = m.get("exp") if isinstance(m, dict) and m.get("expired") is True and isinstance(m.get("exp"), int) else None
         if exp is not None:                               # r0637: the server says the term (0.2.108+); expired rules are said first
-            warn.append(T("your Witness rules expired on %s, so every call is refused or asked. Fix: %s",
-                          "срок ваших правил Witness истёк %s, поэтому каждое действие отклоняется или идёт на вопрос. Что сделать: %s")
+            # r0672 den8 (L1 19.12): after the term EVERY call is refused (deny/EXPIRED, reads too), none is asked
+            warn.append(T("your Witness rules expired on %s, so every call is refused. Fix: %s",
+                          "срок ваших правил Witness истёк %s, поэтому каждое действие отклоняется. Что сделать: %s")
                         % (time.strftime("%Y-%m-%d", time.localtime(exp)), fix_try))
             cov = True if cov is False else cov            # the same fix signs rules for this folder: said once
         home_why = None
@@ -1337,7 +1359,8 @@ def decision(kind: str | None, reason: str = "") -> dict:
 
 
 USER_SEES = {"WINDOWS_NATIVE", "WITNESS_REQUEST_REFUSED", "APPROVAL_RATE", "AGENT_FROZEN", "RESOURCE", "PERSIST_PLACE", "AGENT_CONFIG_UNAPPROVED", "STRICT_SWITCH_UNAPPROVED", "WITNESS_UNAVAILABLE", "BAD_KEY", "RECIPIENT",
-             "WITNESS_TIMEOUT", "WITNESS_BUSY", "WITNESS_QUOTA", "PROJECT_ENV"}
+             "WITNESS_TIMEOUT", "WITNESS_BUSY", "WITNESS_QUOTA", "PROJECT_ENV",
+             "EXPIRED"}      # r0672 den8: the rules ended mid-session: the person sees the fix line (server reasons.py), not only the model
 
 
 INTERNAL = {"HOOK_ERROR"}
@@ -1380,6 +1403,12 @@ NOT_RUN_RU = "Этот шаг НЕ выполнен. Не повторяйте �
 NOT_RUN_RU_RETRY = "Этот шаг НЕ выполнен. Продолжайте с остальной частью исходной просьбы пользователя."
 
 
+EXPIRED_PERSON = ("Your Witness rules have expired. In an ordinary terminal (not in Claude), in the project folder, run: "
+                  "uvx --from deus-witness deus-witness try - one passkey touch and it is on for 30 days again.")
+EXPIRED_PERSON_RU = ("Ваши правила Witness истекли. В обычном терминале (не в Claude) в папке проекта выполните: "
+                     "uvx --from deus-witness deus-witness try - одно касание passkey, и снова на 30 дней.")
+
+
 def deny(code: str, rid: str | None = None, detail: str = "", texts: dict | None = None, hint: bool = True) -> dict:
     """texts: {code: [kind, text]} from the witness' answer; the hook's own codes are in messages.LOCAL.
     hint=False (0.2.40): the detail already says what to do; the code's hint would repeat it."""
@@ -1402,6 +1431,8 @@ def deny(code: str, rid: str | None = None, detail: str = "", texts: dict | None
                        (NOT_RUN_DENY_RETRY if "retry" in text.lower() else NOT_RUN_DENY))
     if code in USER_SEES:                                 # 0.2.58 (L2 chel01, p.2): shown in the Claude Code window, not only to the model
         out["systemMessage"] = ("Deus Witness отклонил действие: %s%s" if ru else "Deus Witness refused a call: %s%s") % (code, (" - " + detail.strip("()")[:240]) if detail else (" - " + hint if hint else ""))
+        if code == "EXPIRED":                             # r0672 den8 (objection 1): the person's own line; the model's text ("tell the user to run ...") stays in the reason
+            out["systemMessage"] = EXPIRED_PERSON_RU if ru else EXPIRED_PERSON
     return out
 
 
