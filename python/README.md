@@ -62,7 +62,7 @@ Fastest start for Claude Code (0.2.28+, no sign-up form): `deus-witness try` in 
 agent key to `~/.config/deus-witness/agent-key.json` (mode 600; the hook and the Claude Code plugin use it when `DEUS_WITNESS_KEY` is not
 set; 0.2.50: when that is not writable, to the next of `~/Library/Application Support/deus-witness` on macOS or `~/.deus-witness`, and it says
 where) and opens a page in your browser: when the agent first needs you, that page asks for two passkey touches (Touch ID / Windows Hello / phone):
-one makes your account's key, one signs the recommended rules. Nothing is allowed before that touch. A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before.
+one makes your account's key, one signs the recommended rules. The sandbox is signed only on the quick-start page; rules re-signed on `mandate.html` carry no sandbox choice, and `start` then leaves Claude Code's sandbox settings as they are and says so. Nothing is allowed before that touch. A quick start account without a passkey is erased after 7 days if your hook never calls; an account in use is kept: it is erased only after 90 days with no call from your hook and no sign-in, and with a passkey you get a push 14 days before.
 (or `pipx install deus-witness`). Then one entry in your MCP client config (the example of the quickstart and of the dashboard; the bundled demo tools, nothing real happens; after `--` put the command of the MCP server you want witnessed):
 ```json
 {"mcpServers": {"witnessed": {"command": "deus-witness-mcp",

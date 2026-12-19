@@ -57,6 +57,11 @@ NO_PROJECT = ("Witness is added to Claude Code. To connect it, open Claude Code 
               "then paste the same line again: it finds that folder by itself.")
 SANDBOX_KEPT_OFF = "4/4 Sandbox: left off, because you switched it off in Claude Code's settings yourself (Witness will ask more often)."
 SANDBOX_MANAGED = "4/4 Sandbox: not changed, your organization manages Claude Code's settings on this computer."
+# r0671c: the signed rules do not ask for the sandbox (mandate.strict is not true): they were signed on a page that does not offer it -- the
+# rules page (mandate.html) has no sandbox field, and the trial page shows the sandbox line only where it runs (?os= of the client, or a Mac
+# browser for an older client). There is no box to tick any more (A1), so "not ticked" was not true.
+SANDBOX_NOT_SIGNED = ("4/4 Sandbox: off. The rules signed for this folder do not turn it on (the page they were signed on does not offer it), "
+                      "so Witness will ask more often. To turn it on: uvx --from deus-witness deus-witness-hook --setup-strict")
 NOT_READY = 3     # r0669b: Linux / WSL2, the sandbox ticked on the page needs a one-time sudo step first (the lines are printed)
 
 
@@ -485,12 +490,20 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
                 _say(out, "    " + w)
         else:
             _say(out, "4/4 Sandbox: could not be turned on here (%s); Witness will ask more often." % res)
-    elif m.get("strict") is True:
+    elif m.get("strict") is True or plat not in ("darwin",) + strict.LINUX_FAMILY:   # r0671c: no sandbox here, whatever was signed
         _say(out, "4/4 Sandbox: off. " + (strict.WSL1 if plat == "wsl1" else
                                           "Claude Code's sandbox runs only on macOS, Linux and WSL2, not on this system (%s); "
                                           "Witness will ask more often." % plat))
     else:
-        _say(out, "4/4 Sandbox: off (not ticked on the page).")
+        # r0671: the page that signed these rules (mandate.html) has no sandbox field; what Claude Code's settings hold is left as it is
+        # and said as it is (before: "off" even when the person's sandbox was on)
+        from .hook import strict as _strict
+        _d = _json_file(_strict.settings_path(e))
+        _sb = _d.get("sandbox") if _d else None
+        if isinstance(_sb, dict) and _sb.get("enabled") is True:
+            _say(out, "4/4 Sandbox: on in Claude Code's settings (these rules did not change it).")
+        else:
+            _say(out, SANDBOX_NOT_SIGNED)
     # 5. A1 (duel 18.12): no trial question -- one line; the page shows Installed -> Connected -> Active. B+: from ~, claude opens there
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if isatty is None else isatty
     if not o.launch:
