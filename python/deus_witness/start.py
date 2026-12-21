@@ -4,7 +4,9 @@
 
 It does, in this order, saying one line per step:
   1. adds the Witness plugin to Claude Code for your user (`claude plugin marketplace add sipkigroup/witness`, `claude plugin install
-     deus-witness@sipkigroup`), unless the plugin is already there: it works in every project, no folder is opened or trusted;
+     deus-witness@sipkigroup`), unless the plugin is already there: it works in every project, no folder is opened or trusted; an
+     installed plugin OLDER than this line is updated (`claude plugin marketplace update`, `claude plugin update`; r0673), a newer one
+     is left as it is;
   2. makes your account (as `deus-witness try`) with the rules for the project folder (the current one; from the home folder, web/go
      passes the folder where Claude Code ran last, or else ~/witness-trial it made) and opens the page in your browser;
   3. waits until you have confirmed with your passkey on that page (GET /v1/trial/status: the account is yours and the rules are signed);
@@ -92,6 +94,76 @@ def add_plugin(claude, env, out, run=subprocess.run) -> bool:
             _say(out, "`claude %s` failed:\n%s" % (" ".join(argv[1:]), ((r.stderr or "") + (r.stdout or "")).strip()[-800:]))
             return False
     return True
+
+
+def _vt(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except (TypeError, ValueError):
+        return None
+
+
+def plugin_versions(env) -> list:
+    """r0673: the versions of Deus Witness plugin installs as Claude Code recorded them (2.1.353, checked 21.12): installed_plugins.json
+    {"plugins": {"deus-witness@<mkt>": [{"scope", "installPath", "version"}]}}; the install's .claude-plugin/plugin.json when "version" is
+    missing. -> [(scope, version)], versions as strings; [] when none is recorded (a settings.json hook, or nothing). Never raises."""
+    from .hook import failsafe
+    found = []
+    try:
+        with open(os.path.join(failsafe.user_config_dir(env), "plugins", "installed_plugins.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        for pid, insts in (d.get("plugins") or {}).items():
+            if not isinstance(pid, str) or pid.split("@", 1)[0] != failsafe.PLUGIN_NAME or not isinstance(insts, list):
+                continue
+            for i in insts:
+                if not isinstance(i, dict):
+                    continue
+                v = i.get("version")
+                if not _vt(v) and isinstance(i.get("installPath"), str):
+                    try:
+                        with open(os.path.join(i["installPath"], ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+                            v = json.load(f).get("version")
+                    except (OSError, ValueError, AttributeError):
+                        v = None
+                if _vt(v):
+                    found.append((i.get("scope") or "user", str(v)))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return found
+    return found
+
+
+def update_plugin(claude, env, run=subprocess.run, cwd=None) -> str:
+    """r0673 (owner's pass 20.12: the window kept the plugin 0.2.118, so the client 0.2.118 it pins, while the line was 0.2.120): bring an
+    OLDER installed plugin up to this client's version; never downgrade a newer one. `claude plugin install` on an installed plugin does
+    not update it (2.1.353, 21.12); `claude plugin marketplace update <mkt>` refreshes the catalog, `claude plugin update <id> -s <scope>`
+    re-records the install (both rc 0, non-interactive, same check). -> the text after "1/4 Witness plugin: "."""
+    from . import __version__ as mine
+    vs = plugin_versions(env)
+    if not vs:
+        return "already in Claude Code."
+    older = [(sc, v) for sc, v in vs if _vt(v) < _vt(mine)]
+    if not older:
+        newer = sorted({v for _, v in vs if _vt(v) > _vt(mine)}, key=_vt)
+        if newer:
+            return "already in Claude Code (%s, newer than this line's %s; left as it is)." % (newer[-1], mine)
+        return "already in Claude Code."
+    was = min((v for _, v in older), key=_vt)
+    fix = "Claude Code keeps using the plugin %s (and its client): run `claude plugin update %s`, then restart Claude Code." % (was, PLUGIN)
+    mkt = PLUGIN.split("@", 1)[1]
+    steps = [[claude, "plugin", "marketplace", "update", mkt]] + \
+        [[claude, "plugin", "update", PLUGIN, "-s", sc] for sc in sorted({sc for sc, _ in older})]
+    for argv in steps:
+        try:
+            r = run(argv, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL, env=env, cwd=cwd)
+        except (OSError, subprocess.SubprocessError) as x:
+            return "could not update (%s: %s). %s" % (" ".join(argv[1:4]), type(x).__name__, fix)
+        if r.returncode != 0:
+            why = ((r.stderr or "") + (r.stdout or "")).strip().splitlines()
+            return "could not update (`claude %s`: %s). %s" % (" ".join(argv[1:]), (why[-1] if why else "rc %s" % r.returncode)[-200:], fix)
+    left = [v for _, v in plugin_versions(env) if _vt(v) < _vt(mine)]
+    if left:
+        return "could not update (it still says %s). %s" % (min(left, key=_vt), fix)
+    return "updated to %s (was %s). A Claude Code window already open picks it up after a restart." % (mine, was)
 
 
 def status(env, transport=None, project=None):
@@ -447,7 +519,7 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     from .hook.form import refuse_reason
     no_project = refuse_reason(proj, e.get("HOME")) is not None    # A1: pasted in ~ with no folder Claude Code knows: no folder is made
     if trial.hook_installed(proj, e) is True:
-        _say(out, "1/4 Witness plugin: already in Claude Code.")
+        _say(out, "1/4 Witness plugin: " + update_plugin(claude, e, runner, proj))   # r0673: an older plugin is brought up
     else:
         if not add_plugin(claude, e, out, runner):
             return 1

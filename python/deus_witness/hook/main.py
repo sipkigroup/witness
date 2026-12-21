@@ -1045,6 +1045,14 @@ def _client_in_uv_cache(env) -> bool:
         return False
 
 
+# r0673: one path for every "old plugin / old client" warning -- the install line, whose start (0.2.121+) now updates an older plugin
+# (claude plugin marketplace update + claude plugin update); the plugin pins its client, so the plugin is what must move.
+_FIX_EN = ("paste the install line from the home page (witness.sipkigroup.com) again in a terminal; it updates the plugin and its client. "
+           "Then restart Claude Code")
+_FIX_RU = ("вставьте строку установки с главной (witness.sipkigroup.com) ещё раз в терминал: она обновит плагин и его клиент. "
+           "Затем перезапустите Claude Code")
+
+
 def version_warnings(env, latest=None):
     """0.2.57 (QA 03.11, D9): an old plugin pins an old client and nobody notices. -> the warnings (the plugin 0.2.57+ exports its version;
     `latest` = the newest client the witness knows, from GET /v1/hook/status)."""
@@ -1052,24 +1060,20 @@ def version_warnings(env, latest=None):
     w = []
     pv = e.get("DEUS_WITNESS_PLUGIN_VERSION")
     if e.get("CLAUDE_PLUGIN_ROOT") and not pv:
-        w.append(_t(e, "the Deus Witness plugin is older than 0.2.57 (it waits 600 s per question and pins an old client). Fix: /plugin -> "
-                 "deus-witness -> Update (or: claude plugin update deus-witness@sipkigroup)",
-                 "плагин Deus Witness старше 0.2.57 (он ждёт ответа 600 с и держит старый клиент). Что сделать: /plugin -> "
-                 "deus-witness -> Update (или: claude plugin update deus-witness@sipkigroup)"))
+        w.append(_t(e, "the Deus Witness plugin is older than 0.2.57 (it waits 600 s per question and pins an old client). Fix: " + _FIX_EN,
+                 "плагин Deus Witness старше 0.2.57 (он ждёт ответа 600 с и держит старый клиент). Что сделать: " + _FIX_RU))
     elif pv and _vtuple(pv) and _vtuple(VERSION) and _vtuple(pv) != _vtuple(VERSION):
         if _client_in_uv_cache(e):
-            w.append(_t(e, "plugin %s runs client %s (the client from the install line is not the plugin's version). Fix: paste the install line "
-                     "from the home page (witness.sipkigroup.com) again; it updates both",
-                     "плагин %s запускает клиент %s (клиент из строки установки не той версии, что плагин). Что сделать: вставьте строку "
-                     "установки с главной (witness.sipkigroup.com) ещё раз, обновится и то и другое") % (pv, VERSION))
+            w.append(_t(e, "plugin %s runs client %s (the client from the install line is not the plugin's version). Fix: " + _FIX_EN,
+                     "плагин %s запускает клиент %s (клиент из строки установки не той версии, что плагин). Что сделать: " + _FIX_RU) % (pv, VERSION))
         else:
             w.append(_t(e, "plugin %s runs client %s (a deus-witness-hook on PATH wins over the plugin's pin). Fix: update both to the same version "
-                     "(/plugin update; pip install -U deus-witness)",
+                     "(the plugin: the install line from the home page, witness.sipkigroup.com; the client: pip install -U deus-witness)",
                      "плагин %s запускает клиент %s (deus-witness-hook из PATH главнее версии плагина). Что сделать: обновите оба до одной версии "
-                     "(/plugin update; pip install -U deus-witness)") % (pv, VERSION))
+                     "(плагин: строка установки с главной, witness.sipkigroup.com; клиент: pip install -U deus-witness)") % (pv, VERSION))
     if isinstance(latest, str) and _vtuple(latest) and _vtuple(VERSION) and _vtuple(VERSION) < _vtuple(latest):
-        w.append(_t(e, "client %s is older than %s, the newest this witness knows. Fix: /plugin -> deus-witness -> Update",
-                    "клиент %s старее %s, самого нового из известных этому серверу. Что сделать: /plugin -> deus-witness -> Update") % (VERSION, latest))
+        w.append(_t(e, "client %s is older than %s, the newest this witness knows. Fix: " + _FIX_EN,
+                    "клиент %s старее %s, самого нового из известных этому серверу. Что сделать: " + _FIX_RU) % (VERSION, latest))
     return w
 
 
@@ -1221,10 +1225,12 @@ def session_warnings(project, env=None, transport=None, timeout=5.0, session_id=
         if nobody and not _off(e, "DEUS_WITNESS_OPEN_BROWSER"):
             # r0637 (owner's L3 14.12): no phone, no chat: a question opened only in this computer's browser and hung there. One plain line
             # for the person (not a warning, not for the model), trial accounts too: what, and what to do
-            SS_NOTE[:] = [T("Questions reach only this browser: turn on notifications on your phone -- open %s/app.html on the phone, add it "
-                            "to the Home Screen, tap Get questions on your phone.",
-                            "Вопросы приходят только в этот браузер: включите уведомления на телефоне -- откройте %s/app.html на телефоне, "
-                            "добавьте на экран «Домой», нажмите «Получать вопросы на телефон».") % s.url]
+            # r0673 (owner's walk 20.12): no "--"; the words of the Dashboard (web/js/channels.js noChannelText) without the QR code a
+            # terminal cannot show -- the address stays: it is the only way to the page from here
+            SS_NOTE[:] = [T("Questions reach only this browser. To get them on your phone, open %s/app.html there, add it to the Home Screen "
+                            "and tap Get questions on your phone.",
+                            "Вопросы приходят только в этот браузер. Чтобы получать их на телефоне, откройте там %s/app.html, добавьте "
+                            "на экран «Домой» и нажмите «Получать вопросы на телефон».") % s.url]
         if nobody and not trial and _off(e, "DEUS_WITNESS_OPEN_BROWSER"):
             warn.append(T("questions reach nobody: the browser page is off here and no phone or chat is connected, so the agent waits %s s "
                           "and is refused. Fix: open %s/app.html on your phone and turn on notifications (or connect Telegram there)",

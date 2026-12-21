@@ -587,6 +587,12 @@ CUT_LINE = ("Not listed: %s -- a credential the agent's commands could use is on
             "anyway: --host github.com --host registry.npmjs.org (Witness then asks about code while that credential is reachable).")
 
 
+# r0673 (задача 123, мир 19.12: setup-strict rc=0, yet the session ran in bypassPermissions and was not quiet -- sandbox_fact.facts_ok,
+# NET_LOCKED_MODES): one honest line, behaviour unchanged
+MODE_LINE = ("Quiet mode works when Claude Code runs in auto, default, acceptEdits or plan mode. In bypassPermissions mode "
+             "(--dangerously-skip-permissions) it is off: any host is reachable, so Witness keeps asking.")
+
+
 def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None, weaker=False, problems=None, asked=()) -> int:
     """hosts None = DEFAULT_HOSTS; extra names come from --host. show=False: the change was just shown (the terminal's yes), not again.
     full (0.2.61): the whole diff (default: only for a dry run, the explicit "show me the change"); else the short list (summary).
@@ -626,6 +632,7 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
     cut_ = [h for h in hs if h not in hs2]
     if not diff:
         print("already strict: %s" % p)
+        print(MODE_LINE)
         _cred_places(new, env, plat)
         return 0
     if weaker:
@@ -659,6 +666,7 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
     print("written: %s (backup: %s; undo: deus-witness-hook --undo-strict)" % (p, bak if os.path.exists(bak) else "none, the file was new"))
     print("Quiet mode starts with your NEXT Claude Code session: /exit, then start claude again (the witness treats a session whose "
           "settings changed as not strict).")
+    print(MODE_LINE)
     _cred_places(new, env, plat)
     return 0
 
