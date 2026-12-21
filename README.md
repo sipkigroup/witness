@@ -28,8 +28,10 @@ Pasted in the home folder, it opens Claude Code by itself in the folder where yo
 The page shows Installed, Connected, then Active after the first call that goes through Witness. Your rules cover that one folder;
 another folder is added with one touch.
 Until both touches are done, only Claude Code's own reads of files that hold no secrets run; every other step, shell commands
-included, does not run: it waits up to 120 s for your touches, then it is refused with `TRIAL_NOT_CLAIMED` and the
-link to that page. The script is 88 lines, read it first if you like: <https://witness.sipkigroup.com/go>.
+included, does not run: it waits up to 120 s for your touches, then it is refused as "no passkey yet" (`TRIAL_NOT_CLAIMED`) and the
+link to that page. Your rules last 30 days; when they end, every step of the agent, reads too, is refused until you run
+`uvx --from deus-witness deus-witness try` in a terminal in the project folder and touch your passkey (each refusal says so).
+The script is 88 lines, read it first if you like: <https://witness.sipkigroup.com/go>.
 
 With uv already: `uvx deus-witness start`. Claude Code already open: `/plugin marketplace add sipkigroup/witness`,
 `/plugin install deus-witness@sipkigroup`, `/deus-witness:try`. On a server or over SSH (no browser there):
@@ -66,7 +68,7 @@ One screen: what the agent wants to do, what it can harm, the exact command, thr
   FreeTSA), so a rewritten history can be caught.
 
 Our own measurement, not independent, in quiet mode: 0 questions in a replay of 1,626 recorded Claude Code actions (acceptEdits mode,
-Dec 16, 2026, repeated Dec 18 for client 0.2.118, not yet repeated for 0.2.120, which the install line now installs); 0 of 432 labeled dangerous calls and 0 of 38 attack probes let through. What these numbers do and do not show: [docs/measured.md](docs/measured.md).
+Dec 16, 2026, repeated Dec 18 for client 0.2.118, not yet repeated for 0.2.121, which the install line now installs); 0 of 432 labeled dangerous calls and 0 of 38 attack probes let through. What these numbers do and do not show: [docs/measured.md](docs/measured.md).
 
 ## Honest limits
 

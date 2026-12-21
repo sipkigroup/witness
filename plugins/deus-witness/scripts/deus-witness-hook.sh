@@ -10,9 +10,9 @@
 #   deus-witness-hook.sh --session-end     SessionEnd: tells the witness the session ended (r0414e: its silence watch then says nothing)
 #
 # Where the client comes from, in this order:
-#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.120"; Python 3.10+ in a venv OUTSIDE the project: one found inside
+#   1. `deus-witness-hook` on PATH (pip install "deus-witness==0.2.121"; Python 3.10+ in a venv OUTSIDE the project: one found inside
 #      the project, as found or resolved, is not used - the agent may write there)
-#   2. `uvx --from "deus-witness==0.2.120" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
+#   2. `uvx --from "deus-witness==0.2.121" deus-witness-hook` (needs uv: https://docs.astral.sh/uv/)
 #
 # The agent key: DEUS_WITNESS_KEY, else the key file `deus-witness try` saved (0.2.65: the plugin has no settings screen any more; a value
 # saved by an older plugin's "Configure" screen, CLAUDE_PLUGIN_OPTION_AGENT_KEY, is still read)
@@ -114,7 +114,7 @@ if dw_proj_sets PATH; then
 fi
 dw_proj_sets CLAUDE_CODE_EXECPATH && unset CLAUDE_CODE_EXECPATH      # only the version check below runs it: the project's is ignored
 
-SPEC="deus-witness==0.2.120"
+SPEC="deus-witness==0.2.121"
 SIGNUP="https://witness.sipkigroup.com/signup.html"
 # r0650 (PUT-NOVICHKA-SPEKA-1512 No. 11): every "not set up / no client / no key" text names the SAME one line as the home page
 ONELINE='/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"'
@@ -294,7 +294,7 @@ elif [ -n "$dropped" ]; then
   done
 fi
 if [ ${#runner[@]} -eq 0 ] && command -v uvx >/dev/null 2>&1; then
-  runner=(uvx --no-config --quiet --from "deus-witness==0.2.120" deus-witness-hook)   # literal pin: the directory validator must see it
+  runner=(uvx --no-config --quiet --from "deus-witness==0.2.121" deus-witness-hook)   # literal pin: the directory validator must see it
 fi
 INPROJ_MSG="the deus-witness-hook on PATH ($inproj) is inside the project (or resolves there), where the agent may write, so it is not used. Install uv (https://docs.astral.sh/uv/), or install the client outside the project (a venv elsewhere)"
 

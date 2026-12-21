@@ -38,12 +38,22 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - name: Tag must equal the SDK version
-        if: github.event_name == 'push'
-        run: bash scripts/check-version.sh "${GITHUB_REF_NAME}"
+      # A tag vX.Y.Z is a release of the PyPI client; the SDK has its own version. On a tag that is not the SDK's version the job
+      # says so and publishes nothing (a skip, not a failure); by hand (only=npm) the SDK version in the tree is published.
+      - name: On a tag, publish the SDK only when the tag equals its version
+        id: ver
+        run: |
+          bash scripts/check-version.sh
+          v="$(node -p "require('./sdk-ts/package.json').version")"
+          if [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF_NAME}" != "v${v}" ]; then
+            echo "::notice title=npm skipped::tag ${GITHUB_REF_NAME} is not the SDK version v${v}; the SDK is published by its own tag or by hand (only=npm)"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: npm >= 11.5.1 is required for trusted publishing
+        if: steps.ver.outputs.skip != 'true'
         run: npm install -g npm@^11.5.1 && npm --version
       - name: "Build and publish (no NODE_AUTH_TOKEN, OIDC)"
+        if: steps.ver.outputs.skip != 'true'
         working-directory: sdk-ts
         run: |
           v="$(node -p "require('./package.json').version")"
@@ -121,7 +131,21 @@ jobs:
             echo "deus-witness==${v} not on PyPI yet (try ${i}/15)"; sleep 20
           done
           echo "deus-witness==${v} did not appear on PyPI within 5 minutes" >&2; exit 1
+      # The release script publishes the entry by hand (only=mcp-registry) before it pushes the tag: a version already in the
+      # registry is said in a notice and skipped (the registry refuses a duplicate with 400 version_already_exists).
+      - name: Is this version already in the MCP Registry?
+        id: reg
+        run: |
+          read -r name v < <(python3 -c "import json;d=json.load(open('server.json'));print(d['name'].replace('/','%2F'),d['version'])")
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/${name}/versions/${v}" || true)"
+          echo "registry answer for ${v}: ${code}"
+          if [ "${code}" = 200 ]; then
+            echo "::notice title=MCP Registry skipped::${v} is already published"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Authenticate to the MCP Registry (GitHub OIDC)
+        if: steps.reg.outputs.skip != 'true'
         run: ./mcp-publisher login github-oidc
       - name: Publish server.json to the MCP Registry
+        if: steps.reg.outputs.skip != 'true'
         run: ./mcp-publisher publish
