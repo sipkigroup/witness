@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deus-witness"
-version = "0.2.121"
+version = "0.2.122"
 description = "Deus Witness: MCP proxy, Claude Code hook and SDK that send each agent tool call to a witness service before it runs"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,6 +30,7 @@ deus-witness-demo-tools = "deus_witness.demo_upstream:main"
 deus-witness-hook = "deus_witness.hook.main:main"
 deus-witness-verify-pack = "deus_witness.verify_pack.cli:main"
 deus-witness-exec = "deus_witness.execout:main"
+deus-witness-verify-release = "deus_witness.verify_release:main"   # r0676 day 5: one release receipt (contract/release/SPEC.md 9)
 
 [tool.hatch.build.targets.wheel]
 packages = ["deus_witness"]
