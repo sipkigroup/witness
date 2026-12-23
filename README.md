@@ -68,7 +68,7 @@ One screen: what the agent wants to do, what it can harm, the exact command, thr
   FreeTSA), so a rewritten history can be caught.
 
 Our own measurement, not independent, in quiet mode: 0 questions in a replay of 1,626 recorded Claude Code actions (acceptEdits mode,
-Dec 16, 2026, repeated Dec 18 for client 0.2.118, not yet repeated for 0.2.126, which the install line now installs); 0 of 432 labeled dangerous calls and 0 of 38 attack probes let through. What these numbers do and do not show: [docs/measured.md](docs/measured.md).
+Dec 16, 2026, repeated Dec 18 for client 0.2.118, not yet repeated for 0.2.127, which the install line now installs); 0 of 432 labeled dangerous calls and 0 of 38 attack probes let through. What these numbers do and do not show: [docs/measured.md](docs/measured.md).
 
 ## Honest limits
 

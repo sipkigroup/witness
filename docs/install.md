@@ -6,9 +6,9 @@ Short version: one line in your project's folder, `/bin/bash -c "$(curl -fsSL ht
 
 The plugin is a thin wrapper. The hook itself is the Python client `deus-witness` (PyPI, Apache-2.0, >= 0.2.34). The plugin finds it:
 
-1. [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`) - then the plugin runs `uvx --from "deus-witness==0.2.126" deus-witness-hook`
+1. [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`) - then the plugin runs `uvx --from "deus-witness==0.2.127" deus-witness-hook`
    (first call downloads the client into the uv cache, about 30 packages). This is the way we test.
-2. `deus-witness-hook` on your PATH - `pip install "deus-witness==0.2.126"`, only with Python 3.10+ in a venv (the stock macOS Python 3.9 and
+2. `deus-witness-hook` on your PATH - `pip install "deus-witness==0.2.127"`, only with Python 3.10+ in a venv (the stock macOS Python 3.9 and
    PEP 668 system Pythons refuse it). Put that venv OUTSIDE the project: the agent may write inside the project, so the plugin does not
    use a `deus-witness-hook` (or any program) found on PATH inside the project - it falls back to uvx, or blocks the call without uv.
 
@@ -43,7 +43,7 @@ terminal (without uv, `try` stops with "uvx: command not found"). macOS, Linux, 
   `uvx deus-witness -- <your MCP server command>` (see `python/README.md`).
 
 **Check your set-up (optional, no account, nothing sent):** in your own terminal, in your project folder, `uvx deus-witness audit`
-(a fixed version: `uvx deus-witness==0.2.126 audit`). It reads your Claude Code settings and prints a grade (A-F) and what the agent
+(a fixed version: `uvx deus-witness==0.2.127 audit`). It reads your Claude Code settings and prints a grade (A-F) and what the agent
 can do without asking you; it writes nothing and opens no network connection. Run it in the project folder, not in your home folder:
 started in the home folder it judges a project in general and says so.
 
@@ -58,7 +58,7 @@ link to open on your laptop or phone.
 
 ## Set up in 2 minutes (trial, no sign-up form)
 
-In Claude Code: `/deus-witness:try` (or in your own terminal: `uvx --from "deus-witness==0.2.126" deus-witness try`).
+In Claude Code: `/deus-witness:try` (or in your own terminal: `uvx --from "deus-witness==0.2.127" deus-witness try`).
 It prints what the hook sends to the witness, saves a trial agent key to `~/.config/deus-witness/agent-key.json` (mode 600; the plugin
 picks it up at once) and opens a page in your browser. The first call of the agent that needs you waits; on that page ONE button asks
 for two passkey touches (Touch ID / Windows Hello / phone): one makes your passkey, one signs the recommended rules for the project. The
@@ -96,9 +96,9 @@ Quiet mode (fewer questions): [quiet-mode.md](quiet-mode.md).
 | Rules older than 30 days (their term ended) | Every call denied (`EXPIRED`), reads too; nothing runs until you renew | At session start and in every refusal: run `uvx --from deus-witness deus-witness try` in a terminal in the project folder, touch the passkey, then ask again |
 
 How open your Claude Code is, with no account and nothing sent: `uvx deus-witness audit` in your project folder (grade A-F, read only).
-Check your setup: `uvx --from "deus-witness==0.2.126" deus-witness-hook --doctor` - from 0.2.41 on it finds the plugin from a plain shell too (Claude Code's plugin registry and `enabledPlugins`) and the key file `try` saved; when no settings file says whether the plugin is enabled it says "CANNOT TELL" instead of guessing. Inside Claude Code the session-start message is the authoritative check.
+Check your setup: `uvx --from "deus-witness==0.2.127" deus-witness-hook --doctor` - from 0.2.41 on it finds the plugin from a plain shell too (Claude Code's plugin registry and `enabledPlugins`) and the key file `try` saved; when no settings file says whether the plugin is enabled it says "CANNOT TELL" instead of guessing. Inside Claude Code the session-start message is the authoritative check.
 
-CI and cron: `claude --bare` (and `CLAUDE_CODE_SIMPLE=1`) skips the hooks of plugins, so this plugin does not run and nothing says so; Claude Code's docs say `--bare` will become the default for `claude -p` in a future release. Run `uvx --from "deus-witness==0.2.126" deus-witness run -- claude -p "..."`: it refuses `--bare` before the run and exits non-zero after it when no Deus Witness hook ran.
+CI and cron: `claude --bare` (and `CLAUDE_CODE_SIMPLE=1`) skips the hooks of plugins, so this plugin does not run and nothing says so; Claude Code's docs say `--bare` will become the default for `claude -p` in a future release. Run `uvx --from "deus-witness==0.2.127" deus-witness run -- claude -p "..."`: it refuses `--bare` before the run and exits non-zero after it when no Deus Witness hook ran.
 
 ## Testing with another HOME (CI, containers, a scratch folder)
 
@@ -113,7 +113,7 @@ agent key is MISSING (the witness was set up on this machine: <path>)". To test 
 ## MCP servers
 
 The plugin does not add an MCP server: `deus-witness-mcp` is a proxy in front of *your* MCP server, so it needs your server's command.
-Put it in your own `.mcp.json`: `"command": "uvx", "args": ["--from", "deus-witness==0.2.126", "deus-witness-mcp", "--", "<your server command>", "..."]`.
+Put it in your own `.mcp.json`: `"command": "uvx", "args": ["--from", "deus-witness==0.2.127", "deus-witness-mcp", "--", "<your server command>", "..."]`.
 MCP tool calls are already covered by the hook (`mcp__.*` in the matcher).
 
 ## Other hooks that rewrite tool calls
@@ -123,7 +123,7 @@ MCP tool calls are already covered by the hook (`mcp__.*` in the matcher).
 ## Remove
 
 - Off for now (the witness is down, or you want to work without it): in your own terminal `claude plugin disable deus-witness@sipkigroup`, then restart Claude Code. Back on: `claude plugin enable deus-witness@sipkigroup`.
-- Remove it with one command in your own terminal: `uvx deus-witness uninstall` (it asks you to type yes; `--forget-key` also deletes the agent key). By hand: quiet mode first, if you turned it on (`uvx --from "deus-witness==0.2.126" deus-witness-hook --undo-strict`), then
+- Remove it with one command in your own terminal: `uvx deus-witness uninstall` (it asks you to type yes; `--forget-key` also deletes the agent key). By hand: quiet mode first, if you turned it on (`uvx --from "deus-witness==0.2.127" deus-witness-hook --undo-strict`), then
   `claude plugin uninstall deus-witness@sipkigroup` and `claude plugin marketplace remove sipkigroup`. What stays on disk: the agent key
   and pins in `~/.config/deus-witness` (or `DEUS_WITNESS_HOME`) - `rm -rf ~/.config/deus-witness` if you will not come back - and the
   quiet-mode backups `~/.claude/settings.json.bak-strict-*`.

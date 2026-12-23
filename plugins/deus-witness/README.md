@@ -42,7 +42,7 @@ Everything below is in this folder; nothing else is installed by the plugin itse
 **Runs.** One launcher, `scripts/deus-witness-hook.sh`, on these Claude Code events (`hooks/hooks.json`): `SessionStart`, `SessionEnd`,
 `PreToolUse`, `PreSkillShellCommand`, `UserPromptSubmit`, `UserPromptExpansion`, `PostToolUse`, `PermissionDenied` and
 `PostToolUseFailure`. The launcher runs the Witness client: `deus-witness-hook` if it is on your PATH outside the project, otherwise
-`uvx --no-config --quiet --from deus-witness==0.2.126 deus-witness-hook` (a pinned PyPI package; its source is in this repository under
+`uvx --no-config --quiet --from deus-witness==0.2.127 deus-witness-hook` (a pinned PyPI package; its source is in this repository under
 `python/`). Besides the client it uses only system tools (`python3 -I`, `sed`, `head`, `id`, `dscl` on macOS). When a step needs you, the
 client opens a page of your witness in your browser. The commands: `/deus-witness:try` runs `deus-witness try` (or the same through
 `uvx`); `/deus-witness:quiet` runs `deus-witness-hook --quiet-offer` and, after your passkey, `--setup-strict --yes`;
@@ -54,7 +54,7 @@ demo step you run by hand; the install line never runs it).
 | Host | Why |
 |---|---|
 | `witness.sipkigroup.com` | the hosted witness: every matched tool call is judged there (or `DEUS_WITNESS_URL`, a witness you run yourself) |
-| `pypi.org`, `files.pythonhosted.org` | `uvx` downloads the pinned client `deus-witness==0.2.126` |
+| `pypi.org`, `files.pythonhosted.org` | `uvx` downloads the pinned client `deus-witness==0.2.127` |
 | `github.com`, `objects.githubusercontent.com`, `releases.astral.sh` | only when uv finds no Python 3.10+: uv downloads its own Python build (python-build-standalone) |
 | `example.com` | only `/deus-witness:first`, the optional demo step you run by hand |
 
@@ -91,7 +91,7 @@ is limited to a short list of hosts (npm, PyPI, GitHub downloads; you add your o
 keychain and browser cookies are added to `sandbox.filesystem.denyRead`; the Witness key and GitHub / npm / PyPI token names are hidden
 from commands (`sandbox.credentials`); `permissions.deny` gets `Read(...)` rules for `~/.ssh`, `~/.aws` and the like; npm and uv caches move
 into Claude Code's temp folder (`env`); settings that weaken the sandbox are removed and wide host entries are dropped. The old file is
-kept next to it as `~/.claude/settings.json.bak-strict-<date>`, and `uvx --from "deus-witness==0.2.126" deus-witness-hook --undo-strict`
+kept next to it as `~/.claude/settings.json.bak-strict-<date>`, and `uvx --from "deus-witness==0.2.127" deus-witness-hook --undo-strict`
 (in your terminal) restores it. Quiet mode starts with your next Claude Code session. Without quiet mode the plugin writes no
 Claude Code setting. Line by line: [docs/quiet-mode.md](https://github.com/sipkigroup/witness/blob/main/docs/quiet-mode.md).
 
@@ -115,7 +115,7 @@ Claude Code setting. Line by line: [docs/quiet-mode.md](https://github.com/sipki
 ## Turn it off / remove it
 
 Off for now: `claude plugin disable deus-witness@sipkigroup` in your own terminal, then restart Claude Code. Remove it all with one command, in your own terminal: `uvx deus-witness uninstall` (`deus-witness uninstall` if you installed it with pip). It asks you to type yes, puts the sandbox settings back from your backup and removes the plugin and its marketplace; the agent key stays unless you add `--forget-key`.
-By hand instead: undo quiet mode first (`uvx --from "deus-witness==0.2.126" deus-witness-hook --undo-strict`), then
+By hand instead: undo quiet mode first (`uvx --from "deus-witness==0.2.127" deus-witness-hook --undo-strict`), then
 `claude plugin uninstall deus-witness@sipkigroup` and `claude plugin marketplace remove sipkigroup`;
 `rm -rf ~/.config/deus-witness` deletes the agent key.
 
