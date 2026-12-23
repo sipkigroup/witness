@@ -44,7 +44,13 @@ r0682, no `unknown`; dw-tf-changes-2 of r0681 without `world`), one JSON object,
                internet" is not a secret; no name inside a sensitive subtree leaves the plan, the subtree is named as one;
                (d) on an update, a CHANGED attribute of an object whose own attributes are open, though the open address did
                not change (ports 443 -> 0-65535 on a rule that already said 0.0.0.0/0): the rule is open and it is not the rule
-               the person knew.
+               the person knew. r0685 (L3 on azurerm and google): the WHOLE rule: its own attributes, `destination..` too (the
+               protected side of an inbound rule), and all that is nested in it (google `allow` / `deny` blocks), an outward
+               block inside it and its own words for people (`description` as text; `tags`, `tags_all`, `labels` as maps of
+               strings) left out;
+               (e) r0685: an object that says itself that it lets nobody in (access / action / rule_action "deny", only `deny`
+               blocks, `disabled` true: _shut, a dictionary) opens nothing by its own attributes; Deny -> Allow is named by (d);
+               (f) r0685: a google_compute_firewall with no source at all is open to everybody (_DEFAULT_OPEN, a table).
                Not looked at: a value unknown until apply (after_unknown: see `unknown`; in -3 a sensitive one neither); an
                OUTWARD direction (a path step or a resource type with egress /
                destination / outbound, an object whose "direction" is Outbound / EGRESS, whose "type" is egress or whose "egress"
@@ -123,6 +129,20 @@ _PREFIX_ATTR3 = re.compile(r"(?:^|_)address_prefix(?:es)?$")                # th
 WORLD_V4_BELOW, WORLD_V6_BELOW = 8, 7     # r0684: a block larger than any private range (10.0.0.0/8, fc00::/7) is not a private network
 _OUTWARD = re.compile(r"(?:^|_)(?:egress|destination|destinations|outbound)(?:_|$)")
 _ROUTE = re.compile(r"(?:^|_)(?:route|routes|route_table)(?:_|$)")
+# r0685 (-4): the DIRECTION words of _OUTWARD alone. "destination" names an END of a rule, not its direction: in an inbound rule it is
+# the protected side (azurerm destination_port_range is the port the internet reaches), so a nested block under egress / outbound is
+# outside an open inbound rule, an attribute named destination.. is part of it.
+_AWAY = re.compile(r"(?:^|_)(?:egress|outbound)(?:_|$)")
+# r0685 (-4): a rule that lets NOBODY in, said by the very object that holds the address (never inherited by a nested object).
+# A DICTIONARY of three names and one word, on purpose no wider ("default_action = Deny" with ip_rules ALLOWS the addresses):
+# an own attribute access / action / rule_action whose known value is "deny" (any case, nothing around it), and no other of the
+# three saying anything else; or `deny` blocks with no `allow` block (google_compute_firewall); or `disabled` known true.
+_VERDICT = ("access", "action", "rule_action")
+# r0685 (-4): the own attributes of an open rule whose change is not "the rule changed". A DICTIONARY of four names, each only in
+# the form its name promises: `description` as a known string (free text), `tags` / `tags_all` / `labels` as a map of strings
+# (or wholly unknown: hashicorp/aws recomputes tags_all whenever tags change). Before r0685 nothing nested in a rule was named at all.
+_TEXT_ONLY = ("description",)
+_LABELS = ("tags", "tags_all", "labels")
 WORLD_DEPTH = 64
 # r0684 (-4, unknown): the attribute NAMES under which an inbound rule keeps its addresses, or a whole inbound rule. A dictionary (the
 # value does not exist yet, so only the name can be asked): a name it does not know is not said (SPEC 9.5, known limit).
@@ -143,7 +163,17 @@ _NETDEF = re.compile(r"(?:^|_)(?:vpc|subnet|subnetwork|network|virtual_network)$
 # `dynamic "ingress"` with an unknown for_each in aws_default_network_acl (a true nested block) gives exactly the plan of an
 # untouched attribute (wholly unknown, no value, nothing in the configuration), so "wholly unknown and absent = computed" would hide it.
 _COMPUTED_RULE = {("registry.terraform.io/hashicorp/aws", "aws_security_group"): ("ingress",),
-                  ("registry.terraform.io/hashicorp/aws", "aws_network_acl"): ("ingress",)}
+                  ("registry.terraform.io/hashicorp/aws", "aws_network_acl"): ("ingress",),
+                  # r0685 L3 (terraform 1.17.3, hashicorp/azurerm 4.81.0): the same for a new group without inline rules; there
+                  # `dynamic "security_rule"` with an unknown for_each gives a rule with unknown fields, and
+                  # `security_rule = <unknown>` has an expression of that name: both stay said
+                  ("registry.terraform.io/hashicorp/azurerm", "azurerm_network_security_group"): ("security_rule",)}
+# r0685 (-4): an inbound rule WITHOUT a source is open to everybody in Google Cloud ("When you omit a source specification in an
+# ingress rule, Google Cloud uses the default source IPv4 address range 0.0.0.0/0"; hashicorp/google 6.50.0 accepts
+# `source_ranges = []` at plan). A default of one API cannot be seen by a rule over the plan, so this is a TABLE: (provider, type)
+# -> the attributes that are its sources; all of them empty = open, named by the first.
+_DEFAULT_OPEN = {("registry.terraform.io/hashicorp/google", "google_compute_firewall"): ("source_ranges", "source_tags", "source_service_accounts"),
+                 ("registry.terraform.io/hashicorp/google-beta", "google_compute_firewall"): ("source_ranges", "source_tags", "source_service_accounts")}
 # r0684 L3: terraform_data of terraform's built-in provider only keeps a value (input -> output): it opens nothing, whatever the value
 # is. An address kept there is judged where it is used (world, or unknown when it arrives at apply). Its provisioners are still listed.
 _INERT = {("terraform.io/builtin/terraform", "terraform_data")}
@@ -287,42 +317,56 @@ def _sub(mask, k):
     return None
 
 
-def _diff(b, a, u, bs, as_, path, out, bools=None, in_list=False, world=None, outward=False, r4=True, unk=None):
+def _diff(b, a, u, bs, as_, path, out, bools=None, in_list=False, world=None, outward=False, r4=True, unk=None, inw=None, away=False,
+          shut=False, dflt=()):
     """Names of what differs between before `b` and after `a`. u = after_unknown, bs / as_ = the sensitivity masks (same shape as
     the values, true at a leaf or over a whole subtree). A sensitive subtree is compared as one: no name inside it leaves the plan.
     bools (r0681): {path: [b, a]} for a changed boolean leaf that is known on both sides, not sensitive and not under a list.
     world (r0682): the set of changed paths whose NEW value is open to the whole internet (_open); outward: under an egress rule.
     r4: `world` by the rule of r0684 (dw-tf-changes-4), else by the rule of r0682 (-3). unk (r0684, -4): the set of paths whose new
-    value is not known until apply and is, by its NAME, the address of an inbound rule (_UNK_ADDR, _UNK_RULE)."""
+    value is not known until apply and is, by its NAME, the address of an inbound rule (_UNK_ADDR, _UNK_RULE).
+    r0685 (-4): inw = the changed paths that are not under an outward block (away); shut: the object above lets nobody in (_shut),
+    so its own addresses open nothing; dflt: the source attributes of a resource that is open when it has none (_DEFAULT_OPEN)."""
     sens = bs is True or as_ is True
     if u is True:
         out.add(path)
+        if inw is not None and not away:
+            inw.add(path)
         if unk is not None and path and not outward and _unk_in(True, None, path[-1], 0, _unk_under(path)):
             unk.add(path)
         return
     if isinstance(a, dict) and _outward_obj(a):
-        outward = True
+        outward = away = True
     if not sens and len(path) < ATTR_DEPTH and isinstance(b, dict) and isinstance(a, dict):
-        own = set()
+        own, own_in = set(), set()
+        sh = r4 and _shut(a, u)
         for k in set(b) | set(a) | (set(u) if r4 and isinstance(u, dict) else set()):     # r0684 (-4): a name only the mask of unknowns has
             if not isinstance(k, str) or not k or any(ord(c) < 0x20 or ord(c) == 0x7f for c in k) or len(k) > 256:
                 raise GenError("an attribute name that cannot be shown (empty, control characters or over 256)")
+            nested = _has_obj(a.get(k)) or _has_obj(b.get(k))
             _diff(b.get(k), a.get(k), _sub(u, k), _sub(bs, k), _sub(as_, k), path + (k,), own, bools, in_list, world,
-                  outward or bool(_OUTWARD.search(k)), r4, unk)
+                  outward or bool(_OUTWARD.search(k)), r4, unk, own_in, away or (nested and bool(_AWAY.search(k))),
+                  sh and not _has_obj(a.get(k)))
         out |= own
-        # r0684 (d): this object is an open rule and something of its own changed (not inside a nested object, which is judged
-        # by itself): the changed attributes are named, though the open address is the old one
-        if r4 and world is not None and not outward and own and _own_open(a, u):
-            world |= {p for p in own if len(p) == len(path) + 1 and not _has_obj(a.get(p[-1])) and not _has_obj(b.get(p[-1]))
-                      and not _OUTWARD.search(p[-1])}
+        if inw is not None:
+            inw |= own_in
+        # r0684 (d), r0685: this object is an open rule and something of it changed: its own attributes (the port of an azurerm
+        # rule is destination_port_range) or anything inside it (the ports of a google firewall are in its `allow` blocks, and
+        # deny -> allow is a change of blocks), an outward block inside it left out. The changed names are said, though the open
+        # address is the old one. Not said: its own free text (_TEXT_ONLY), when that is a string or nothing on both sides.
+        if r4 and world is not None and not outward and own_in and _own_open(a, u, dflt):
+            world |= {p for p in own_in if not _just_words(p[len(path)], len(p) - len(path), b, a, u)}
         return
     if not sens and path and isinstance(b, list) and isinstance(a, list) and len(b) == len(a):
         for i in range(len(b)):
-            _diff(b[i], a[i], _sub(u, i), _sub(bs, i), _sub(as_, i), path, out, bools, True, world, outward, r4, unk)
+            _diff(b[i], a[i], _sub(u, i), _sub(bs, i), _sub(as_, i), path, out, bools, True, world, outward, r4, unk, inw, away, shut)
         return
     if _canon(b) != _canon(a) or _truthy(u) or _canon(_marks(bs)) != _canon(_marks(as_)):
         out.add(path)
-        if world is not None and path and not outward and (r4 or not sens) and _open(a, as_, u, path[-1], 0, r4):   # r0684 (c): sensitive too
+        if inw is not None and not away:
+            inw.add(path)
+        if (world is not None and path and not outward and not shut and (r4 or not sens)
+                and _open(a, as_, u, path[-1], 0, r4)):                                       # r0684 (c): sensitive too
             world.add(path)
         if unk is not None and path and not outward and _unk_in(u, a, path[-1], 0, _unk_under(path)):
             unk.add(path)
@@ -336,6 +380,46 @@ def _outward_obj(v):
     d, t = v.get("direction"), v.get("type")
     return ((isinstance(d, str) and d.strip().lower() in ("outbound", "egress")) or (isinstance(t, str) and t.strip().lower() == "egress")
             or v.get("egress") is True)
+
+
+def _just_words(k, steps, b, a, u):
+    """r0685 (-4): is the own attribute `k` of an open rule words for people (see _TEXT_ONLY, _LABELS), so that a change of it
+    (steps = how deep under the rule the changed path is) is not a change of the rule?"""
+    x, y = b.get(k), a.get(k)
+    if k in _TEXT_ONLY:
+        return steps == 1 and _sub(u, k) is not True and all(v is None or isinstance(v, str) for v in (x, y))
+    if k in _LABELS:
+        return all(v is None or (isinstance(v, dict) and all(w is None or isinstance(w, str) for w in v.values())) for v in (x, y))
+    return False
+
+
+def _shut(v, um):
+    """r0685 (-4): does the object `v` itself say that it lets nobody in (see _VERDICT)? Only what is KNOWN counts: a verdict or a
+    `disabled` that is decided at apply shuts nothing."""
+    if v.get("disabled") is True and _sub(um, "disabled") is not True:
+        return True
+    said = [(k, v.get(k)) for k in _VERDICT if v.get(k) is not None or _sub(um, k) is True]
+    if any(_sub(um, k) is True or not isinstance(x, str) or x.lower() != "deny" for k, x in said):
+        return False
+    if said:
+        return True
+    d = v.get("deny")
+    return (isinstance(d, list) and bool(d) and all(isinstance(x, dict) for x in d) and _sub(um, "deny") is not True
+            and v.get("allow") in (None, []) and not _truthy(_sub(um, "allow")))
+
+
+def _default(v, um, names):
+    """r0685 (-4): a resource of _DEFAULT_OPEN (names = its source attributes): "open" when it has no source at all (the cloud lets
+    everybody in), "maybe" when whether it has one is decided at apply, None when it has one, is outward or lets nobody in."""
+    if not names or _outward_obj(v) or _shut(v, um):
+        return None
+    maybe = False
+    for k in names:
+        if _sub(um, k) is True:
+            maybe = True
+        elif v.get(k) not in (None, [], ""):
+            return None
+    return "maybe" if maybe else "open"
 
 
 def _world_value(v, key, r4=True):
@@ -378,10 +462,11 @@ def _has_obj(v):
     return isinstance(v, dict) or (isinstance(v, list) and any(isinstance(x, (dict, list)) for x in v))
 
 
-def _own_open(v, um):
+def _own_open(v, um, dflt=()):
     """r0684 (d): is the object `v` itself an open rule: one of its OWN attributes (a string or a list of strings, not a nested
-    object) lets the whole internet in, or two of them are a whole range?"""
-    if _outward_obj(v):
+    object) lets the whole internet in, or two of them are a whole range? r0685: not when it says itself that it lets nobody in
+    (_shut); and a resource of _DEFAULT_OPEN (dflt) without any source is one."""
+    if _outward_obj(v) or _shut(v, um):
         return False
     for k, x in v.items():
         if not isinstance(k, str) or _OUTWARD.search(k) or _sub(um, k) is True:
@@ -390,7 +475,7 @@ def _own_open(v, um):
             return True
         if isinstance(x, list) and any(_world_value(y, k) for i, y in enumerate(x) if _sub(_sub(um, k), i) is not True):
             return True
-    return bool(_range_keys(v, um))
+    return bool(_range_keys(v, um)) or _default(v, um, dflt) == "open"
 
 
 def _open(v, sm, um, key, depth, r4=True):
@@ -403,10 +488,11 @@ def _open(v, sm, um, key, depth, r4=True):
     if isinstance(v, dict):
         if _outward_obj(v):
             return False
-        if r4 and _range_keys(v, um):
+        sh = r4 and _shut(v, um)                 # r0685: its own addresses open nothing; what is nested is judged by itself
+        if r4 and not sh and _range_keys(v, um):
             return True
         return any(_open(x, _sub(sm, k), _sub(um, k), k, depth + 1, r4) for k, x in v.items()
-                   if isinstance(k, str) and not _OUTWARD.search(k))
+                   if isinstance(k, str) and not _OUTWARD.search(k) and not (sh and not _has_obj(x)))
     if isinstance(v, list):
         return any(_open(x, _sub(sm, i), _sub(um, i), key, depth + 1, r4) for i, x in enumerate(v))
     return _world_value(v, key, r4)
@@ -425,10 +511,11 @@ def _open_paths(v, sm, um, path, out, depth=0, r4=True):
     if isinstance(v, dict):
         if _outward_obj(v):
             return
-        for k in _range_keys(v, um) if r4 else ():          # r0684 (b)
+        sh = r4 and _shut(v, um)                 # r0685
+        for k in _range_keys(v, um) if r4 and not sh else ():          # r0684 (b)
             out.add(path + (k,) if len(path) < ATTR_DEPTH else path)
         for k, x in v.items():
-            if not isinstance(k, str) or _OUTWARD.search(k):
+            if not isinstance(k, str) or _OUTWARD.search(k) or (sh and not _has_obj(x)):
                 continue
             if len(path) < ATTR_DEPTH:
                 _open_paths(x, _sub(sm, k), _sub(um, k), path + (k,), out, depth + 1, r4)
@@ -486,7 +573,7 @@ def _unk_paths(um, v, sm, path, out, depth=0):
             _unk_paths(m, _sub(v, i), _sub(sm, i), path, out, depth + 1)
 
 
-def _world_of(ch, t, what, r4=True, unknown=False, computed=()):
+def _world_of(ch, t, what, r4=True, unknown=False, computed=(), dflt=()):
     """r0682: sorted names of `world` for a create or replace (an update gets them from _diff). unknown (r0684, -4): the names of
     `unknown` instead; computed: the top names left out of them (_computed_rules)."""
     if _OUTWARD.search(t) or _ROUTE.search(t) or (unknown and _NETDEF.search(t)):
@@ -498,8 +585,12 @@ def _world_of(ch, t, what, r4=True, unknown=False, computed=()):
     if unknown:
         _unk_paths(ch.get("after_unknown"), a, ch.get("after_sensitive"), (), out)
         out -= {(k,) for k in computed}
+        if _default(a, ch.get("after_unknown"), dflt) == "maybe":       # r0685: whether it has a source at all is decided at apply
+            out |= {(k,) for k in dflt if _sub(ch.get("after_unknown"), k) is True}
     else:
         _open_paths(a, ch.get("after_sensitive"), ch.get("after_unknown"), (), out, 0, r4)
+        if r4 and _default(a, ch.get("after_unknown"), dflt) == "open":  # r0685: no source = everybody
+            out.add((dflt[0],))
     names = sorted(".".join(p) for p in out)
     for n in names:
         if not isinstance(n, str) or any(not s or len(s) > 256 for s in n.split(".")):
@@ -534,15 +625,18 @@ def _marks(mask):
     return None
 
 
-def _attrs(ch, what, t="", r4=True):
+def _attrs(ch, what, t="", r4=True, dflt=()):
     """-> (sorted attribute names, {name: [before, after]} of the changed booleans that may be shown, sorted names of `world`,
     sorted names of `unknown`)."""
     b, a = ch.get("before"), ch.get("after")
     if not isinstance(b, dict) or not isinstance(a, dict):
         raise GenError("%s: an update without before and after objects" % what)
     out, bools, world, unk = set(), {}, set(), set()
+    away = bool(_OUTWARD.search(t) or _ROUTE.search(t))
     _diff(b, a, ch.get("after_unknown"), ch.get("before_sensitive"), ch.get("after_sensitive"), (), out, bools,
-          world=world, outward=bool(_OUTWARD.search(t) or _ROUTE.search(t)), r4=r4, unk=None if _NETDEF.search(t) else unk)
+          world=world, outward=away, r4=r4, unk=None if _NETDEF.search(t) else unk, inw=set(), away=away, dflt=dflt if r4 else ())
+    if r4 and not away and _default(a, ch.get("after_unknown"), dflt) == "maybe":             # r0685
+        unk |= {(k,) for k in dflt if _sub(ch.get("after_unknown"), k) is True}
     out.discard(())
     names = sorted(".".join(p) for p in out)
     if len(names) > MAX_ATTRS:
@@ -630,8 +724,9 @@ def document(plan, fmt=None):
                 continue
         e["action"] = act
         inert = four and (r.get("provider_name"), t) in _INERT
+        dflt = _DEFAULT_OPEN.get((r.get("provider_name"), t), ()) if four else ()
         if two and act == "update":
-            e["attrs"], bl, wd, un = _attrs(ch, "resource_changes[%d]" % i, t, four)
+            e["attrs"], bl, wd, un = _attrs(ch, "resource_changes[%d]" % i, t, four, dflt)
             if inert:
                 wd, un = [], []
             if bl:
@@ -641,11 +736,11 @@ def document(plan, fmt=None):
             if four and un:
                 e["unknown"] = un
         if three and act in ("create", "replace") and not inert:
-            wd = _world_of(ch, t, "resource_changes[%d]" % i, four)
+            wd = _world_of(ch, t, "resource_changes[%d]" % i, four, dflt=dflt)
             if wd:
                 e["world"] = wd
             comp = _computed_rules(r, ch, t, exprs, "resource_changes[%d]" % i) if four and act == "create" else ()
-            un = _world_of(ch, t, "resource_changes[%d]" % i, unknown=True, computed=comp) if four else []
+            un = _world_of(ch, t, "resource_changes[%d]" % i, unknown=True, computed=comp, dflt=dflt) if four else []
             if un:
                 e["unknown"] = un
         if two and act in RUNS_PROVISIONERS:
