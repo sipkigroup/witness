@@ -1,9 +1,21 @@
-"""Reference verifier of `dw-release-approval-2` (SPEC.md in this directory). Only stdlib + cbor2 + cryptography; the optional
+"""Reference verifier of `dw-release-approval-2`, revision 2.1 (SPEC.md in this directory; 2.1 adds inputs of the verifier:
+`expected.now` = null, `expected.subset`, `expected.tsa_accuracy`, `expected.require_release_time` and `others`; the codes
+APPROVAL_TIMELINESS_UNPROVEN, RELEASE_TIME_UNPROVEN and MIXED_RECEIPTS; the result PARTIAL; the receipt's media type; no signed
+byte changed). r0680 (SPEC 10, the clean-room verifier's five objections, taken): an unknown member
+of `expected` and hex that is not lowercase pairs of the right length are RELEASE_EXPECTED; clientDataJSON outside RFC 8259 or
+with a name twice at the top level is WA_CLIENTDATA (client_data_ok); a member `pub` off P-256 is RELEASE_REGISTRY_MALFORMED;
+the token profile of tsa.py is stricter (vectors: ../vectors/release-strict). r0681 (SPEC 4.3): the signing-origin pin, one more
+input of the verifier, `signing_origins`, and the code RELEASE_ORIGIN (vectors: ../vectors/release-origin); no signed byte
+changed. Only stdlib + cbor2 + cryptography; the optional
 RFC 3161 token (SPEC 4.2) additionally needs tsa.py + asn1crypto, loaded only when a token and TSA roots are given.
 Imports (does not copy) ../wa_profile.py: the wa-sig envelope, the challenge, CDE and the RFC 9679 thumbprint are those of
 draft-deus-aar-profile-webauthn-00; nothing cryptographic is new here.
 
-Public API: verify(envelope, registries, trust_head, expected, tst=None, tsa_roots=None) -> None | code;  envelope_of, payload_of,
+Public API: verify(envelope, registries, trust_head, expected, tst=None, tsa_roots=None, others=None, info=None,
+signing_origins=None) -> None | "PARTIAL" | code. None alone means "this is the approved release": a publish step tests `is None`, so PARTIAL (the
+weaker claim of `subset`) can never pass for it. `info`, a dict the caller hands in, receives approval_time, release_time,
+existed_by, checked, of (SPEC 6 "What the result says about time"). `signing_origins` is given by name (it stands after
+`others` and `info`, whose places revision 2.1 fixed);  envelope_of, payload_of, origin_of,
 registry_hash (of a registry document), signed_registry, registry_of, version_hash (of a signed version), check_registry,
 check_chain, signatures_ok, check_payload, timestamp_time, TYP, TYP_REG, V, V_REG, CODES.
 Receipt (SPEC 9): make_receipt, receipt_of, verify_receipt, RECEIPT_V, RECEIPT_CODES.
@@ -20,6 +32,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import cbor2
+from cryptography.hazmat.primitives.asymmetric import ec
 
 try:                                        # deus_witness.verify_pack.release_ref (the client wheel)
     from . import wa_profile as wa
@@ -37,6 +50,9 @@ MAX_ARTIFACTS, MAX_MEMBERS = 256, 16
 PAYLOAD_KEYS = {"v", "rid", "nonce", "repo", "ref", "sha", "version", "artifacts", "dest", "nbf", "exp", "authorizers"}
 REG_KEYS = {"v", "repo", "ver", "prev", "rp", "threshold", "members", "revoked"}
 SREG_KEYS = {"reg", "sigs"}
+EXPECTED_KEYS = {"repo", "ref", "sha", "version", "dest", "artifacts", "now"}           # SPEC 5: present in every `expected`
+EXPECTED_OPTIONAL = {"seen_rids", "subset", "tsa_accuracy", "require_release_time"}     # may be absent; nothing else may be there
+_HEX = re.compile(r"(?:[0-9a-f]{2})*")
 _RID = re.compile(r"ra_[A-Z2-7]{16}")
 _REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}")
 _REF = re.compile(r"refs/(?:tags|heads)/[\x21-\x7e]{1,200}")
@@ -50,9 +66,18 @@ CODES = ("WA_MALFORMED", "RELEASE_TYP", "RELEASE_PAYLOAD",
          "KEY_MISMATCH", "WA_CLIENTDATA", "WA_AUTHDATA", "WA_SIG",
          "RELEASE_REPO", "RELEASE_REF", "RELEASE_VERSION", "RELEASE_DEST",
          "RELEASE_ARTIFACT_MISSING", "RELEASE_ARTIFACT_HASH", "RELEASE_ARTIFACT_EXTRA",
-         "RELEASE_NOT_YET", "RELEASE_EXPIRED", "RELEASE_REPLAY", "RELEASE_EXPECTED")
+         "APPROVAL_TIMELINESS_UNPROVEN", "RELEASE_NOT_YET", "RELEASE_EXPIRED", "RELEASE_TIME_UNPROVEN", "RELEASE_REPLAY",
+         "MIXED_RECEIPTS", "RELEASE_EXPECTED",
+         "RELEASE_ORIGIN")      # r0681 (SPEC 4.3): only a verifier that pins `signing_origins` ever returns it
+PARTIAL = "PARTIAL"             # a result, not a failure and not "valid": every file given is an approved one, others were not checked
+APPROVAL_DEADLINE_MET, APPROVAL_TIMELINESS_UNPROVEN, RELEASE_TIME_UNPROVEN = \
+    "APPROVAL_DEADLINE_MET", "APPROVAL_TIMELINESS_UNPROVEN", "RELEASE_TIME_UNPROVEN"
+MAX_ACCURACY = 86400            # seconds: a policy accuracy as long as the longest window says nothing
+MAX_OTHERS = 256
+SPEC_REVISION = "2.1"           # of the verification rules; the signed objects are still version 2 (SPEC "Revision 2.1")
 RECEIPT_CODES = ("RECEIPT_MALFORMED", "RELEASE_OWNER_KID")        # verify_receipt only (SPEC 9.2), on top of CODES
 RECEIPT_V = "dw-release-receipt-2"
+RECEIPT_MEDIA_TYPE = "application/vnd.deus-witness.release-receipt+cbor"      # SPEC 9.1 (revision 2.1); not registered with IANA
 RECEIPT_KEYS = {"v", "envelope", "registries", "tst"}
 MAX_TST = 65536                 # bytes of an RFC 3161 TimeStampResp
 MAX_CHAIN = 64
@@ -68,6 +93,19 @@ def _b(x, n):
 
 def _s(x, rx):
     return isinstance(x, str) and rx.fullmatch(x) is not None
+
+
+def _text(x):
+    """A string of Unicode text. Python's JSON reader turns the escape of a lone surrogate (`"\\ud800"`) into a str that no UTF-8
+    holds and that equals nothing a CBOR text can carry; where the verifier's own inputs are lists of names (r0682: `seen_rids`,
+    the names of `expected.artifacts`, `signing_origins`) such a string is refused, as the Rust verifier always did."""
+    if not isinstance(x, str):
+        return False
+    try:
+        x.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _map(x, keys):
@@ -172,6 +210,7 @@ def check_registry(reg: bytes):
         try:
             if wa.thumbprint(x["pub"]) != x["kid"]:
                 return None
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), x["pub"])     # a point of P-256 (SPEC 4)
         except ValueError:
             return None
     kids = [x["kid"] for x in m]
@@ -211,26 +250,107 @@ def payload_of(envelope: bytes):
     return None if m is None else (m["typ"], m["payload"])
 
 
+def _hex(x, *sizes):
+    """SPEC 5: lowercase hex, two digits per byte, nothing else (no upper case, no white space), of one of the given sizes."""
+    if not isinstance(x, str) or _HEX.fullmatch(x) is None or len(x) // 2 not in sizes:
+        raise ValueError("hex")
+    return bytes.fromhex(x)
+
+
 def _expected(e):
-    """Shape of the verifier's own facts (JSON form: hashes are lowercase hex). -> normalised dict or None."""
+    """Shape of the verifier's own facts (JSON form: hashes are lowercase hex). -> normalised dict or None.
+    Revision 2.1: `now` may be null (the verifier has no time of its own: the time is the verified token's, SPEC 6 step 7); it
+    must still be present. `subset` (absent = false) must be a boolean; true = the verifier holds only some of the approved
+    files, and then at least one. `tsa_accuracy` (absent = null): seconds the verifier's own policy adds to the genTime of a
+    token that states no accuracy. `require_release_time` (absent = false): the caller demands proof of WHEN the files were
+    published; no input of this format gives it, so true always ends in RELEASE_TIME_UNPROVEN.
+    Revision 2.1, SPEC 10 objections taken (r0680): a member this revision does not define, at any level, is refused (it used to
+    be ignored); `sha` and `sha256` are lowercase hex of 20/32 and 32 bytes, else refused here (upper case and white space were
+    read, a `sha` of another length was RELEASE_REF at step 6)."""
     try:
+        if not (isinstance(e, dict) and EXPECTED_KEYS <= set(e) <= EXPECTED_KEYS | EXPECTED_OPTIONAL):
+            return None                                 # SPEC 5: a member this revision does not define is refused, not ignored
         r, d = e["repo"], e["dest"]
-        out = {"repo": {"name": r["name"], "id": r["id"], "owner_id": r["owner_id"]}, "ref": e["ref"], "sha": bytes.fromhex(e["sha"]),
+        if not _map(r, ("name", "id", "owner_id")) or not _map(d, ("registry", "name")):
+            return None
+        out = {"repo": {"name": r["name"], "id": r["id"], "owner_id": r["owner_id"]}, "ref": e["ref"], "sha": _hex(e["sha"], 20, 32),
                "version": e["version"], "dest": {"registry": d["registry"], "name": d["name"]}, "now": e["now"],
-               "seen_rids": e.get("seen_rids", []), "artifacts": {}}
+               "seen_rids": e.get("seen_rids", []), "artifacts": {}, "subset": e.get("subset", False),
+               "tsa_accuracy": e.get("tsa_accuracy"), "require_release_time": e.get("require_release_time", False)}
+        if not (out["tsa_accuracy"] is None or (_uint(out["tsa_accuracy"]) and out["tsa_accuracy"] <= MAX_ACCURACY)) \
+                or not isinstance(out["require_release_time"], bool):
+            return None
         if not isinstance(out["seen_rids"], list):      # r0676 day 8: a bare rid string was read as its characters -> replay unchecked
             return None
-        if not _uint(out["now"]) or not _uint(r["id"]) or not _uint(r["owner_id"]) or not all(isinstance(x, str) for x in out["seen_rids"]):
+        if not (out["now"] is None or _uint(out["now"])) or not isinstance(out["subset"], bool) or not _uint(r["id"]) or not _uint(r["owner_id"]) or not all(_text(x) for x in out["seen_rids"]):
             return None
         if not isinstance(e["artifacts"], list):
             return None
         for a in e["artifacts"]:
-            if a["name"] in out["artifacts"] or not isinstance(a["name"], str) or not _uint(a["size"]):
+            if not _map(a, ("name", "sha256", "size")) or not _text(a["name"]) or a["name"] in out["artifacts"] \
+                    or not _uint(a["size"]):
                 return None
-            out["artifacts"][a["name"]] = (bytes.fromhex(a["sha256"]), a["size"])
+            out["artifacts"][a["name"]] = (_hex(a["sha256"], 32), a["size"])
+        if out["subset"] and not out["artifacts"]:      # "some of the files" with no file would be valid about nothing
+            return None
         return out
     except Exception:
         return None
+
+
+def origin_of(envelope: bytes):
+    """The `origin` member of the clientDataJSON of a wa-sig envelope, read exactly as the profile's step 4 reads it (the same JSON
+    reader, so the origin judged here is the origin that was checked against the registry); None when there is none to read."""
+    try:
+        cd = json.loads(envelope_of(envelope)["clientDataJSON"].decode("utf-8"))
+        o = cd.get("origin")
+        return o if isinstance(o, str) else None
+    except Exception:
+        return None
+
+
+def _origins(x):
+    """Shape of the `signing_origins` pin: None (nothing pinned), or a non-empty list of distinct non-empty strings of Unicode
+    text (r0682: not a lone surrogate, _text)."""
+    return x is None or (isinstance(x, (list, tuple)) and 0 < len(x) <= 16 and all(_text(o) and o for o in x)
+                         and len(set(x)) == len(x))
+
+
+def _no_constant(name):
+    raise ValueError("JSON literal " + name)
+
+
+def client_data_ok(raw: bytes) -> bool:
+    """SPEC 6 step 5 (revision 2.1, section 10 objection taken): clientDataJSON is RFC 8259 text (Python's reader also takes NaN,
+    Infinity and -Infinity; they are refused) and no member name occurs twice in the top-level object (Python keeps the last one;
+    another reader keeps the first or refuses). Checked before profile-webauthn-00 section 5 step 4, whose code it shares:
+    WA_CLIENTDATA. The record, the registry signatures alike. No browser emits either.
+    r0682: nor a string, name or value at any depth, that holds a lone surrogate (`"\\ud800"`): RFC 8259 8.2 calls the behaviour
+    of readers on it unpredictable, and the two verifiers did differ (two names that are two different lone surrogates were two
+    names here and one name twice in Rust)."""
+    twice = []                                      # one flag per object, innermost first: the last one is the top level
+
+    def pairs(kv):
+        d = dict(kv)
+        twice.append(len(d) != len(kv))
+        return d
+    try:
+        cd = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=_no_constant)
+    except Exception:
+        return False                                # not RFC 8259 text: profile-webauthn-00 step 4 gives the same code
+    if isinstance(cd, dict) and twice[-1]:
+        return False
+    todo = [cd]                                     # no recursion: the reader above already took any depth it could
+    while todo:
+        x = todo.pop()
+        if isinstance(x, dict):
+            todo.extend(x)
+            todo.extend(x.values())
+        elif isinstance(x, list):
+            todo.extend(x)
+        elif isinstance(x, str) and not _text(x):
+            return False
+    return True
 
 
 def signatures_ok(reg: bytes, sigs, basis, need=None) -> bool:
@@ -240,7 +360,7 @@ def signatures_ok(reg: bytes, sigs, basis, need=None) -> bool:
     kids = []
     for raw in sigs:
         m = envelope_of(raw)
-        if m is None or m["typ"] != TYP_REG or m["payload"] != reg:
+        if m is None or m["typ"] != TYP_REG or m["payload"] != reg or not client_data_ok(m["clientDataJSON"]):
             return False
         member = [x for x in basis["members"] if x["kid"] == m["kid"]]
         if not member:
@@ -323,17 +443,54 @@ def timestamp_time(tst: bytes, envelope: bytes, tsa_roots):
         return None
 
 
-def verify(envelope: bytes, registries, trust_head: bytes, expected: dict, tst=None, tsa_roots=None):
+def timestamp_of(tst: bytes, envelope: bytes, tsa_roots):
+    """SPEC 4.2. -> (genTime, bound, frac) of a token verified as in timestamp_time, else None. bound = genTime + the token's own
+    accuracy, rounded up (None when the token states none); frac = genTime carried a non-zero fraction of a second."""
+    try:
+        r = _tsa().verify(tst, hashlib.sha256(envelope).digest(), tsa_roots)
+        if r["ok"] is not True or not _uint(r["gen_time"]) or not (r["bound"] is None or _uint(r["bound"])):
+            return None
+        return r["gen_time"], r["bound"], bool(r["frac"])
+    except Exception:
+        return None
+
+
+def existed_by(stamp, policy_accuracy):
+    """SPEC 4.2: the upper bound of when the stamped record came to exist: genTime + accuracy, in whole seconds, rounded up.
+    The accuracy is the token's own, the verifier's policy for a token that states none, the larger when both are there.
+    None = no accuracy from either: no conclusion about time can be drawn from this token."""
+    gen, bound, frac = stamp
+    pol = None if policy_accuracy is None else gen + (1 if frac else 0) + policy_accuracy
+    if bound is None:
+        return pol
+    return bound if pol is None else max(bound, pol)
+
+
+def verify(envelope: bytes, registries, trust_head: bytes, expected: dict, tst=None, tsa_roots=None, others=None, info=None,
+           signing_origins=None):
     """SPEC 6, normative order; the first failing step gives the code. None = the approval covers exactly this release.
     registries: signed registry versions (bytes, SPEC 4.1), consecutive, ascending; the last one is the head (its `revoked` applies);
     trust_head: the anchor, SHA-256 of a registry document the verifier trusts (obtained out of band): the head, or any earlier
     version of the chain (later versions are then accepted only when signed by the members before them);
-    expected: what the verifier itself observed; tst: RFC 3161 token over the envelope, or None; tsa_roots: the verifier's own TSA
-    trust anchors, or None (then a token is not evidence and is ignored)."""
+    expected: what the verifier itself observed (2.1: `now` null = judge the window by the verified token's time, never by a time
+    somebody names; `subset` true = the files given are some of the approved ones, not all); tst: RFC 3161 token over the envelope, or None; tsa_roots: the verifier's own TSA
+    trust anchors, or None (then a token is not evidence and is ignored).
+    others: further records (envelope bytes) the caller holds for the same files; all must be this record, byte for byte.
+    info: a dict that receives what the result says about time and about how much was checked (SPEC 6).
+    signing_origins (SPEC 4.3): None, or the origins, pinned out of band like the anchor, at which the verifier accepts that a
+    signature was made: the approval itself and every registry signature AFTER the anchor must name one of them
+    (RELEASE_ORIGIN). The registry's own `rp.origins` still applies; the pin only narrows it."""
+    info = {} if info is None else info
+    info.update({"approval_time": APPROVAL_TIMELINESS_UNPROVEN, "release_time": RELEASE_TIME_UNPROVEN, "existed_by": None,
+                 "checked": 0, "of": 0})
     e = _expected(expected)
-    if e is None or not _b(trust_head, 32) or not isinstance(registries, (list, tuple)) or not registries \
-            or not (tst is None or (isinstance(tst, bytes) and 0 < len(tst) <= MAX_TST)):
+    if e is None or not _origins(signing_origins) or not _b(trust_head, 32) or not isinstance(registries, (list, tuple)) or not registries \
+            or not (tst is None or (isinstance(tst, bytes) and 0 < len(tst) <= MAX_TST)) \
+            or not (others is None or (isinstance(others, (list, tuple)) and len(others) <= MAX_OTHERS
+                                       and all(isinstance(x, bytes) for x in others))):
         return "RELEASE_EXPECTED"
+    if any(x != envelope for x in others or ()):                     # 2.1: one record per check; files of two records are not one release
+        return "MIXED_RECEIPTS"
     # 1 envelope
     env = envelope_of(envelope) if isinstance(envelope, bytes) else None
     if env is None:
@@ -351,6 +508,11 @@ def verify(envelope: bytes, registries, trust_head: bytes, expected: dict, tst=N
         return code
     if not any(registry_hash(raw) == trust_head for raw, _ in regs):
         return "RELEASE_REGISTRY_UNTRUSTED"
+    if signing_origins is not None:             # 4.3: the versions the verifier did not pin were signed where it accepts signatures
+        anchor = [registry_hash(raw) for raw, _ in regs].index(trust_head)
+        for raw in registries[anchor + 1:]:
+            if any(origin_of(s) not in signing_origins for s in registry_of(raw)[1]):
+                return "RELEASE_ORIGIN"
     head = regs[-1][1]
     signed = [g for raw, g in regs if registry_hash(raw) == p["authorizers"]["hash"] and g["ver"] == p["authorizers"]["ver"]]
     if not signed:
@@ -358,24 +520,33 @@ def verify(envelope: bytes, registries, trust_head: bytes, expected: dict, tst=N
     if head["repo"] != {"id": p["repo"]["id"], "owner_id": p["repo"]["owner_id"]}:
         return "RELEASE_REGISTRY_SCOPE"
     # 4 time of the record (when the verifier can judge it), then the key
-    stamped = None
+    stamped = bound = None
     if tst is not None and tsa_roots:
-        stamped = timestamp_time(tst, envelope, tsa_roots)
-        if stamped is None:
+        st = timestamp_of(tst, envelope, tsa_roots)
+        if st is None:
             return "RELEASE_TIMESTAMP"
+        stamped, bound = st[0], existed_by(st, e["tsa_accuracy"])
+        info["existed_by"] = bound
+        if bound is not None and bound < p["exp"]:
+            info["approval_time"] = APPROVAL_DEADLINE_MET
     kid = env["kid"]
     rev = [x for x in head["revoked"] if x["kid"] == kid]
-    if rev and (stamped is None or stamped >= rev[0]["t"]):
-        return "RELEASE_KEY_REVOKED"                                 # no trusted time, or the record is not older than the revocation
+    at = stamped if bound is None else bound
+    if rev and (stamped is None or at >= rev[0]["t"] or at < p["nbf"]):
+        # no trusted time, or the record is not older than the revocation; or (r0682) it was stamped before its own window had
+        # opened: a record prepared ahead by whoever held the key, which would otherwise outlive the revocation for ever (nt08)
+        return "RELEASE_KEY_REVOKED"
     member = [x for x in signed[0]["members"] if x["kid"] == kid]
     if not member:
         return "RELEASE_KEY_NOT_AUTHORIZED"
     # 5 passkey assertion (wa-sig, unchanged algorithm; rp of the registry version the signer is a member of)
     entry = {"alg": "ES256", "pub": member[0]["pub"].hex(),
              "webauthn": {"rp_id": signed[0]["rp"]["rp_id"], "origins": signed[0]["rp"]["origins"]}}
-    code = wa.verify_envelope(envelope, TYP, tp[1], entry)
+    code = wa.verify_envelope(envelope, TYP, tp[1], entry) if client_data_ok(env["clientDataJSON"]) else "WA_CLIENTDATA"
     if code is not None:
         return code
+    if signing_origins is not None and origin_of(envelope) not in signing_origins:
+        return "RELEASE_ORIGIN"                                      # 4.3: an authentic signature, made on a page that is not the signing page
     # 6 the release itself
     if p["repo"] != e["repo"]:
         return "RELEASE_REPO"
@@ -385,22 +556,39 @@ def verify(envelope: bytes, registries, trust_head: bytes, expected: dict, tst=N
         return "RELEASE_VERSION"
     if p["dest"] != e["dest"]:
         return "RELEASE_DEST"
+    held, digests = 0, set()
+    info["of"] = len({a["sha256"] for a in p["artifacts"]})
     for a in p["artifacts"]:
         if a["name"] not in e["artifacts"]:
+            if e["subset"]:                                          # 2.1: the verifier holds only some of the approved files
+                continue
             return "RELEASE_ARTIFACT_MISSING"
         if e["artifacts"][a["name"]] != (a["sha256"], a["size"]):
             return "RELEASE_ARTIFACT_HASH"
-    if len(e["artifacts"]) != len(p["artifacts"]):
+        held += 1
+        digests.add(a["sha256"])
+    if len(e["artifacts"]) != held:
         return "RELEASE_ARTIFACT_EXTRA"
-    # 7 time
-    if e["now"] < p["nbf"]:
-        return "RELEASE_NOT_YET"
-    if e["now"] >= p["exp"]:
-        return "RELEASE_EXPIRED"
+    info["checked"] = len(digests)
+    # 7 time: the verifier's own clock, or (2.1, `now` null) the upper bound a TSA it trusts puts on the record's existence
+    if e["now"] is not None:
+        if e["now"] < p["nbf"]:
+            return "RELEASE_NOT_YET"
+        if e["now"] >= p["exp"]:
+            return "RELEASE_EXPIRED"
+    else:
+        if bound is None:                       # no token, no TSA roots, or no accuracy from the token or from policy
+            return APPROVAL_TIMELINESS_UNPROVEN
+        if bound < p["nbf"]:
+            return "RELEASE_NOT_YET"            # the record provably existed before the window it names had opened
+        if bound >= p["exp"]:
+            return APPROVAL_TIMELINESS_UNPROVEN  # a bound, not the moment: "not shown to be in time", never "late"
+    if e["require_release_time"]:               # when the files were published: nothing in this format proves it, with any input
+        return RELEASE_TIME_UNPROVEN
     # 8 one use
     if p["rid"] in e["seen_rids"]:
         return "RELEASE_REPLAY"
-    return None
+    return PARTIAL if e["subset"] else None
 
 
 # ---------------------------------------------------------------- receipt of one release (SPEC 9)
@@ -427,16 +615,26 @@ def receipt_of(receipt: bytes):
     return m["envelope"], regs, tst
 
 
-def verify_receipt(receipt: bytes, expected: dict, owner_kids=None, trust_head=None, later=(), tsa_roots=None):
+def verify_receipt(receipt: bytes, expected: dict, owner_kids=None, trust_head=None, later=(), tsa_roots=None, others=(), info=None,
+                   signing_origins=None):
     """SPEC 9.2. trust_head: the anchor pinned out of band (SHA-256 of a registry document of the chain); None = nothing pinned,
     the last registry in hand is taken (then only owner_kids can make the result proven). owner_kids: kids (32 bytes) pinned out
     of band; when given, the record must be signed by one of them. A caller with neither reports NOT PROVEN when the rest is valid.
     later: signed registry versions after the one the record names, obtained out of band (revocations published since).
-    tsa_roots: the verifier's TSA trust anchors for the token inside the receipt. -> None | code."""
+    tsa_roots: the verifier's TSA trust anchors for the token inside the receipt. others: further receipts the caller holds
+    for the same files (2.1): each must carry the same record, else MIXED_RECEIPTS. signing_origins: the pin of SPEC 4.3 (with
+    nothing but owner_kids pinned it is the only thing that says WHERE that key signed: the receipt's own registry names any
+    origin its composer likes). -> None | "PARTIAL" | code (as verify)."""
     rc = receipt_of(receipt) if isinstance(receipt, bytes) else None
     if rc is None:
         return "RECEIPT_MALFORMED"
     env_raw, regs, tst = rc
+    more = []
+    for o in others or ():
+        oc = receipt_of(o) if isinstance(o, bytes) else None
+        if oc is None:
+            return "RECEIPT_MALFORMED"
+        more.append(oc[0])
     env = envelope_of(env_raw)
     if env is not None and owner_kids is not None and env["kid"] not in set(owner_kids):
         return "RELEASE_OWNER_KID"
@@ -448,13 +646,15 @@ def verify_receipt(receipt: bytes, expected: dict, owner_kids=None, trust_head=N
         return "RELEASE_EXPECTED"
     if trust_head is None:                                          # a damaged last version: verify() names the failing step
         trust_head = version_hash(chain_[-1]) or b"\x00" * 32
-    return verify(env_raw, chain_, trust_head, expected, tst, tsa_roots)
+    return verify(env_raw, chain_, trust_head, expected, tst, tsa_roots, more or None, info, signing_origins)
 
 
-def verify_vector(v: dict):
+def verify_vector(v: dict, info=None):
     return verify(bytes.fromhex(v["envelope_hex"]), [bytes.fromhex(x) for x in v["registries_hex"]],
                   bytes.fromhex(v["trust_head_sha256"]), v["expected"],
-                  bytes.fromhex(v["tst_hex"]) if v.get("tst_hex") else None, [x.encode() for x in v.get("tsa_roots_pem") or []] or None)
+                  bytes.fromhex(v["tst_hex"]) if v.get("tst_hex") else None, [x.encode() for x in v.get("tsa_roots_pem") or []] or None,
+                  [bytes.fromhex(x) for x in v["other_envelopes_hex"]] if "other_envelopes_hex" in v else None, info,
+                  v.get("signing_origins"))
 
 
 if __name__ == "__main__":

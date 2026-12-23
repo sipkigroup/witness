@@ -1,0 +1,668 @@
+"""r0678 / r0681 (CD, variant A: approval-2 unchanged): changes.json, the canonical list of what a saved terraform plan will do.
+
+  deus-witness-tf-changes [PLAN_JSON | -] [-o changes.json]        from the output of `terraform show -json tfplan` (a file or stdin)
+  deus-witness-tf-changes --plan tfplan [--terraform PATH] [-o F]   runs `terraform show -json tfplan` itself (no network: show reads the
+                                                                    plan and the providers already installed by `terraform init`)
+  ... --check FILE                                                  exit 0 when FILE has exactly the bytes this plan gives, 1 when not
+                                                                    (in the format FILE declares: an approval of a -1 file still checks)
+  ... --format 1 | 2                                                write the old dw-tf-changes-1 / -2 (the server no longer asks with them)
+
+A person approves the SHA-256 of two files: the saved plan `tfplan` (what `terraform apply tfplan` executes) and `changes.json` (what the
+approval screen shows). The apply job rebuilds changes.json from the plan with this same code and compares the bytes, so "shown" is
+bound to "applied" by a hash, not by trust in a page (contract/release/SPEC.md, "Deployment: convention").
+
+changes.json (dw-tf-changes-3, r0682 world; dw-tf-changes-2 of r0681 without `world`), one JSON object, canonical bytes:
+  {"format":"dw-tf-changes-3",
+   "plan_reads":[{"address":CONFIG_ADDR,"type":T}, ...],
+   "reads":[{"address":ADDR,"type":T}, ...],
+   "resources":[{"action":A,"address":ADDR,"type":T[,"deposed":KEY][,"from":ADDR][,"import":true]
+                 [,"attrs":[PATH, ...]][,"bools":{PATH:[BEFORE,AFTER], ...}][,"provisioners":[P, ...]][,"world":[PATH, ...]]}, ...]}
+  A            create | update | delete | replace | forget | move | import
+  attrs        present exactly when A is update: the NAMES of the attributes that differ between before and after (or are known only
+               after apply, or change their sensitivity), as dotted paths of at most 3 steps, list indexes dropped
+               ("ingress.cidr_blocks"), sorted, unique. A subtree marked sensitive is named, never descended into.
+  bools        (r0681, by a RULE, not a list of names) present on an update when at least one of its attrs is a BOOLEAN that changed
+               and may be shown: true or false on both sides (not null, not unknown after apply: after_unknown not marked), not
+               sensitive on either side (before_sensitive / after_sensitive mark neither it nor anything above it), reached
+               through objects only (no list on the way: a list index is dropped from the path, so one path could hold several
+               values). Its value is [BEFORE, AFTER], two different booleans: {"deletion_protection":[true,false]}. Every other
+               changed attribute stays a name only. Keys are a subset of attrs.
+  provisioners present when A is create, replace or delete and the resource block of the configuration has provisioners: their
+               types in the order of the configuration ("local-exec", "remote-exec", "file", ...). The JSON of terraform does not say
+               `when = destroy`, so a creation-time provisioner is also named on a delete (said too often, never too seldom).
+  world        (r0682, dw-tf-changes-3 only; by a RULE, one bit per path, no value) present on a create, update or replace when the
+               NEW value (after) lets the whole internet in: an address of prefix length 0 ("0.0.0.0/0", "::/0", any spelling
+               ipaddress reads so), or "*" / "Internet" / "Any" in an attribute named ..address_prefix(es) (azurerm), anywhere
+               inside the value (lists and nested rules included). Not looked at: a value marked sensitive or unknown after apply;
+               an OUTWARD direction (a path step or a resource type with egress / destination / outbound, an object whose
+               "direction" is Outbound / EGRESS, whose "type" is egress or whose "egress" is true) and route types (a default
+               route 0.0.0.0/0 is not an opening). Paths as attrs (3 steps, list indexes dropped), sorted, unique; on an update
+               they are among attrs: the attribute that changes AND whose new value is open (an unchanged open rule is not named).
+  reads        data sources terraform reads DURING APPLY (mode "data", actions ["read"]): `data "external"` runs a program,
+               `data "http"` sends a request.
+  plan_reads   data sources of the configuration that are not in `reads`: terraform read them at `terraform plan`, BEFORE any
+               approval (an approval does not cover them; the screen says so). Addresses of the configuration, without instance keys.
+  resources sorted by (address, deposed), reads and plan_reads by address; keys sorted; separators "," ":"; ASCII only (other
+  characters as \\uXXXX); one "\\n" at the end.
+dw-tf-changes-1 (r0678) is the same without attrs, provisioners, reads and plan_reads; dw-tf-changes-2 (r0681) is -3 without world.
+Both are still parsed (parse_doc) and still written (--format 1 / 2; --check rebuilds in the format of the approved file), so a
+receipt over a -1 or -2 file verifies as before. A reader that knows only -1 refuses a -2 file by its
+"format" member: explicitly, never as a shorter list.
+NO attribute values but the booleans of `bools`: `terraform show -json` holds the before/after values, and some are secrets; only
+addresses, actions, resource types, attribute NAMES, the before/after of a changed non-sensitive known boolean, and provisioner
+types leave the plan, and (-3) the one bit "open to the whole internet" of a non-sensitive known new value, as the NAME of its
+attribute in `world` (never the address itself). A boolean is one bit that the name already tells the meaning of (on/off); a
+sensitive one is never written. Plain no-op changes are not listed (a no-op that moves or imports is).
+Fail closed: a plan JSON this code does not understand (another format_version major, an unknown action list, an errored plan, a
+duplicate address, no configuration, provider actions) is an error, never a shorter list.
+
+One source, two places: this file is shipped BYTE-IDENTICAL as mcp/deus_witness/tfchanges.py (the client: CLI and the apply check);
+the server imports this one. Standard library only; no danger words here (those are the server's and the page's:
+server/app/tfdeploy.py, web/js/release.js)."""
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+FORMAT1 = "dw-tf-changes-1"
+FORMAT2 = "dw-tf-changes-2"
+FORMAT3 = "dw-tf-changes-3"       # r0682: -2 and `world`
+FORMAT = FORMAT3                  # what this code writes unless asked for an old one
+FORMATS = (FORMAT1, FORMAT2, FORMAT3)
+RICH = (FORMAT2, FORMAT3)         # the formats with attrs, provisioners, reads and plan_reads
+MAX_RESOURCES = 20000
+MAX_ATTRS = 512                   # attribute paths of one updated resource
+MAX_PROVISIONERS = 32
+ATTR_DEPTH = 3
+RUNS_PROVISIONERS = ("create", "replace", "delete")
+ACTIONS = ("create", "update", "delete", "replace", "forget", "move", "import")
+HAS_AFTER = ("create", "update", "replace")
+# r0682 (world): what lets the whole internet in, by a rule over the NEW value; outward directions and routes are not an opening
+_WORLD_WORDS = ("*", "internet", "any")                                     # only in an ..address_prefix(es) attribute (azurerm)
+_PREFIX_ATTR = re.compile(r"(?:^|_)address_prefix(?:es)?$")
+_OUTWARD = re.compile(r"(?:^|_)(?:egress|destination|destinations|outbound)(?:_|$)")
+_ROUTE = re.compile(r"(?:^|_)(?:route|routes|route_table)(?:_|$)")
+WORLD_DEPTH = 64
+_TYPE = re.compile(r"[a-z0-9][a-z0-9_]{0,127}")
+_KEY = re.compile(r"[\x21-\x7e]{1,64}")
+_PROV = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,255}")
+_MODSTEP = re.compile(r'module\.([A-Za-z0-9_-]+)(?:\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\])?(?:\.|$)')
+EXIT_OK, EXIT_DIFFERS, EXIT_ERROR = 0, 1, 2
+
+
+class GenError(ValueError):
+    pass
+
+
+def _addr(v, what):
+    if not isinstance(v, str) or not 1 <= len(v) <= 1024 or any(ord(c) < 0x20 or ord(c) == 0x7f for c in v):
+        raise GenError("%s: an address of 1..1024 characters without control characters" % what)
+    return v
+
+
+def _action(actions, change):
+    """terraform's change.actions -> one of ACTIONS, or None (not listed). Unknown lists raise: never a shorter list."""
+    if not isinstance(actions, list) or not all(isinstance(x, str) for x in actions):
+        raise GenError("change.actions: a list of strings")
+    a = tuple(actions)
+    if a == ("create",):
+        return "create"
+    if a == ("update",):
+        return "update"
+    if a == ("delete",):
+        return "delete"
+    if a in (("delete", "create"), ("create", "delete")):
+        return "replace"
+    if a == ("forget",):
+        return "forget"
+    if a in (("read",), ("no-op",)):
+        return None
+    raise GenError("change.actions %r: not a list this generator knows (refused, not skipped)" % (actions,))
+
+
+def _modpath(s, what):
+    """module_address of a resource instance ('module.a["k"].module.b[0]') -> ("a", "b"): the module calls, instance keys dropped."""
+    if s is None:
+        return ()
+    if not isinstance(s, str) or not s:
+        raise GenError("%s: a module address" % what)
+    out, i = [], 0
+    while i < len(s):
+        m = _MODSTEP.match(s, i)
+        if not m:
+            raise GenError("%s %r: not a module address this generator can read" % (what, s))
+        out.append(m.group(1))
+        i = m.end()
+    if s.endswith("."):
+        raise GenError("%s %r: not a module address" % (what, s))
+    return tuple(out)
+
+
+def _config(plan):
+    """configuration of the plan JSON -> ({(modpath, type, name): [provisioner types]} of managed resources,
+    [(modpath, type, name)] of data sources). Raises GenError: without the configuration nothing can be said of what apply runs."""
+    conf = plan.get("configuration")
+    if not isinstance(conf, dict) or not isinstance(conf.get("root_module", {}), dict):
+        raise GenError("configuration: missing in the plan JSON; dw-tf-changes-2/-3 cannot say what apply runs (refused, not guessed)")
+    prov, data = {}, []
+
+    def walk(mod, path, depth):
+        if depth > 64:
+            raise GenError("configuration: modules nested deeper than 64")
+        res = mod.get("resources", [])
+        if not isinstance(res, list):
+            raise GenError("configuration: resources is not a list")
+        for r in res:
+            if not isinstance(r, dict) or not isinstance(r.get("type"), str) or not isinstance(r.get("name"), str):
+                raise GenError("configuration: a resource without type and name")
+            mode = r.get("mode", "managed")
+            if not _TYPE.fullmatch(r["type"]) or not _NAME.fullmatch(r["name"]):
+                raise GenError("configuration: resource type or name %r %r" % (r["type"], r["name"]))
+            k = (path, r["type"], r["name"])
+            if mode == "data":
+                data.append(k)
+                continue
+            if mode != "managed":
+                raise GenError("configuration: resource mode %r: managed or data" % (mode,))
+            ps = r.get("provisioners")
+            if ps is None:
+                continue
+            if not isinstance(ps, list) or len(ps) > MAX_PROVISIONERS:
+                raise GenError("configuration: provisioners of %s.%s: a list of at most %d" % (r["type"], r["name"], MAX_PROVISIONERS))
+            types = []
+            for x in ps:
+                if not isinstance(x, dict) or not isinstance(x.get("type"), str) or not _PROV.fullmatch(x["type"]):
+                    raise GenError("configuration: a provisioner of %s.%s without a readable type" % (r["type"], r["name"]))
+                types.append(x["type"])
+            if types:
+                prov[k] = prov.get(k, []) + types
+        calls = mod.get("module_calls", {})
+        if not isinstance(calls, dict):
+            raise GenError("configuration: module_calls is not an object")
+        for name, c in calls.items():
+            if not _NAME.fullmatch(name) or not isinstance(c, dict):
+                raise GenError("configuration: module call %r" % (name,))
+            sub = c.get("module", {})
+            if not isinstance(sub, dict):
+                raise GenError("configuration: module %r" % (name,))
+            walk(sub, path + (name,), depth + 1)
+
+    walk(conf.get("root_module", {}), (), 0)
+    return prov, data
+
+
+def _canon(v):
+    return json.dumps(v, sort_keys=True, separators=(",", ":"))
+
+
+def _sub(mask, k):
+    if isinstance(mask, dict):
+        return mask.get(k)
+    if isinstance(mask, list) and isinstance(k, int) and k < len(mask):
+        return mask[k]
+    return None
+
+
+def _diff(b, a, u, bs, as_, path, out, bools=None, in_list=False, world=None, outward=False):
+    """Names of what differs between before `b` and after `a`. u = after_unknown, bs / as_ = the sensitivity masks (same shape as
+    the values, true at a leaf or over a whole subtree). A sensitive subtree is compared as one: no name inside it leaves the plan.
+    bools (r0681): {path: [b, a]} for a changed boolean leaf that is known on both sides, not sensitive and not under a list.
+    world (r0682): the set of changed paths whose NEW value is open to the whole internet (_open); outward: under an egress rule."""
+    sens = bs is True or as_ is True
+    if u is True:
+        out.add(path)
+        return
+    if isinstance(a, dict) and _outward_obj(a):
+        outward = True
+    if not sens and len(path) < ATTR_DEPTH and isinstance(b, dict) and isinstance(a, dict):
+        for k in set(b) | set(a):
+            if not isinstance(k, str) or not k or any(ord(c) < 0x20 or ord(c) == 0x7f for c in k) or len(k) > 256:
+                raise GenError("an attribute name that cannot be shown (empty, control characters or over 256)")
+            _diff(b.get(k), a.get(k), _sub(u, k), _sub(bs, k), _sub(as_, k), path + (k,), out, bools, in_list, world,
+                  outward or bool(_OUTWARD.search(k)))
+        return
+    if not sens and path and isinstance(b, list) and isinstance(a, list) and len(b) == len(a):
+        for i in range(len(b)):
+            _diff(b[i], a[i], _sub(u, i), _sub(bs, i), _sub(as_, i), path, out, bools, True, world, outward)
+        return
+    if _canon(b) != _canon(a) or _truthy(u) or _canon(_marks(bs)) != _canon(_marks(as_)):
+        out.add(path)
+        if world is not None and path and not sens and not outward and _open(a, as_, u, path[-1], 0):
+            world.add(path)
+        if (bools is not None and path and not in_list and not sens and type(b) is bool and type(a) is bool and b != a
+                and not _truthy(u) and _marks(bs) is None and _marks(as_) is None):
+            bools[path] = [b, a]
+
+
+def _outward_obj(v):
+    """r0682: an object that is an OUTWARD rule (its "direction" Outbound / EGRESS, its "type" egress, its "egress" true)."""
+    d, t = v.get("direction"), v.get("type")
+    return ((isinstance(d, str) and d.strip().lower() in ("outbound", "egress")) or (isinstance(t, str) and t.strip().lower() == "egress")
+            or v.get("egress") is True)
+
+
+def _world_value(v, key):
+    """r0682: is this one leaf an address of the whole internet? (key: the attribute name it is under)"""
+    if not isinstance(v, str) or len(v) > 64:
+        return False
+    t = v.strip()
+    if _PREFIX_ATTR.search(key or "") and t.lower() in _WORLD_WORDS:
+        return True
+    try:
+        return ipaddress.ip_network(t, strict=False).prefixlen == 0
+    except ValueError:
+        return False
+
+
+def _open(v, sm, um, key, depth):
+    """r0682: does the NEW value `v` (sm = its after_sensitive mask, um = its after_unknown mask) let the whole internet in, anywhere
+    inside, outward rules left out? A sensitive or unknown part is not looked at (one bit of a secret never leaves the plan)."""
+    if depth > WORLD_DEPTH:
+        raise GenError("a value nested deeper than %d (refused, not shortened)" % WORLD_DEPTH)
+    if sm is True or um is True:
+        return False
+    if isinstance(v, dict):
+        if _outward_obj(v):
+            return False
+        return any(_open(x, _sub(sm, k), _sub(um, k), k, depth + 1) for k, x in v.items()
+                   if isinstance(k, str) and not _OUTWARD.search(k))
+    if isinstance(v, list):
+        return any(_open(x, _sub(sm, i), _sub(um, i), key, depth + 1) for i, x in enumerate(v))
+    return _world_value(v, key)
+
+
+def _open_paths(v, sm, um, path, out, depth=0):
+    """r0682 (create, replace): the paths (3 steps, list indexes dropped) under which the new value lets the whole internet in."""
+    if depth > WORLD_DEPTH:
+        raise GenError("a value nested deeper than %d (refused, not shortened)" % WORLD_DEPTH)
+    if sm is True or um is True:
+        return
+    if isinstance(v, dict):
+        if _outward_obj(v):
+            return
+        for k, x in v.items():
+            if not isinstance(k, str) or _OUTWARD.search(k):
+                continue
+            if len(path) < ATTR_DEPTH:
+                _open_paths(x, _sub(sm, k), _sub(um, k), path + (k,), out, depth + 1)
+            elif _open(x, _sub(sm, k), _sub(um, k), k, depth + 1):
+                out.add(path)
+        return
+    if isinstance(v, list):
+        for i, x in enumerate(v):
+            _open_paths(x, _sub(sm, i), _sub(um, i), path, out, depth + 1)
+        return
+    if path and _world_value(v, path[-1]):
+        out.add(path)
+
+
+def _world_of(ch, t, what):
+    """r0682: sorted names of `world` for a create or replace (an update gets them from _diff)."""
+    if _OUTWARD.search(t) or _ROUTE.search(t):
+        return []
+    a = ch.get("after")
+    if not isinstance(a, dict):
+        return []
+    out = set()
+    _open_paths(a, ch.get("after_sensitive"), ch.get("after_unknown"), (), out)
+    names = sorted(".".join(p) for p in out)
+    for n in names:
+        if not isinstance(n, str) or any(not s or len(s) > 256 for s in n.split(".")):
+            raise GenError("%s: an attribute name that cannot be shown" % what)
+        _addr(n, "%s.world" % what)
+    if len(names) > MAX_ATTRS:
+        raise GenError("%s: more than %d open attributes (refused, not shortened)" % (what, MAX_ATTRS))
+    return names
+
+
+def _truthy(mask):
+    """Is anything marked true inside a mask (after_unknown of a subtree that is compared as one)?"""
+    if mask is True:
+        return True
+    if isinstance(mask, dict):
+        return any(_truthy(v) for v in mask.values())
+    if isinstance(mask, list):
+        return any(_truthy(v) for v in mask)
+    return False
+
+
+def _marks(mask):
+    """A sensitivity mask without its false / empty parts, so that {} and {"x": false} and false compare equal."""
+    if mask is True:
+        return True
+    if isinstance(mask, dict):
+        d = {k: _marks(v) for k, v in mask.items()}
+        return {k: v for k, v in d.items() if v} or None
+    if isinstance(mask, list):
+        l = [_marks(v) for v in mask]
+        return l if any(l) else None
+    return None
+
+
+def _attrs(ch, what, t=""):
+    """-> (sorted attribute names, {name: [before, after]} of the changed booleans that may be shown, sorted names of `world`)."""
+    b, a = ch.get("before"), ch.get("after")
+    if not isinstance(b, dict) or not isinstance(a, dict):
+        raise GenError("%s: an update without before and after objects" % what)
+    out, bools, world = set(), {}, set()
+    _diff(b, a, ch.get("after_unknown"), ch.get("before_sensitive"), ch.get("after_sensitive"), (), out, bools,
+          world=world, outward=bool(_OUTWARD.search(t) or _ROUTE.search(t)))
+    out.discard(())
+    names = sorted(".".join(p) for p in out)
+    if len(names) > MAX_ATTRS:
+        raise GenError("%s: more than %d changed attributes (refused, not shortened)" % (what, MAX_ATTRS))
+    return names, {".".join(p): v for p, v in bools.items()}, sorted(".".join(p) for p in world if p)
+
+
+def entries(plan, fmt=None):
+    """The `terraform show -json` object of a SAVED plan -> sorted list of resource entries (dicts). Raises GenError."""
+    return document(plan, fmt)["resources"]
+
+
+def document(plan, fmt=None):
+    """The `terraform show -json` object of a SAVED plan -> {"format", "resources"[, "reads", "plan_reads"]}. Raises GenError."""
+    fmt = fmt or FORMAT
+    if fmt not in FORMATS:
+        raise GenError("format %r: %s" % (fmt, " or ".join(FORMATS)))
+    two = fmt in RICH
+    three = fmt == FORMAT3
+    if not isinstance(plan, dict):
+        raise GenError("not a JSON object")
+    fv = plan.get("format_version")
+    if not isinstance(fv, str) or fv.split(".")[0] != "1":
+        raise GenError("format_version %r: only 1.x is known" % (fv,))
+    if plan.get("errored") is True:
+        raise GenError("the plan errored: nothing to approve")
+    if "resource_changes" not in plan and "planned_values" not in plan:
+        raise GenError("not the JSON of a plan (no resource_changes, no planned_values): `terraform show -json` of a state?")
+    rc = plan.get("resource_changes") or []
+    if not isinstance(rc, list) or len(rc) > MAX_RESOURCES:
+        raise GenError("resource_changes: a list of at most %d" % MAX_RESOURCES)
+    # r0678 adversary: provider actions run during apply are not resource changes. A plan that carries them would be applied with
+    # nothing about them in the list, so it is refused (dw-tf-changes-1 has no entry for them); an absent or empty list hides nothing
+    ai = plan.get("action_invocations")
+    if ai is not None and (not isinstance(ai, list) or ai):
+        raise GenError("action_invocations: this plan invokes provider actions during apply; changes.json cannot list them (refused, not hidden)")
+    prov, cdata = _config(plan) if two else ({}, [])
+    out, seen, reads, read_keys = [], set(), {}, set()
+    for i, r in enumerate(rc):
+        if not isinstance(r, dict) or not isinstance(r.get("change"), dict):
+            raise GenError("resource_changes[%d]: an object with change" % i)
+        mode = r.get("mode", "managed")
+        if mode == "data":
+            if not two:
+                continue
+            acts = r["change"].get("actions")
+            if acts == ["read"]:                 # read during apply: its inputs are not known at plan, or a dependency changes
+                addr = _addr(r.get("address"), "resource_changes[%d].address" % i)
+                t = r.get("type")
+                if not isinstance(t, str) or not _TYPE.fullmatch(t) or not isinstance(r.get("name"), str):
+                    raise GenError("resource_changes[%d]: type and name of a data source" % i)
+                if addr in reads:
+                    raise GenError("resource_changes: %s listed twice" % addr)
+                reads[addr] = {"address": addr, "type": t}
+                read_keys.add((_modpath(r.get("module_address"), "resource_changes[%d].module_address" % i), t, r["name"]))
+            elif acts not in (["no-op"], ["delete"]):       # a data source leaving the state runs nothing
+                raise GenError("resource_changes[%d]: a data source with actions %r (refused, not skipped)" % (i, acts))
+            continue
+        if mode != "managed":
+            raise GenError("resource_changes[%d].mode %r: managed or data" % (i, mode))
+        ch = r["change"]
+        act = _action(ch.get("actions"), ch)
+        e = {"address": _addr(r.get("address"), "resource_changes[%d].address" % i)}
+        t = r.get("type")
+        if not isinstance(t, str) or not _TYPE.fullmatch(t):
+            raise GenError("resource_changes[%d].type: [a-z0-9_]{1,128}" % i)
+        e["type"] = t
+        if r.get("deposed") is not None:
+            if not isinstance(r["deposed"], str) or not _KEY.fullmatch(r["deposed"]):
+                raise GenError("resource_changes[%d].deposed: printable ASCII 1..64" % i)
+            e["deposed"] = r["deposed"]
+        prev = r.get("previous_address")
+        if prev is not None and prev != e["address"]:
+            e["from"] = _addr(prev, "resource_changes[%d].previous_address" % i)
+        if ch.get("importing") is not None:
+            e["import"] = True
+        if act is None:
+            if "from" in e:
+                act = "move"
+            elif e.get("import"):
+                act = "import"
+                del e["import"]
+            else:
+                continue
+        e["action"] = act
+        if two and act == "update":
+            e["attrs"], bl, wd = _attrs(ch, "resource_changes[%d]" % i, t)
+            if bl:
+                e["bools"] = bl
+            if three and wd:
+                e["world"] = wd
+        if three and act in ("create", "replace"):
+            wd = _world_of(ch, t, "resource_changes[%d]" % i)
+            if wd:
+                e["world"] = wd
+        if two and act in RUNS_PROVISIONERS:
+            if not isinstance(r.get("name"), str):
+                raise GenError("resource_changes[%d].name: a string" % i)
+            ps = prov.get((_modpath(r.get("module_address"), "resource_changes[%d].module_address" % i), t, r["name"]))
+            if ps:
+                e["provisioners"] = list(ps)
+        k = (e["address"], e.get("deposed", ""))
+        if k in seen:
+            raise GenError("resource_changes: %s listed twice" % e["address"])
+        seen.add(k)
+        out.append(e)
+    out.sort(key=lambda x: (x["address"], x.get("deposed", "")))
+    if not two:
+        return {"format": fmt, "resources": out}
+    pr = {}
+    for path, t, name in cdata:
+        if (path, t, name) not in read_keys:
+            addr = "".join("module.%s." % m for m in path) + "data.%s.%s" % (t, name)
+            pr[addr] = {"address": _addr(addr, "configuration"), "type": t}
+    return {"format": fmt, "resources": out, "reads": [reads[k] for k in sorted(reads)], "plan_reads": [pr[k] for k in sorted(pr)]}
+
+
+def encode_doc(doc):
+    """The canonical bytes of changes.json for a document (as document() or parse_doc() give it)."""
+    return (json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+
+
+def encode(resources, fmt=FORMAT1, reads=(), plan_reads=()):
+    """The canonical bytes for a list of resource entries; dw-tf-changes-1 unless told (the call r0678 knew)."""
+    d = {"format": fmt, "resources": resources}
+    if fmt in RICH:
+        d.update(reads=list(reads), plan_reads=list(plan_reads))
+    return encode_doc(d)
+
+
+def changes_bytes(plan, fmt=None):
+    """`terraform show -json` object -> the bytes of changes.json."""
+    return encode_doc(document(plan, fmt))
+
+
+def changes_of_json_bytes(raw, fmt=None):
+    """The raw output of `terraform show -json` -> the bytes of changes.json."""
+    try:
+        plan = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise GenError("not JSON: %s" % e)
+    return changes_bytes(plan, fmt)
+
+
+def format_of(raw):
+    """The "format" member a changes.json declares, or None when it is not readable JSON with one."""
+    try:
+        d = json.loads(bytes(raw).decode("ascii"))
+    except (ValueError, UnicodeDecodeError, TypeError):
+        return None
+    return d.get("format") if isinstance(d, dict) and isinstance(d.get("format"), str) else None
+
+
+def _reads(lst, what, prefix_data):
+    if not isinstance(lst, list) or len(lst) > MAX_RESOURCES:
+        raise GenError("changes.json: %s: a list of at most %d" % (what, MAX_RESOURCES))
+    for i, e in enumerate(lst):
+        if not isinstance(e, dict) or set(e) != {"address", "type"} or not isinstance(e["type"], str) or not _TYPE.fullmatch(e["type"]):
+            raise GenError("changes.json: %s[%d] members" % (what, i))
+        _addr(e["address"], "%s[%d].address" % (what, i))
+    keys = [e["address"] for e in lst]
+    if any(not a < b for a, b in zip(keys, keys[1:])):
+        raise GenError("changes.json: %s not strictly ascending by address" % what)
+
+
+def parse_doc(raw, formats=FORMATS):
+    """changes.json bytes -> {"format", "resources"[, "reads", "plan_reads"]}, ONLY when the bytes are canonical (what encode_doc()
+    would write for them) and the format is one of `formats`. Raises GenError; a format this reader was not asked for is refused by
+    name."""
+    if not isinstance(raw, (bytes, bytearray)):
+        raise GenError("changes.json: bytes")
+    try:
+        d = json.loads(bytes(raw).decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        raise GenError("changes.json: not ASCII JSON")
+    if not isinstance(d, dict) or not isinstance(d.get("format"), str):
+        raise GenError("changes.json: not %s" % " or ".join(formats))
+    fmt = d["format"]
+    if fmt not in formats or fmt not in FORMATS:
+        raise GenError("changes.json: format %r is not accepted here (%s)" % (fmt[:64], " or ".join(formats)))
+    two = fmt in RICH
+    three = fmt == FORMAT3
+    if set(d) != ({"format", "resources", "reads", "plan_reads"} if two else {"format", "resources"}) or not isinstance(d["resources"], list):
+        raise GenError("changes.json: members of %s" % fmt)
+    if len(d["resources"]) > MAX_RESOURCES:
+        raise GenError("changes.json: more than %d resources" % MAX_RESOURCES)
+    allowed = ({"address", "action", "type", "deposed", "from", "import"} | ({"attrs", "bools", "provisioners"} if two else set())
+               | ({"world"} if three else set()))
+    for i, e in enumerate(d["resources"]):
+        if not isinstance(e, dict) or not {"address", "action", "type"} <= set(e) or set(e) - allowed:
+            raise GenError("changes.json: resources[%d] members" % i)
+        _addr(e["address"], "resources[%d].address" % i)
+        if e["action"] not in ACTIONS or not isinstance(e["type"], str) or not _TYPE.fullmatch(e["type"]):
+            raise GenError("changes.json: resources[%d] action or type" % i)
+        if "deposed" in e and not (isinstance(e["deposed"], str) and _KEY.fullmatch(e["deposed"])):
+            raise GenError("changes.json: resources[%d].deposed" % i)
+        if "from" in e:
+            _addr(e["from"], "resources[%d].from" % i)
+        if "import" in e and e["import"] is not True:
+            raise GenError("changes.json: resources[%d].import" % i)
+        if two:
+            if ("attrs" in e) != (e["action"] == "update"):
+                raise GenError("changes.json: resources[%d].attrs: present exactly for an update" % i)
+            if "attrs" in e:
+                at = e["attrs"]
+                if not isinstance(at, list) or len(at) > MAX_ATTRS or any(not isinstance(x, str) for x in at):
+                    raise GenError("changes.json: resources[%d].attrs" % i)
+                for x in at:
+                    _addr(x, "resources[%d].attrs" % i)
+                if any(not a < b for a, b in zip(at, at[1:])):
+                    raise GenError("changes.json: resources[%d].attrs not sorted or one twice" % i)
+            if "bools" in e:
+                bl = e["bools"]
+                if (not isinstance(bl, dict) or not bl or e["action"] != "update" or any(k not in e["attrs"] for k in bl)
+                        or any(not isinstance(v, list) or len(v) != 2 or any(type(x) is not bool for x in v) or v[0] == v[1]
+                               for v in bl.values())):
+                    raise GenError("changes.json: resources[%d].bools: {changed attribute: [before, after]}, two different booleans" % i)
+            if "world" in e:          # r0682: dw-tf-changes-3 only (a -2 file with it is refused by its members above)
+                wd = e["world"]
+                if (e["action"] not in HAS_AFTER or not isinstance(wd, list) or not 1 <= len(wd) <= MAX_ATTRS
+                        or any(not isinstance(x, str) for x in wd) or any(not a < b for a, b in zip(wd, wd[1:]))
+                        or (e["action"] == "update" and any(x not in e["attrs"] for x in wd))):
+                    raise GenError("changes.json: resources[%d].world: sorted attribute names of a create, update or replace "
+                                   "(of an update: among its attrs)" % i)
+                for x in wd:
+                    _addr(x, "resources[%d].world" % i)
+            if "provisioners" in e:
+                ps = e["provisioners"]
+                if (e["action"] not in RUNS_PROVISIONERS or not isinstance(ps, list) or not 1 <= len(ps) <= MAX_PROVISIONERS
+                        or any(not isinstance(x, str) or not _PROV.fullmatch(x) for x in ps)):
+                    raise GenError("changes.json: resources[%d].provisioners" % i)
+    if two:
+        _reads(d["reads"], "reads", True)
+        _reads(d["plan_reads"], "plan_reads", True)
+    if encode_doc(d) != bytes(raw):
+        raise GenError("changes.json: not in canonical form (sorted, compact, ASCII, one newline)")
+    keys = [(e["address"], e.get("deposed", "")) for e in d["resources"]]
+    if any(not a < b for a, b in zip(keys, keys[1:])):
+        raise GenError("changes.json: resources not strictly ascending by (address, deposed), or an address twice")
+    return d
+
+
+def parse(raw, formats=FORMATS):
+    """changes.json bytes -> the list of resource entries (either format), ONLY when the bytes are canonical. Raises GenError."""
+    return parse_doc(raw, formats)["resources"]
+
+
+def show_json(plan_path, terraform="terraform", env=None):
+    """Run `terraform show -json PLAN` -> its stdout bytes. Raises GenError."""
+    try:
+        r = subprocess.run([terraform, "show", "-json", "-no-color", plan_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=300, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise GenError("%s show -json: %s" % (terraform, e))
+    if r.returncode != 0:
+        raise GenError("%s show -json exited %d: %s" % (terraform, r.returncode, r.stderr.decode("utf-8", "replace").strip()[-500:]))
+    return r.stdout
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="deus-witness-tf-changes", description="changes.json (dw-tf-changes-3) of a saved terraform plan")
+    p.add_argument("plan_json", nargs="?", help="output of `terraform show -json tfplan` (a file, or - for stdin)")
+    p.add_argument("--plan", help="the saved plan file: run `terraform show -json` on it here")
+    p.add_argument("--terraform", default=os.environ.get("DW_TERRAFORM") or "terraform", help="terraform binary (with --plan)")
+    p.add_argument("-o", "--out", help="write changes.json here (default: stdout)")
+    p.add_argument("--check", help="compare with this changes.json instead of writing: exit 0 equal, 1 different "
+                                   "(rebuilt in the format that file declares)")
+    p.add_argument("--format", choices=("1", "2", "3"), help="dw-tf-changes-1, -2 or -3 (default 3; with --check: the format of that file)")
+    a = p.parse_args(sys.argv[1:] if argv is None else argv)
+    if bool(a.plan) == bool(a.plan_json):
+        p.print_usage(sys.stderr)
+        print("deus-witness-tf-changes: give PLAN_JSON or --plan, one of them", file=sys.stderr)
+        return 64
+    fmt = {"1": FORMAT1, "2": FORMAT2, "3": FORMAT3, None: None}[a.format]
+    have = None
+    if a.check:
+        try:
+            with open(a.check, "rb") as f:
+                have = f.read()
+        except OSError as e:
+            print("deus-witness-tf-changes: %s" % e, file=sys.stderr)
+            return EXIT_ERROR
+        declared = format_of(have)
+        if fmt is None and declared in FORMATS:
+            fmt = declared                     # an approval of a -1 file is checked against the -1 bytes of the plan, as before
+    try:
+        if a.plan:
+            raw = show_json(a.plan, a.terraform)
+        elif a.plan_json == "-":
+            raw = sys.stdin.buffer.read()
+        else:
+            with open(a.plan_json, "rb") as f:
+                raw = f.read()
+        out = changes_of_json_bytes(raw, fmt)
+    except (GenError, OSError) as e:
+        print("deus-witness-tf-changes: %s" % e, file=sys.stderr)
+        return EXIT_ERROR
+    if a.check:
+        if have != out:
+            print("DIFFERS: %s is not the changes.json of this plan (sha256 %s, the plan gives %s)"
+                  % (a.check, hashlib.sha256(have).hexdigest(), hashlib.sha256(out).hexdigest()))
+            return EXIT_DIFFERS
+        print("SAME: %s sha256 %s (%s)" % (a.check, hashlib.sha256(out).hexdigest(), fmt or FORMAT))
+        return EXIT_OK
+    if a.out:
+        with open(a.out, "wb") as f:
+            f.write(out)
+    else:
+        sys.stdout.buffer.write(out)
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

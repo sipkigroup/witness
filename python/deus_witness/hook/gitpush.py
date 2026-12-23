@@ -244,3 +244,55 @@ def _answer(cwd, remote, src_env, avoid, session_id=None, bash=False):
     if rc2 not in (0, 1):
         return None
     return normalize(urls[0], cwd)
+
+
+# r0680 (walk of the old path 22.12, Р2): Claude Code writes a bare `git push` (the branch has an upstream) or `git push; git status -sb`;
+# the address was read only for `git push <remote> <branch>`, so the question said "a server on the internet" for a folder on this
+# computer. coarse() / bare(): where the CURRENT branch's push goes, said coarsely -- for the WORDS of the question only (it names no
+# repository and no folder of the person: "local", "scheme://host[:port]" or "host"); never a "from now on" rule (that keeps the full
+# address of `git push <remote> <branch>`, answer() above).
+# a bare `git push` (no remote, no branch, no option) as its own part of the line: the only form bare() is read for
+BARE_PUSH = re.compile(r"(?:^|[;&|(]\s*)git\s+push(?=\s*(?:$|[;&|)]))")
+_HOSTPORT = re.compile(r"(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?")
+
+
+def coarse(u):
+    """a normalized push address -> "local" (a folder on this computer), "scheme://host[:port]", "host" (scp-like), or None."""
+    if not isinstance(u, str) or not u:
+        return None
+    if u.startswith("file://"):
+        return "local"
+    m = _SCHEME.match(u)
+    if m:
+        h = m.group(2).rsplit("@", 1)[-1].lower()
+        return "%s://%s" % (m.group(1).lower(), h) if _HOSTPORT.fullmatch(h) else None
+    m = _SCP.match(u)
+    if m and _HOSTPORT.fullmatch(m.group(1).lower()):
+        return m.group(1).lower()
+    return None
+
+
+def bare(cwd, env=None, avoid=(), session_id=None, bash=False):
+    """-> coarse() of where a bare `git push` run in `cwd` sends the current branch (git's own push remote of that branch: pushRemote,
+    remote.pushDefault, the branch's remote; none set: origin, git's default), or None (detached HEAD, no such remote, git could not
+    say). Words only: whether git pushes at all (an upstream, push.default) does not change WHERE it would go."""
+    try:
+        src = os.environ if env is None else env
+        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd) or env_points_elsewhere(src):
+            return None
+        exe = bash_git(src, session_id, (cwd,) + tuple(avoid)) if bash else _git_exe(src, (cwd,) + tuple(avoid))
+        if exe is None:
+            return None
+        e = {k: v for k, v in src.items() if k in _KEEP}
+        e.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+        rc, out = _run(exe, cwd, e, "symbolic-ref", "-q", "--short", "HEAD")
+        b = out.decode("utf-8").strip() if rc == 0 else ""
+        if not b or _BAD.search(b):
+            return None
+        rc, out = _run(exe, cwd, e, "for-each-ref", "--format=%(push:remotename)", "refs/heads/" + b)
+        r = (out.decode("utf-8").strip() if rc == 0 else "") or "origin"   # none set for the branch: git's default remote is origin
+        if not NAME.fullmatch(r) or ".." in r:
+            return None
+        return coarse(answer(cwd, r, env=src, avoid=avoid, session_id=session_id, bash=bash))
+    except (OSError, ValueError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None

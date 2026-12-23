@@ -3403,6 +3403,13 @@ class Facts:
                 self.fs["gitx"] = _gx if isinstance(_gx, dict) else None
             except Exception:      # noqa: BLE001  no proof: the witness asks
                 self.fs["gitx"] = None
+        self.push_up = None
+        if ev.get("tool_name") == "Bash" and isinstance(inp.get("command"), str) and gitpush.BARE_PUSH.search(inp["command"]):
+            try:                                      # r0680 (Р2): where a bare `git push` goes, coarsely ("local" / scheme://host): words only
+                self.push_up = gitpush.bare(cwd, env=env if isinstance(env, dict) else None, avoid=(self.root,) if self.root else (),
+                                            session_id=self.session_id, bash=True)
+            except Exception:      # noqa: BLE001  no fact: the push is said as before
+                self.push_up = None
         if ev.get("tool_name") == "Bash":
             try:
                 self.git_self = _git_self(inp.get("command"), self.root, self.env.get("HOME") or self.home, env)
@@ -3772,6 +3779,7 @@ class Facts:
                               **({"prog": self.prog} if isinstance(self.prog, dict) else {}),
                               **({"git_self": self.git_self} if self.git_self else {}),
                               **({"git_head": self.git_head} if self.git_head else {}),
+                              **({"push_up": self.push_up} if getattr(self, "push_up", None) else {}),
                               **({"preskill": True} if getattr(self, "preskill", False) is True else {}),
                               **({"skill_inert": True} if getattr(self, "skill_inert", False) is True else {}),
                               **({"lock": _lock_fact()} if _lock_fact() is not None else {}),
