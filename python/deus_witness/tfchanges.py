@@ -7,13 +7,18 @@
                                                                     (in the format FILE declares: an approval of a -1 file still checks)
   ... --format 1 | 2 | 3                                            write the old dw-tf-changes-1 / -2 / -3 (the server no longer asks with them)
 
+r0687: what this code writes is dw-tf-changes-5: the rule called "-4" and "r0685 (-4)" in the text below, under a name of its own.
+dw-tf-changes-4 is READ (a stored request is still shown) and never WRITTEN: clients 0.2.125 and 0.2.126 wrote different lists under
+that name (14 of 115 measured plans; on 6 the list of 0.2.125 does not name an inbound opening of an Azure or Google rule), so nobody
+can say which rule a -4 file followed. `--format 4` is refused, and `--check` of a -4 file is an error (exit 2), never SAME.
+
 A person approves the SHA-256 of two files: the saved plan `tfplan` (what `terraform apply tfplan` executes) and `changes.json` (what the
 approval screen shows). The apply job rebuilds changes.json from the plan with this same code and compares the bytes, so "shown" is
 bound to "applied" by a hash, not by trust in a page (contract/release/SPEC.md, "Deployment: convention").
 
-changes.json (dw-tf-changes-4, r0684: `world` by the rule of r0684 and `unknown`; dw-tf-changes-3 of r0682: `world` by the rule of
+changes.json (dw-tf-changes-5 = the members of -4, r0684: `world` by the rule of r0684 / r0685 and `unknown`; dw-tf-changes-3 of r0682: `world` by the rule of
 r0682, no `unknown`; dw-tf-changes-2 of r0681 without `world`), one JSON object, canonical bytes:
-  {"format":"dw-tf-changes-4",
+  {"format":"dw-tf-changes-5",
    "plan_reads":[{"address":CONFIG_ADDR,"type":T}, ...],
    "reads":[{"address":ADDR,"type":T}, ...],
    "resources":[{"action":A,"address":ADDR,"type":T[,"deposed":KEY][,"from":ADDR][,"import":true]
@@ -110,11 +115,16 @@ import sys
 FORMAT1 = "dw-tf-changes-1"
 FORMAT2 = "dw-tf-changes-2"
 FORMAT3 = "dw-tf-changes-3"       # r0682: -2 and `world` (by the rule of r0682, the bytes client 0.2.124 writes)
-FORMAT4 = "dw-tf-changes-4"       # r0684: `world` by the rule of r0684, and `unknown`
-FORMAT = FORMAT4                  # what this code writes unless asked for an old one
-FORMATS = (FORMAT1, FORMAT2, FORMAT3, FORMAT4)
-RICH = (FORMAT2, FORMAT3, FORMAT4)    # the formats with attrs, provisioners, reads and plan_reads
-WORLDED = (FORMAT3, FORMAT4)      # the formats with `world`
+FORMAT4 = "dw-tf-changes-4"       # r0684: `world` by the rule of r0684, and `unknown`. r0687: READ only (two rules wrote this name)
+FORMAT5 = "dw-tf-changes-5"       # r0687: the members of -4; `world` and `unknown` by the rule of r0685 (the bytes client 0.2.126 wrote as -4)
+FORMAT = FORMAT5                  # what this code writes unless asked for an old one
+FORMATS = (FORMAT1, FORMAT2, FORMAT3, FORMAT4, FORMAT5)      # what parse_doc reads
+WRITTEN = (FORMAT1, FORMAT2, FORMAT3, FORMAT5)               # what document() writes
+RICH = (FORMAT2, FORMAT3, FORMAT4, FORMAT5)    # the formats with attrs, provisioners, reads and plan_reads
+WORLDED = (FORMAT3, FORMAT4, FORMAT5)     # the formats with `world`
+UNKNOWNED = (FORMAT4, FORMAT5)            # the formats with `unknown`
+NOT_WRITTEN = ("%s is no longer written or checked: clients 0.2.125 and 0.2.126 wrote different lists under this name; make "
+               "changes.json again with a current deus-witness-tf-changes (%s) and ask for a new approval" % (FORMAT4, FORMAT5))
 MAX_RESOURCES = 20000
 MAX_ATTRS = 512                   # attribute paths of one updated resource
 MAX_PROVISIONERS = 32
@@ -652,11 +662,13 @@ def entries(plan, fmt=None):
 def document(plan, fmt=None):
     """The `terraform show -json` object of a SAVED plan -> {"format", "resources"[, "reads", "plan_reads"]}. Raises GenError."""
     fmt = fmt or FORMAT
-    if fmt not in FORMATS:
-        raise GenError("format %r: %s" % (fmt, " or ".join(FORMATS)))
+    if fmt == FORMAT4:
+        raise GenError(NOT_WRITTEN)
+    if fmt not in WRITTEN:
+        raise GenError("format %r: %s" % (fmt, " or ".join(WRITTEN)))
     two = fmt in RICH
     three = fmt in WORLDED
-    four = fmt == FORMAT4
+    four = fmt in UNKNOWNED               # the rule of r0684 / r0685 (the name "four" is from the time it was written as -4)
     if not isinstance(plan, dict):
         raise GenError("not a JSON object")
     fv = plan.get("format_version")
@@ -830,7 +842,7 @@ def parse_doc(raw, formats=FORMATS):
         raise GenError("changes.json: format %r is not accepted here (%s)" % (fmt[:64], " or ".join(formats)))
     two = fmt in RICH
     three = fmt in WORLDED
-    four = fmt == FORMAT4
+    four = fmt in UNKNOWNED
     if set(d) != ({"format", "resources", "reads", "plan_reads"} if two else {"format", "resources"}) or not isinstance(d["resources"], list):
         raise GenError("changes.json: members of %s" % fmt)
     if len(d["resources"]) > MAX_RESOURCES:
@@ -911,20 +923,21 @@ def show_json(plan_path, terraform="terraform", env=None):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="deus-witness-tf-changes", description="changes.json (dw-tf-changes-4) of a saved terraform plan")
+    p = argparse.ArgumentParser(prog="deus-witness-tf-changes", description="changes.json (dw-tf-changes-5) of a saved terraform plan")
     p.add_argument("plan_json", nargs="?", help="output of `terraform show -json tfplan` (a file, or - for stdin)")
     p.add_argument("--plan", help="the saved plan file: run `terraform show -json` on it here")
     p.add_argument("--terraform", default=os.environ.get("DW_TERRAFORM") or "terraform", help="terraform binary (with --plan)")
     p.add_argument("-o", "--out", help="write changes.json here (default: stdout)")
     p.add_argument("--check", help="compare with this changes.json instead of writing: exit 0 equal, 1 different "
                                    "(rebuilt in the format that file declares)")
-    p.add_argument("--format", choices=("1", "2", "3", "4"), help="dw-tf-changes-1 .. -4 (default 4; with --check: the format of that file)")
+    p.add_argument("--format", choices=("1", "2", "3", "4", "5"), help="dw-tf-changes-1, -2, -3 or -5 (default 5; with --check: the format of "
+                                                                       "that file; 4 is refused: two rules wrote that name)")
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     if bool(a.plan) == bool(a.plan_json):
         p.print_usage(sys.stderr)
         print("deus-witness-tf-changes: give PLAN_JSON or --plan, one of them", file=sys.stderr)
         return 64
-    fmt = {"1": FORMAT1, "2": FORMAT2, "3": FORMAT3, "4": FORMAT4, None: None}[a.format]
+    fmt = {"1": FORMAT1, "2": FORMAT2, "3": FORMAT3, "4": FORMAT4, "5": FORMAT5, None: None}[a.format]
     have = None
     if a.check:
         try:

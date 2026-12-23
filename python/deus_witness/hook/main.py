@@ -2970,7 +2970,12 @@ _VAR = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 _TMP_REF = re.compile(r"\$(?:\{TMPDIR\}|TMPDIR(?![A-Za-z0-9_]))")     # 0.2.62 (r0264): $TMPDIR / ${TMPDIR} in a line
 # names the classifier adds by itself (npx: <a parent of cwd>/node_modules/.bin/<tool>), and where bash puts a process substitution
 # `<(...)` (/dev/fd/63: says nothing about this machine)
-_DERIVED = {"node_modules", ".bin", ".", ".."}
+_DERIVED = {"node_modules", ".bin", ".", "..",
+            # r0687 (мир 23.12 z203-c16, 21.12 z110-c08: `cd "$TMPDIR/chk" && git init -q .` / `&& python3 -m unittest` -> HOOK_ERROR "a
+            # path unrelated to this call", the agent stopped): names the classifier derives in a folder the LINE names -- git's own
+            # directory of `git init` (bashparse._lw_init) and the package forms of `python -m M` (bashparse._PY_M_FILES)
+            ".git", "__init__.py", "__init__.pyc", "__init__.so", "__init__.abi3.so", "__init__.pyd"}
+_PY_M_SUFFIX = (".py", ".pyc", ".pyw", ".so", ".abi3.so", ".pyd")     # r0687: `python -m M` -> <cwd>/M.py ... (M: a word of the line)
 _LV_ASSIGN = re.compile(r"(?:^|[;&|\s(])([A-Za-z_][A-Za-z0-9_]*)=(?:'([^'\n]*)'|\"([^\"`$\n]*)\"|([^\s;&|<>()'\"`$]*))(?=[\s;&|)]|$)")
 _LV_FOR = re.compile(r"(?:^|[;&|\s(])for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;&|\n`$()<>]*?)\s*(?:;|\n)\s*do\b")
 _LV_REF = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
@@ -3510,8 +3515,21 @@ class Facts:
         for b in prefixes:
             for q in (p, n):
                 rest = _rest(q, b, windows)
-                if rest is not None and all(c in _DERIVED or all(x in self.words for x in _WORD_SPLIT.split(c) if x) for c in rest):
+                if rest is not None and all(c in _DERIVED or all(x in self.words for x in _WORD_SPLIT.split(c) if x)
+                                            or (i == len(rest) - 1 and self._py_m_name(c))
+                                            or (i == len(rest) - 2 and rest[-1].startswith("__init__.") and rest[-1] in _DERIVED
+                                                and self._py_m_name(c + ".py")) for i, c in enumerate(rest)):
                     return True                       # (a quoted word may hold blanks: `eval 'cd /etc'` asks about "<cwd>/cd /etc")
+        return False
+
+    def _py_m_name(self, c) -> bool:
+        """r0687: `c` is the file `python -m M` would take from the current directory (M.py, M.so ...), M being the first dotted name
+        of a word written in the call (`-m pkg.mod` -> pkg.py). The last name of a path only; its folders are still words of the call."""
+        for suf in _PY_M_SUFFIX:
+            if isinstance(c, str) and c.endswith(suf):
+                top = c[:-len(suf)]
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", top) and any(w == top or w.startswith(top + ".") for w in self.words):
+                    return True
         return False
 
     def _nlink(self, real):
