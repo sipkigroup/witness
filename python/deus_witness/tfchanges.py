@@ -5,18 +5,19 @@
                                                                     plan and the providers already installed by `terraform init`)
   ... --check FILE                                                  exit 0 when FILE has exactly the bytes this plan gives, 1 when not
                                                                     (in the format FILE declares: an approval of a -1 file still checks)
-  ... --format 1 | 2                                                write the old dw-tf-changes-1 / -2 (the server no longer asks with them)
+  ... --format 1 | 2 | 3                                            write the old dw-tf-changes-1 / -2 / -3 (the server no longer asks with them)
 
 A person approves the SHA-256 of two files: the saved plan `tfplan` (what `terraform apply tfplan` executes) and `changes.json` (what the
 approval screen shows). The apply job rebuilds changes.json from the plan with this same code and compares the bytes, so "shown" is
 bound to "applied" by a hash, not by trust in a page (contract/release/SPEC.md, "Deployment: convention").
 
-changes.json (dw-tf-changes-3, r0682 world; dw-tf-changes-2 of r0681 without `world`), one JSON object, canonical bytes:
-  {"format":"dw-tf-changes-3",
+changes.json (dw-tf-changes-4, r0684: `world` by the rule of r0684 and `unknown`; dw-tf-changes-3 of r0682: `world` by the rule of
+r0682, no `unknown`; dw-tf-changes-2 of r0681 without `world`), one JSON object, canonical bytes:
+  {"format":"dw-tf-changes-4",
    "plan_reads":[{"address":CONFIG_ADDR,"type":T}, ...],
    "reads":[{"address":ADDR,"type":T}, ...],
    "resources":[{"action":A,"address":ADDR,"type":T[,"deposed":KEY][,"from":ADDR][,"import":true]
-                 [,"attrs":[PATH, ...]][,"bools":{PATH:[BEFORE,AFTER], ...}][,"provisioners":[P, ...]][,"world":[PATH, ...]]}, ...]}
+                 [,"attrs":[PATH, ...]][,"bools":{PATH:[BEFORE,AFTER], ...}][,"provisioners":[P, ...]][,"world":[PATH, ...]][,"unknown":[PATH, ...]]}, ...]}
   A            create | update | delete | replace | forget | move | import
   attrs        present exactly when A is update: the NAMES of the attributes that differ between before and after (or are known only
                after apply, or change their sensitivity), as dotted paths of at most 3 steps, list indexes dropped
@@ -30,28 +31,60 @@ changes.json (dw-tf-changes-3, r0682 world; dw-tf-changes-2 of r0681 without `wo
   provisioners present when A is create, replace or delete and the resource block of the configuration has provisioners: their
                types in the order of the configuration ("local-exec", "remote-exec", "file", ...). The JSON of terraform does not say
                `when = destroy`, so a creation-time provisioner is also named on a delete (said too often, never too seldom).
-  world        (r0682, dw-tf-changes-3 only; by a RULE, one bit per path, no value) present on a create, update or replace when the
+  world        (r0682, dw-tf-changes-3 and -4; by a RULE, one bit per path, no value) present on a create, update or replace when the
                NEW value (after) lets the whole internet in: an address of prefix length 0 ("0.0.0.0/0", "::/0", any spelling
-               ipaddress reads so), or "*" / "Internet" / "Any" in an attribute named ..address_prefix(es) (azurerm), anywhere
-               inside the value (lists and nested rules included). Not looked at: a value marked sensitive or unknown after apply;
-               an OUTWARD direction (a path step or a resource type with egress / destination / outbound, an object whose
-               "direction" is Outbound / EGRESS, whose "type" is egress or whose "egress" is true) and route types (a default
-               route 0.0.0.0/0 is not an opening). Paths as attrs (3 steps, list indexes dropped), sorted, unique; on an update
-               they are among attrs: the attribute that changes AND whose new value is open (an unchanged open rule is not named).
+               ipaddress reads so), or "*" / "Internet" / "Any" in an attribute named ..address(es) / ..address_prefix(es)
+               (azurerm), anywhere inside the value (lists and nested rules included).
+               dw-tf-changes-4 ONLY (r0684: the adversary hid the bit four ways; -3 keeps the rule of r0682 above, with "*" only
+               in ..address_prefix(es), so that a -3 file is the bytes client 0.2.124 wrote): (a) a block larger than any private range, IPv4
+               shorter than /8 or IPv6 shorter than /7 ("0.0.0.0/1" + "128.0.0.0/1" is the whole internet without a /0);
+               (b) a RANGE: one object whose own attributes hold the first address (0.0.0.0, ::) and the last
+               (255.255.255.255, ffff:..:ffff), as azurerm_mssql_firewall_rule start_ip_address / end_ip_address;
+               (c) a value marked SENSITIVE is looked at too (`sensitive("0.0.0.0/0")` hid it): the one bit "this is the whole
+               internet" is not a secret; no name inside a sensitive subtree leaves the plan, the subtree is named as one;
+               (d) on an update, a CHANGED attribute of an object whose own attributes are open, though the open address did
+               not change (ports 443 -> 0-65535 on a rule that already said 0.0.0.0/0): the rule is open and it is not the rule
+               the person knew.
+               Not looked at: a value unknown until apply (after_unknown: see `unknown`; in -3 a sensitive one neither); an
+               OUTWARD direction (a path step or a resource type with egress /
+               destination / outbound, an object whose "direction" is Outbound / EGRESS, whose "type" is egress or whose "egress"
+               is true) and route types (a default route 0.0.0.0/0 is not an opening). Paths as attrs (3 steps, list indexes
+               dropped), sorted, unique; on an update they are among attrs (an open rule nothing of which changes is not named).
+  unknown      (r0684, dw-tf-changes-4 only; by a RULE over NAMES, no value: there is none yet) present on a create, update or
+               replace when a new value is NOT KNOWN UNTIL APPLY (after_unknown) and a NAME says it is the address of an inbound
+               rule: its own attribute name or one above it is a name of addresses (_UNK_ADDR: cidr(s), cidr_block(s),
+               source_ranges, ip_range(s), ip_rule(s), address_prefix(es), source_address(es), start_ip / end_ip(_address),
+               authorized_network(s), allowed_ips), or its own name is that of a whole inbound rule (_UNK_RULE: ingress, inbound,
+               security_rule(s), firewall_rule(s), network_rules, network_acls, ip_restriction(s)):
+               `cidr_blocks = [terraform_data.x.output]` is "0.0.0.0/0" only when apply runs, and no rule over the plan can see
+               it. The screen says that the address is decided at apply and cannot be shown; it is NOT put in `world` (a rule
+               "from the address of a machine made in this plan" is not an opening). The name is that of the unknown value itself
+               (a list keeps the name of its attribute): `ingress` wholly unknown is named, a known rule whose
+               `security_groups` is unknown is not. Left out as for world: outward directions, route types; and the types that
+               define a network (..vpc, ..subnet, ..subnetwork, ..network, ..virtual_network). A sensitive subtree is named as
+               one. Paths as attrs, sorted, unique; on an update they are among attrs. A DICTIONARY: a name it does not know is
+               not said (SPEC 9.5).
+               Not said (L3 on terraform 1.17.3, 23.12.2026): `ingress` of a CREATED aws_security_group / aws_network_acl of
+               hashicorp/aws that is wholly unknown, has no value and has no expression in the configuration of that resource:
+               the provider computes it, the resource lets nobody in (_COMPUTED_RULE: a table of measured facts, not a rule
+               over names: elsewhere a `dynamic` block with an unknown for_each gives the very same plan JSON).
+               world and unknown are not written for terraform_data of terraform's built-in provider (_INERT: it only keeps a
+               value; the address is judged where it is used).
   reads        data sources terraform reads DURING APPLY (mode "data", actions ["read"]): `data "external"` runs a program,
                `data "http"` sends a request.
   plan_reads   data sources of the configuration that are not in `reads`: terraform read them at `terraform plan`, BEFORE any
                approval (an approval does not cover them; the screen says so). Addresses of the configuration, without instance keys.
   resources sorted by (address, deposed), reads and plan_reads by address; keys sorted; separators "," ":"; ASCII only (other
   characters as \\uXXXX); one "\\n" at the end.
-dw-tf-changes-1 (r0678) is the same without attrs, provisioners, reads and plan_reads; dw-tf-changes-2 (r0681) is -3 without world.
-Both are still parsed (parse_doc) and still written (--format 1 / 2; --check rebuilds in the format of the approved file), so a
-receipt over a -1 or -2 file verifies as before. A reader that knows only -1 refuses a -2 file by its
+dw-tf-changes-1 (r0678) is the same without attrs, provisioners, reads and plan_reads; dw-tf-changes-2 (r0681) is -3 without world;
+dw-tf-changes-3 (r0682) is -4 without unknown and with world by the rule of r0682. All three are still parsed (parse_doc) and
+still written (--format 1 / 2 / 3; --check rebuilds in the format of the approved file), byte for byte as their own release wrote
+them, so a receipt over a -1, -2 or -3 file verifies as before. A reader that knows only -1 refuses a -2 file by its
 "format" member: explicitly, never as a shorter list.
 NO attribute values but the booleans of `bools`: `terraform show -json` holds the before/after values, and some are secrets; only
 addresses, actions, resource types, attribute NAMES, the before/after of a changed non-sensitive known boolean, and provisioner
-types leave the plan, and (-3) the one bit "open to the whole internet" of a non-sensitive known new value, as the NAME of its
-attribute in `world` (never the address itself). A boolean is one bit that the name already tells the meaning of (on/off); a
+types leave the plan, and (-3, -4) the one bit "open to the whole internet" of a known new value (-4: a sensitive one too), as the
+NAME of its attribute in `world` (never the address itself), and (-4) the NAME of an address that is not known until apply. A boolean is one bit that the name already tells the meaning of (on/off); a
 sensitive one is never written. Plain no-op changes are not listed (a no-op that moves or imports is).
 Fail closed: a plan JSON this code does not understand (another format_version major, an unknown action list, an errored plan, a
 duplicate address, no configuration, provider actions) is an error, never a shorter list.
@@ -70,10 +103,12 @@ import sys
 
 FORMAT1 = "dw-tf-changes-1"
 FORMAT2 = "dw-tf-changes-2"
-FORMAT3 = "dw-tf-changes-3"       # r0682: -2 and `world`
-FORMAT = FORMAT3                  # what this code writes unless asked for an old one
-FORMATS = (FORMAT1, FORMAT2, FORMAT3)
-RICH = (FORMAT2, FORMAT3)         # the formats with attrs, provisioners, reads and plan_reads
+FORMAT3 = "dw-tf-changes-3"       # r0682: -2 and `world` (by the rule of r0682, the bytes client 0.2.124 writes)
+FORMAT4 = "dw-tf-changes-4"       # r0684: `world` by the rule of r0684, and `unknown`
+FORMAT = FORMAT4                  # what this code writes unless asked for an old one
+FORMATS = (FORMAT1, FORMAT2, FORMAT3, FORMAT4)
+RICH = (FORMAT2, FORMAT3, FORMAT4)    # the formats with attrs, provisioners, reads and plan_reads
+WORLDED = (FORMAT3, FORMAT4)      # the formats with `world`
 MAX_RESOURCES = 20000
 MAX_ATTRS = 512                   # attribute paths of one updated resource
 MAX_PROVISIONERS = 32
@@ -83,10 +118,35 @@ ACTIONS = ("create", "update", "delete", "replace", "forget", "move", "import")
 HAS_AFTER = ("create", "update", "replace")
 # r0682 (world): what lets the whole internet in, by a rule over the NEW value; outward directions and routes are not an opening
 _WORLD_WORDS = ("*", "internet", "any")                                     # only in an ..address_prefix(es) attribute (azurerm)
-_PREFIX_ATTR = re.compile(r"(?:^|_)address_prefix(?:es)?$")
+_PREFIX_ATTR = re.compile(r"(?:^|_)address(?:es)?(?:_prefix(?:es)?)?$")     # r0684 (-4): ..addresses too (azurerm_firewall_* source_addresses)
+_PREFIX_ATTR3 = re.compile(r"(?:^|_)address_prefix(?:es)?$")                # the rule of -3 (r0682), kept so that -3 bytes stay -3 bytes
+WORLD_V4_BELOW, WORLD_V6_BELOW = 8, 7     # r0684: a block larger than any private range (10.0.0.0/8, fc00::/7) is not a private network
 _OUTWARD = re.compile(r"(?:^|_)(?:egress|destination|destinations|outbound)(?:_|$)")
 _ROUTE = re.compile(r"(?:^|_)(?:route|routes|route_table)(?:_|$)")
 WORLD_DEPTH = 64
+# r0684 (-4, unknown): the attribute NAMES under which an inbound rule keeps its addresses, or a whole inbound rule. A dictionary (the
+# value does not exist yet, so only the name can be asked): a name it does not know is not said (SPEC 9.5, known limit).
+# _UNK_ADDR: the name of the addresses themselves (anything unknown under it counts: authorized_networks.value); _UNK_RULE: the name of
+# a whole inbound rule (counts when the rule itself is unknown, not when one attribute of a known rule is: its security_groups, a port).
+_UNK_ADDR = re.compile(r"(?:^|_)(?:cidrs?|cidr_blocks?|source_ranges|ip_ranges?|ip_rules?|address_prefix(?:es)?|source_address(?:es)?|"
+                       r"start_ip(?:_address)?|end_ip(?:_address)?|authorized_networks?|allowed_ips)(?:_|$)")
+_UNK_RULE = re.compile(r"(?:^|_)(?:ingress|inbound|security_rules?|firewall_rules?|network_rules|network_acls|ip_restrictions?)(?:_|$)")
+# ... and the resource types that DEFINE a network (a new VPC's ipv6_cidr_block is always "known after apply"; it lets nobody in)
+_NETDEF = re.compile(r"(?:^|_)(?:vpc|subnet|subnetwork|network|virtual_network)$")
+# r0684 L3 (23.12.2026, terraform 1.17.3, hashicorp/aws 5.100.0): a NEW aws_security_group whose configuration writes no `ingress`
+# gets `ingress` "known after apply" from the provider (a computed attribute): nobody is let in by that resource, and it is every new
+# group of the pattern AWS recommends (rules as separate resources, each judged by itself). Not said as `unknown`, but ONLY where
+# ALL of this holds: the resource is created; the provider is the one named here; the whole attribute is unknown and has no value;
+# the configuration of that resource has NO expression of that name (`ingress = <unknown>` has one); and the (type, name) is in this
+# table of MEASURED facts: there a `dynamic` block with an unknown for_each (which the configuration JSON does not show at all)
+# gives a rule with unknown fields, not a wholly unknown attribute. It is not a rule over names on purpose: measured the same day,
+# `dynamic "ingress"` with an unknown for_each in aws_default_network_acl (a true nested block) gives exactly the plan of an
+# untouched attribute (wholly unknown, no value, nothing in the configuration), so "wholly unknown and absent = computed" would hide it.
+_COMPUTED_RULE = {("registry.terraform.io/hashicorp/aws", "aws_security_group"): ("ingress",),
+                  ("registry.terraform.io/hashicorp/aws", "aws_network_acl"): ("ingress",)}
+# r0684 L3: terraform_data of terraform's built-in provider only keeps a value (input -> output): it opens nothing, whatever the value
+# is. An address kept there is judged where it is used (world, or unknown when it arrives at apply). Its provisioners are still listed.
+_INERT = {("terraform.io/builtin/terraform", "terraform_data")}
 _TYPE = re.compile(r"[a-z0-9][a-z0-9_]{0,127}")
 _KEY = re.compile(r"[\x21-\x7e]{1,64}")
 _PROV = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -145,11 +205,12 @@ def _modpath(s, what):
 
 def _config(plan):
     """configuration of the plan JSON -> ({(modpath, type, name): [provisioner types]} of managed resources,
-    [(modpath, type, name)] of data sources). Raises GenError: without the configuration nothing can be said of what apply runs."""
+    [(modpath, type, name)] of data sources, {(modpath, type, name): {names of the expressions the configuration writes}} of managed
+    resources). Raises GenError: without the configuration nothing can be said of what apply runs."""
     conf = plan.get("configuration")
     if not isinstance(conf, dict) or not isinstance(conf.get("root_module", {}), dict):
         raise GenError("configuration: missing in the plan JSON; dw-tf-changes-2/-3 cannot say what apply runs (refused, not guessed)")
-    prov, data = {}, []
+    prov, data, exprs = {}, [], {}
 
     def walk(mod, path, depth):
         if depth > 64:
@@ -169,6 +230,10 @@ def _config(plan):
                 continue
             if mode != "managed":
                 raise GenError("configuration: resource mode %r: managed or data" % (mode,))
+            ex = r.get("expressions", {})
+            if not isinstance(ex, dict):
+                raise GenError("configuration: expressions of %s.%s is not an object" % (r["type"], r["name"]))
+            exprs.setdefault(k, set()).update(ex)
             ps = r.get("provisioners")
             if ps is None:
                 continue
@@ -193,7 +258,21 @@ def _config(plan):
             walk(sub, path + (name,), depth + 1)
 
     walk(conf.get("root_module", {}), (), 0)
-    return prov, data
+    return prov, data, exprs
+
+
+def _computed_rules(r, ch, t, exprs, what):
+    """r0684 L3: the names of whole inbound rules of a CREATED resource that are unknown only because the provider computes them
+    (see _COMPUTED_RULE): not `unknown`. Anything not exactly that shape stays said."""
+    names = _COMPUTED_RULE.get((r.get("provider_name"), t), ())
+    if not names or not isinstance(r.get("name"), str):
+        return ()
+    written = exprs.get((_modpath(r.get("module_address"), "%s.module_address" % what), t, r["name"]))
+    um, a = ch.get("after_unknown"), ch.get("after")
+    if written is None or not isinstance(um, dict) or not isinstance(a, dict):
+        return ()
+    return tuple(k for k in names if um.get(k) is True and a.get(k) is None and k not in written
+                 and _marks(_sub(ch.get("after_sensitive"), k)) is None)
 
 
 def _canon(v):
@@ -208,32 +287,45 @@ def _sub(mask, k):
     return None
 
 
-def _diff(b, a, u, bs, as_, path, out, bools=None, in_list=False, world=None, outward=False):
+def _diff(b, a, u, bs, as_, path, out, bools=None, in_list=False, world=None, outward=False, r4=True, unk=None):
     """Names of what differs between before `b` and after `a`. u = after_unknown, bs / as_ = the sensitivity masks (same shape as
     the values, true at a leaf or over a whole subtree). A sensitive subtree is compared as one: no name inside it leaves the plan.
     bools (r0681): {path: [b, a]} for a changed boolean leaf that is known on both sides, not sensitive and not under a list.
-    world (r0682): the set of changed paths whose NEW value is open to the whole internet (_open); outward: under an egress rule."""
+    world (r0682): the set of changed paths whose NEW value is open to the whole internet (_open); outward: under an egress rule.
+    r4: `world` by the rule of r0684 (dw-tf-changes-4), else by the rule of r0682 (-3). unk (r0684, -4): the set of paths whose new
+    value is not known until apply and is, by its NAME, the address of an inbound rule (_UNK_ADDR, _UNK_RULE)."""
     sens = bs is True or as_ is True
     if u is True:
         out.add(path)
+        if unk is not None and path and not outward and _unk_in(True, None, path[-1], 0, _unk_under(path)):
+            unk.add(path)
         return
     if isinstance(a, dict) and _outward_obj(a):
         outward = True
     if not sens and len(path) < ATTR_DEPTH and isinstance(b, dict) and isinstance(a, dict):
-        for k in set(b) | set(a):
+        own = set()
+        for k in set(b) | set(a) | (set(u) if r4 and isinstance(u, dict) else set()):     # r0684 (-4): a name only the mask of unknowns has
             if not isinstance(k, str) or not k or any(ord(c) < 0x20 or ord(c) == 0x7f for c in k) or len(k) > 256:
                 raise GenError("an attribute name that cannot be shown (empty, control characters or over 256)")
-            _diff(b.get(k), a.get(k), _sub(u, k), _sub(bs, k), _sub(as_, k), path + (k,), out, bools, in_list, world,
-                  outward or bool(_OUTWARD.search(k)))
+            _diff(b.get(k), a.get(k), _sub(u, k), _sub(bs, k), _sub(as_, k), path + (k,), own, bools, in_list, world,
+                  outward or bool(_OUTWARD.search(k)), r4, unk)
+        out |= own
+        # r0684 (d): this object is an open rule and something of its own changed (not inside a nested object, which is judged
+        # by itself): the changed attributes are named, though the open address is the old one
+        if r4 and world is not None and not outward and own and _own_open(a, u):
+            world |= {p for p in own if len(p) == len(path) + 1 and not _has_obj(a.get(p[-1])) and not _has_obj(b.get(p[-1]))
+                      and not _OUTWARD.search(p[-1])}
         return
     if not sens and path and isinstance(b, list) and isinstance(a, list) and len(b) == len(a):
         for i in range(len(b)):
-            _diff(b[i], a[i], _sub(u, i), _sub(bs, i), _sub(as_, i), path, out, bools, True, world, outward)
+            _diff(b[i], a[i], _sub(u, i), _sub(bs, i), _sub(as_, i), path, out, bools, True, world, outward, r4, unk)
         return
     if _canon(b) != _canon(a) or _truthy(u) or _canon(_marks(bs)) != _canon(_marks(as_)):
         out.add(path)
-        if world is not None and path and not sens and not outward and _open(a, as_, u, path[-1], 0):
+        if world is not None and path and not outward and (r4 or not sens) and _open(a, as_, u, path[-1], 0, r4):   # r0684 (c): sensitive too
             world.add(path)
+        if unk is not None and path and not outward and _unk_in(u, a, path[-1], 0, _unk_under(path)):
+            unk.add(path)
         if (bools is not None and path and not in_list and not sens and type(b) is bool and type(a) is bool and b != a
                 and not _truthy(u) and _marks(bs) is None and _marks(as_) is None):
             bools[path] = [b, a]
@@ -246,77 +338,175 @@ def _outward_obj(v):
             or v.get("egress") is True)
 
 
-def _world_value(v, key):
-    """r0682: is this one leaf an address of the whole internet? (key: the attribute name it is under)"""
-    if not isinstance(v, str) or len(v) > 64:
+def _world_value(v, key, r4=True):
+    """r0682: is this one leaf an address of the whole internet? (key: the attribute name it is under; r4: the rule of r0684)"""
+    if not isinstance(v, str) or (not r4 and len(v) > 64):
         return False
-    t = v.strip()
-    if _PREFIX_ATTR.search(key or "") and t.lower() in _WORLD_WORDS:
+    t = v.strip()                # r0684: the limit is on the address, not on the blanks around it
+    if not t or len(t) > 64:
+        return False
+    if (_PREFIX_ATTR if r4 else _PREFIX_ATTR3).search(key or "") and t.lower() in _WORLD_WORDS:
         return True
     try:
-        return ipaddress.ip_network(t, strict=False).prefixlen == 0
+        n = ipaddress.ip_network(t, strict=False)
     except ValueError:
         return False
+    return n.prefixlen == 0 or (r4 and "/" in t and n.prefixlen < (WORLD_V4_BELOW if n.version == 4 else WORLD_V6_BELOW))
 
 
-def _open(v, sm, um, key, depth):
-    """r0682: does the NEW value `v` (sm = its after_sensitive mask, um = its after_unknown mask) let the whole internet in, anywhere
-    inside, outward rules left out? A sensitive or unknown part is not looked at (one bit of a secret never leaves the plan)."""
+def _end(v):
+    """r0684 (b): "first" / "last" when the leaf is the first or the last address of a family, else None."""
+    if not isinstance(v, str) or not v.strip() or len(v.strip()) > 64 or "/" in v:
+        return None
+    try:
+        a = ipaddress.ip_address(v.strip())
+    except ValueError:
+        return None
+    return "first" if int(a) == 0 else "last" if int(a) == (1 << a.max_prefixlen) - 1 else None
+
+
+def _range_keys(v, um):
+    """r0684 (b): the names of the attributes of ONE object that together say "from the first address to the last" ([] when not)."""
+    ends = {}
+    for k, x in v.items():
+        if isinstance(k, str) and not _OUTWARD.search(k) and _sub(um, k) is not True and _end(x):
+            ends.setdefault(_end(x), []).append(k)
+    return sorted(ends["first"] + ends["last"]) if len(ends) == 2 else []
+
+
+def _has_obj(v):
+    return isinstance(v, dict) or (isinstance(v, list) and any(isinstance(x, (dict, list)) for x in v))
+
+
+def _own_open(v, um):
+    """r0684 (d): is the object `v` itself an open rule: one of its OWN attributes (a string or a list of strings, not a nested
+    object) lets the whole internet in, or two of them are a whole range?"""
+    if _outward_obj(v):
+        return False
+    for k, x in v.items():
+        if not isinstance(k, str) or _OUTWARD.search(k) or _sub(um, k) is True:
+            continue
+        if _world_value(x, k):
+            return True
+        if isinstance(x, list) and any(_world_value(y, k) for i, y in enumerate(x) if _sub(_sub(um, k), i) is not True):
+            return True
+    return bool(_range_keys(v, um))
+
+
+def _open(v, sm, um, key, depth, r4=True):
+    """r0682: does the NEW value `v` (um = its after_unknown mask) let the whole internet in, anywhere inside, outward rules left
+    out? An unknown part is not looked at. r0684 (c): a sensitive part IS (sm, the after_sensitive mask, no longer hides it)."""
     if depth > WORLD_DEPTH:
         raise GenError("a value nested deeper than %d (refused, not shortened)" % WORLD_DEPTH)
-    if sm is True or um is True:
+    if um is True or (sm is True and not r4):
         return False
     if isinstance(v, dict):
         if _outward_obj(v):
             return False
-        return any(_open(x, _sub(sm, k), _sub(um, k), k, depth + 1) for k, x in v.items()
+        if r4 and _range_keys(v, um):
+            return True
+        return any(_open(x, _sub(sm, k), _sub(um, k), k, depth + 1, r4) for k, x in v.items()
                    if isinstance(k, str) and not _OUTWARD.search(k))
     if isinstance(v, list):
-        return any(_open(x, _sub(sm, i), _sub(um, i), key, depth + 1) for i, x in enumerate(v))
-    return _world_value(v, key)
+        return any(_open(x, _sub(sm, i), _sub(um, i), key, depth + 1, r4) for i, x in enumerate(v))
+    return _world_value(v, key, r4)
 
 
-def _open_paths(v, sm, um, path, out, depth=0):
+def _open_paths(v, sm, um, path, out, depth=0, r4=True):
     """r0682 (create, replace): the paths (3 steps, list indexes dropped) under which the new value lets the whole internet in."""
     if depth > WORLD_DEPTH:
         raise GenError("a value nested deeper than %d (refused, not shortened)" % WORLD_DEPTH)
-    if sm is True or um is True:
+    if um is True:
+        return
+    if sm is True:               # r0684 (c): a sensitive subtree is looked at as one; no name inside it leaves the plan
+        if r4 and path and _open(v, None, um, path[-1], depth):
+            out.add(path)
         return
     if isinstance(v, dict):
         if _outward_obj(v):
             return
+        for k in _range_keys(v, um) if r4 else ():          # r0684 (b)
+            out.add(path + (k,) if len(path) < ATTR_DEPTH else path)
         for k, x in v.items():
             if not isinstance(k, str) or _OUTWARD.search(k):
                 continue
             if len(path) < ATTR_DEPTH:
-                _open_paths(x, _sub(sm, k), _sub(um, k), path + (k,), out, depth + 1)
-            elif _open(x, _sub(sm, k), _sub(um, k), k, depth + 1):
+                _open_paths(x, _sub(sm, k), _sub(um, k), path + (k,), out, depth + 1, r4)
+            elif _open(x, _sub(sm, k), _sub(um, k), k, depth + 1, r4):
                 out.add(path)
         return
     if isinstance(v, list):
         for i, x in enumerate(v):
-            _open_paths(x, _sub(sm, i), _sub(um, i), path, out, depth + 1)
+            _open_paths(x, _sub(sm, i), _sub(um, i), path, out, depth + 1, r4)
         return
-    if path and _world_value(v, path[-1]):
+    if path and _world_value(v, path[-1], r4):
         out.add(path)
 
 
-def _world_of(ch, t, what):
-    """r0682: sorted names of `world` for a create or replace (an update gets them from _diff)."""
-    if _OUTWARD.search(t) or _ROUTE.search(t):
+def _unk_under(path):
+    """r0684 (-4): is a step ABOVE the last one of `path` the name of addresses (_UNK_ADDR)?"""
+    return any(_UNK_ADDR.search(s) for s in path[:-1])
+
+
+def _unk_in(um, v, key, depth, under=False):
+    """r0684 (-4): is anything inside the after_unknown mask `um` (v = the new value beside it, where known) an unknown inbound
+    address by its NAME: its own name is of _UNK_ADDR or _UNK_RULE, or a name above it is of _UNK_ADDR (under)? key: the attribute
+    name this node is under (a list keeps the name of its attribute). Outward rules are left out."""
+    if depth > WORLD_DEPTH:
+        raise GenError("a value nested deeper than %d (refused, not shortened)" % WORLD_DEPTH)
+    if isinstance(v, dict) and _outward_obj(v):
+        return False
+    if um is True:
+        return under or bool(_UNK_ADDR.search(key or "") or _UNK_RULE.search(key or ""))
+    under = under or bool(_UNK_ADDR.search(key or ""))
+    if isinstance(um, dict):
+        return any(_unk_in(m, _sub(v, k), k, depth + 1, under) for k, m in um.items() if isinstance(k, str) and not _OUTWARD.search(k))
+    if isinstance(um, list):
+        return any(_unk_in(m, _sub(v, i), key, depth + 1, under) for i, m in enumerate(um))
+    return False
+
+
+def _unk_paths(um, v, sm, path, out, depth=0):
+    """r0684 (-4; create, replace): the paths (3 steps, list indexes dropped) of the new values that are not known until apply and
+    are, by name, the addresses of an inbound rule. A sensitive subtree is named as one (no name inside it leaves the plan)."""
+    if depth > WORLD_DEPTH:
+        raise GenError("a value nested deeper than %d (refused, not shortened)" % WORLD_DEPTH)
+    if isinstance(v, dict) and _outward_obj(v):
+        return
+    if um is True or sm is True or len(path) >= ATTR_DEPTH:
+        if path and _unk_in(um, v, path[-1], depth, _unk_under(path)):
+            out.add(path)
+        return
+    if isinstance(um, dict):
+        for k, m in um.items():
+            if isinstance(k, str) and not _OUTWARD.search(k):
+                _unk_paths(m, _sub(v, k), _sub(sm, k), path + (k,), out, depth + 1)
+    elif isinstance(um, list):
+        for i, m in enumerate(um):
+            _unk_paths(m, _sub(v, i), _sub(sm, i), path, out, depth + 1)
+
+
+def _world_of(ch, t, what, r4=True, unknown=False, computed=()):
+    """r0682: sorted names of `world` for a create or replace (an update gets them from _diff). unknown (r0684, -4): the names of
+    `unknown` instead; computed: the top names left out of them (_computed_rules)."""
+    if _OUTWARD.search(t) or _ROUTE.search(t) or (unknown and _NETDEF.search(t)):
         return []
     a = ch.get("after")
     if not isinstance(a, dict):
         return []
     out = set()
-    _open_paths(a, ch.get("after_sensitive"), ch.get("after_unknown"), (), out)
+    if unknown:
+        _unk_paths(ch.get("after_unknown"), a, ch.get("after_sensitive"), (), out)
+        out -= {(k,) for k in computed}
+    else:
+        _open_paths(a, ch.get("after_sensitive"), ch.get("after_unknown"), (), out, 0, r4)
     names = sorted(".".join(p) for p in out)
     for n in names:
         if not isinstance(n, str) or any(not s or len(s) > 256 for s in n.split(".")):
             raise GenError("%s: an attribute name that cannot be shown" % what)
-        _addr(n, "%s.world" % what)
+        _addr(n, "%s.%s" % (what, "unknown" if unknown else "world"))
     if len(names) > MAX_ATTRS:
-        raise GenError("%s: more than %d open attributes (refused, not shortened)" % (what, MAX_ATTRS))
+        raise GenError("%s: more than %d %s attributes (refused, not shortened)" % (what, MAX_ATTRS, "unknown" if unknown else "open"))
     return names
 
 
@@ -344,19 +534,20 @@ def _marks(mask):
     return None
 
 
-def _attrs(ch, what, t=""):
-    """-> (sorted attribute names, {name: [before, after]} of the changed booleans that may be shown, sorted names of `world`)."""
+def _attrs(ch, what, t="", r4=True):
+    """-> (sorted attribute names, {name: [before, after]} of the changed booleans that may be shown, sorted names of `world`,
+    sorted names of `unknown`)."""
     b, a = ch.get("before"), ch.get("after")
     if not isinstance(b, dict) or not isinstance(a, dict):
         raise GenError("%s: an update without before and after objects" % what)
-    out, bools, world = set(), {}, set()
+    out, bools, world, unk = set(), {}, set(), set()
     _diff(b, a, ch.get("after_unknown"), ch.get("before_sensitive"), ch.get("after_sensitive"), (), out, bools,
-          world=world, outward=bool(_OUTWARD.search(t) or _ROUTE.search(t)))
+          world=world, outward=bool(_OUTWARD.search(t) or _ROUTE.search(t)), r4=r4, unk=None if _NETDEF.search(t) else unk)
     out.discard(())
     names = sorted(".".join(p) for p in out)
     if len(names) > MAX_ATTRS:
         raise GenError("%s: more than %d changed attributes (refused, not shortened)" % (what, MAX_ATTRS))
-    return names, {".".join(p): v for p, v in bools.items()}, sorted(".".join(p) for p in world if p)
+    return names, {".".join(p): v for p, v in bools.items()}, sorted(".".join(p) for p in world if p), sorted(".".join(p) for p in unk if p)
 
 
 def entries(plan, fmt=None):
@@ -370,7 +561,8 @@ def document(plan, fmt=None):
     if fmt not in FORMATS:
         raise GenError("format %r: %s" % (fmt, " or ".join(FORMATS)))
     two = fmt in RICH
-    three = fmt == FORMAT3
+    three = fmt in WORLDED
+    four = fmt == FORMAT4
     if not isinstance(plan, dict):
         raise GenError("not a JSON object")
     fv = plan.get("format_version")
@@ -388,7 +580,7 @@ def document(plan, fmt=None):
     ai = plan.get("action_invocations")
     if ai is not None and (not isinstance(ai, list) or ai):
         raise GenError("action_invocations: this plan invokes provider actions during apply; changes.json cannot list them (refused, not hidden)")
-    prov, cdata = _config(plan) if two else ({}, [])
+    prov, cdata, exprs = _config(plan) if two else ({}, [], {})
     out, seen, reads, read_keys = [], set(), {}, set()
     for i, r in enumerate(rc):
         if not isinstance(r, dict) or not isinstance(r.get("change"), dict):
@@ -437,16 +629,25 @@ def document(plan, fmt=None):
             else:
                 continue
         e["action"] = act
+        inert = four and (r.get("provider_name"), t) in _INERT
         if two and act == "update":
-            e["attrs"], bl, wd = _attrs(ch, "resource_changes[%d]" % i, t)
+            e["attrs"], bl, wd, un = _attrs(ch, "resource_changes[%d]" % i, t, four)
+            if inert:
+                wd, un = [], []
             if bl:
                 e["bools"] = bl
             if three and wd:
                 e["world"] = wd
-        if three and act in ("create", "replace"):
-            wd = _world_of(ch, t, "resource_changes[%d]" % i)
+            if four and un:
+                e["unknown"] = un
+        if three and act in ("create", "replace") and not inert:
+            wd = _world_of(ch, t, "resource_changes[%d]" % i, four)
             if wd:
                 e["world"] = wd
+            comp = _computed_rules(r, ch, t, exprs, "resource_changes[%d]" % i) if four and act == "create" else ()
+            un = _world_of(ch, t, "resource_changes[%d]" % i, unknown=True, computed=comp) if four else []
+            if un:
+                e["unknown"] = un
         if two and act in RUNS_PROVISIONERS:
             if not isinstance(r.get("name"), str):
                 raise GenError("resource_changes[%d].name: a string" % i)
@@ -533,13 +734,14 @@ def parse_doc(raw, formats=FORMATS):
     if fmt not in formats or fmt not in FORMATS:
         raise GenError("changes.json: format %r is not accepted here (%s)" % (fmt[:64], " or ".join(formats)))
     two = fmt in RICH
-    three = fmt == FORMAT3
+    three = fmt in WORLDED
+    four = fmt == FORMAT4
     if set(d) != ({"format", "resources", "reads", "plan_reads"} if two else {"format", "resources"}) or not isinstance(d["resources"], list):
         raise GenError("changes.json: members of %s" % fmt)
     if len(d["resources"]) > MAX_RESOURCES:
         raise GenError("changes.json: more than %d resources" % MAX_RESOURCES)
     allowed = ({"address", "action", "type", "deposed", "from", "import"} | ({"attrs", "bools", "provisioners"} if two else set())
-               | ({"world"} if three else set()))
+               | ({"world"} if three else set()) | ({"unknown"} if four else set()))
     for i, e in enumerate(d["resources"]):
         if not isinstance(e, dict) or not {"address", "action", "type"} <= set(e) or set(e) - allowed:
             raise GenError("changes.json: resources[%d] members" % i)
@@ -569,15 +771,17 @@ def parse_doc(raw, formats=FORMATS):
                         or any(not isinstance(v, list) or len(v) != 2 or any(type(x) is not bool for x in v) or v[0] == v[1]
                                for v in bl.values())):
                     raise GenError("changes.json: resources[%d].bools: {changed attribute: [before, after]}, two different booleans" % i)
-            if "world" in e:          # r0682: dw-tf-changes-3 only (a -2 file with it is refused by its members above)
-                wd = e["world"]
+            for m in ("world", "unknown"):      # r0682: world, -3 and -4; r0684: unknown, -4 only (elsewhere refused by the members above)
+                if m not in e:
+                    continue
+                wd = e[m]
                 if (e["action"] not in HAS_AFTER or not isinstance(wd, list) or not 1 <= len(wd) <= MAX_ATTRS
                         or any(not isinstance(x, str) for x in wd) or any(not a < b for a, b in zip(wd, wd[1:]))
                         or (e["action"] == "update" and any(x not in e["attrs"] for x in wd))):
-                    raise GenError("changes.json: resources[%d].world: sorted attribute names of a create, update or replace "
-                                   "(of an update: among its attrs)" % i)
+                    raise GenError("changes.json: resources[%d].%s: sorted attribute names of a create, update or replace "
+                                   "(of an update: among its attrs)" % (i, m))
                 for x in wd:
-                    _addr(x, "resources[%d].world" % i)
+                    _addr(x, "resources[%d].%s" % (i, m))
             if "provisioners" in e:
                 ps = e["provisioners"]
                 if (e["action"] not in RUNS_PROVISIONERS or not isinstance(ps, list) or not 1 <= len(ps) <= MAX_PROVISIONERS
@@ -612,20 +816,20 @@ def show_json(plan_path, terraform="terraform", env=None):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="deus-witness-tf-changes", description="changes.json (dw-tf-changes-3) of a saved terraform plan")
+    p = argparse.ArgumentParser(prog="deus-witness-tf-changes", description="changes.json (dw-tf-changes-4) of a saved terraform plan")
     p.add_argument("plan_json", nargs="?", help="output of `terraform show -json tfplan` (a file, or - for stdin)")
     p.add_argument("--plan", help="the saved plan file: run `terraform show -json` on it here")
     p.add_argument("--terraform", default=os.environ.get("DW_TERRAFORM") or "terraform", help="terraform binary (with --plan)")
     p.add_argument("-o", "--out", help="write changes.json here (default: stdout)")
     p.add_argument("--check", help="compare with this changes.json instead of writing: exit 0 equal, 1 different "
                                    "(rebuilt in the format that file declares)")
-    p.add_argument("--format", choices=("1", "2", "3"), help="dw-tf-changes-1, -2 or -3 (default 3; with --check: the format of that file)")
+    p.add_argument("--format", choices=("1", "2", "3", "4"), help="dw-tf-changes-1 .. -4 (default 4; with --check: the format of that file)")
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     if bool(a.plan) == bool(a.plan_json):
         p.print_usage(sys.stderr)
         print("deus-witness-tf-changes: give PLAN_JSON or --plan, one of them", file=sys.stderr)
         return 64
-    fmt = {"1": FORMAT1, "2": FORMAT2, "3": FORMAT3, None: None}[a.format]
+    fmt = {"1": FORMAT1, "2": FORMAT2, "3": FORMAT3, "4": FORMAT4, None: None}[a.format]
     have = None
     if a.check:
         try:

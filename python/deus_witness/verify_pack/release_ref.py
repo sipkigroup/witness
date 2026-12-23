@@ -18,7 +18,8 @@ existed_by, checked, of (SPEC 6 "What the result says about time"). `signing_ori
 `others` and `info`, whose places revision 2.1 fixed);  envelope_of, payload_of, origin_of,
 registry_hash (of a registry document), signed_registry, registry_of, version_hash (of a signed version), check_registry,
 check_chain, signatures_ok, check_payload, timestamp_time, TYP, TYP_REG, V, V_REG, CODES.
-Receipt (SPEC 9): make_receipt, receipt_of, verify_receipt, RECEIPT_V, RECEIPT_CODES.
+Receipt (SPEC 9): make_receipt, receipt_of, verify_receipt, RECEIPT_V, RECEIPT_CODES; receipt_verdict (r0684: the same check as one
+explicit word, "VALID" | "PARTIAL" | "NOT_PROVEN" | code, never None -- for a caller that takes this file as a library).
 CLI: python verify_ref.py <vector.json> ... (exit 0 when every result equals `expect`).
 
 One source, two places (r0676 day 5): this file is also shipped BYTE-IDENTICAL as mcp/deus_witness/verify_pack/release_ref.py, so
@@ -647,6 +648,28 @@ def verify_receipt(receipt: bytes, expected: dict, owner_kids=None, trust_head=N
     if trust_head is None:                                          # a damaged last version: verify() names the failing step
         trust_head = version_hash(chain_[-1]) or b"\x00" * 32
     return verify(env_raw, chain_, trust_head, expected, tst, tsa_roots, more or None, info, signing_origins)
+
+
+NOT_PROVEN, VALID = "NOT_PROVEN", "VALID"      # receipt_verdict only: words of the caller's side of SPEC 9.2, not codes of SPEC 6
+
+
+def receipt_verdict(receipt: bytes, expected: dict, owner_kids=None, trust_head=None, **more):
+    """r0684: verify_receipt for a caller who wants ONE explicit word and never None. verify_receipt keeps its contract (SPEC 9.2,
+    the vectors, the Rust and Node verifiers: None = the record holds under the anchor in hand) and leaves "nothing was pinned" to
+    its caller -- a caller who takes it as a library and reads None as "valid" accepts a receipt anyone can make with a registry
+    of their own. Here that is said by the function itself:
+      "VALID"       None of verify_receipt AND something was pinned out of band (a non-empty owner_kids, or trust_head)
+      "PARTIAL"     as verify_receipt, and something was pinned
+      "NOT_PROVEN"  valid or partial, but neither owner_kids nor trust_head was given: the receipt proves nothing (exit 3 of the CLI)
+      code          the first failing step, unchanged
+    more: later, tsa_roots, others, info, signing_origins -- handed on unchanged. A publish step tests `== "VALID"`."""
+    pinned = bool(owner_kids) or trust_head is not None
+    code = verify_receipt(receipt, expected, owner_kids=owner_kids, trust_head=trust_head, **more)
+    if code is not None and code != PARTIAL:
+        return code
+    if not pinned:
+        return NOT_PROVEN
+    return VALID if code is None else PARTIAL
 
 
 def verify_vector(v: dict, info=None):
