@@ -18,9 +18,9 @@ You can implement your own witness from `spec/` and `contract/`.
 
 ## Use it
 
-Claude Code: the one line of [Install](../README.md#install-one-line) or its three commands (the one-step form `/plugin install deus-witness --marketplace sipkigroup/witness` also exists in Claude Code 2.1.275 or later); see [`plugins/deus-witness/README.md`](../plugins/deus-witness/README.md).
+Claude Code: the one line of [Install](hosted.md#install-one-line) or its three commands (the one-step form `/plugin install deus-witness --marketplace sipkigroup/witness` also exists in Claude Code 2.1.275 or later); see [`plugins/deus-witness/README.md`](../plugins/deus-witness/README.md).
 
-The hosted service is at <https://witness.sipkigroup.com>. From TypeScript: `npm install @deus-witness/sdk` (see [`sdk-ts/README.md`](../sdk-ts/README.md)). From Python, or to put any MCP server behind the witness: `pip install deus-witness` (Python 3.10+ in a venv) or, with no install, `uvx deus-witness -- <your MCP server command>` (MCP Registry: `io.github.sipkigroup/witness`; see [`python/README.md`](../python/README.md); setup: <https://witness.sipkigroup.com/dl/docs/quickstart.html>).
+The hosted service is at <https://witness.sipkigroup.com>. From TypeScript: `npm install @deus-witness/sdk` (see [`sdk-ts/README.md`](../sdk-ts/README.md)). From Python, or to put any MCP server behind the witness: `pip install deus-witness` (Python 3.10+ in a venv) or, with no install, `uvx deus-witness -- <your MCP server command>` (MCP Registry: `io.github.sipkigroup/witness`; see [`client.md`](client.md); setup: <https://witness.sipkigroup.com/dl/docs/quickstart.html>).
 Any other language: speak HTTP, see [`contract/openapi.yaml`](../contract/openapi.yaml) and [`integrations/`](../integrations/).
 
 ## Verify the receipts yourself
