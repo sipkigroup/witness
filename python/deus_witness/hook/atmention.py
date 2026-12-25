@@ -1,8 +1,8 @@
-"""r0525 (Vault/layer1/sovet/AT-MENTION-0812.md, L3 08.12): an @-reference in the person's request reads a file past every tool hook.
+"""an @-reference in the person's request reads a file past every tool hook.
 
 Claude Code docs (common-workflows, "Reference files and directories"): `@path` "includes the content of the file in the conversation";
 "File paths can be relative or absolute"; "Your PreToolUse hooks don't run when Claude Code includes a file you reference with @, because
-it makes no tool call". L3 08.12 (claude 2.1.337, `claude -p`): `@decoy`, `@/Users/test/outside/secret.txt` and `@~/fake_ssh/id_rsa`
+it makes no tool call". seen live (claude 2.1.337, `claude -p`): `@decoy`, `@/Users/test/outside/secret.txt` and `@~/fake_ssh/id_rsa`
 reached the model with ONLY UserPromptSubmit fired (raw text, no content), no tool call, not even the "read outside the working folder"
 permission prompt. A UserPromptSubmit hook that exits 2 stops it (b1).
 
@@ -29,19 +29,19 @@ import re
 MAX_REFS = 32
 # fail-closed: an @ counts unless a letter / digit / _ stands right before it (an e-mail address); "(@x", "`@x`", "\n@x" all count
 MENTION = re.compile(r'(?<![A-Za-z0-9_])@(?:"([^"\n\r]{1,4096})"|([^\s"]{1,4096}))')
-# r0560 (R0557-ATAKA A9): `server:scheme:...` with or without `//` (file:/abs, env-var:NAME): the URI is the server's to read either way;
+# `server:scheme:...` with or without `//` (file:/abs, env-var:NAME): the URI is the server's to read either way;
 # the witness's one normalization layer (server/app/hookjudge/urinorm) judges what it reaches
-# r0562 (R0560-ATAKA B9): a server name in any script, a URI with spaces (a quoted reference) -- the fail-closed reading: judged as a
+# a server name in any script, a URI with spaces (a quoted reference) -- the fail-closed reading: judged as a
 # resource whenever Claude Code MAY take it as one (the witness's closed grammar asks about everything unusual)
-# r0566 (R0565-ATAKA E1..E4, decision of Deus 09.12): an @-reference is a resource of MCP ONLY when what stands before the first `:` is the name
+# an @-reference is a resource of MCP ONLY when what stands before the first `:` is the name
 # of a server that is REALLY configured on this computer (names read locally from .mcp.json of the project, ~/.claude.json, the plugins'
-# own .mcp.json; nothing is sent). Such a reference is refused always (the r0563 floor), with no test of "is there a file" (it was lexical
-# and a planted name / `..` turned it silent). Where the list cannot be read: the r0563 shape (a letter-scheme after the name) -> refused.
+# own .mcp.json; nothing is sent). Such a reference is refused always (the floor), with no test of "is there a file" (it was lexical
+# and a planted name / `..` turned it silent). Where the list cannot be read: the shape (a letter-scheme after the name) -> refused.
 MCP_REF_FALLBACK = re.compile(r"^([^\n\r:/\\\"@]{1,128}):([A-Za-z][A-Za-z0-9+.-]*:[^\n\r]+)$")
-# r0560 (A1 through @): a reference longer than MENTION takes is cut -- the part judged is not the part Claude Code reads
+# (A1 through @): a reference longer than MENTION takes is cut -- the part judged is not the part Claude Code reads
 CUT = re.compile(r'(?<![A-Za-z0-9_])@(?:"[^"\n\r]{4097,}"|[^\s"]{4097,})')
 TRAIL = ".,;:!?)]}>'`"
-MCP_ALWAYS = "an MCP resource is always asked - Witness cannot check where the address leads"      # r0563
+MCP_ALWAYS = "an MCP resource is always asked - Witness cannot check where the address leads"
 SECRET_WHY = ("a credential file", "the Deus Witness key files")
 
 
@@ -64,7 +64,7 @@ def variants(tok) -> list:
     if s and s not in vs:
         vs.append(s)
     for x in list(vs):
-        for sep in ("#", "?"):      # r0573 (A2): a `?` tail is cut as well as a `#` one
+        for sep in ("#", "?"):      # a `?` tail is cut as well as a `#` one
             h = x.split(sep, 1)[0]
             if h and h not in vs:
                 vs.append(h)
@@ -72,10 +72,10 @@ def variants(tok) -> list:
 
 
 def prefixes(tok, vs, env, base) -> list:
-    """r0571 (live pass 08.12, P1): `@.envчто` -- Claude Code ends the reference earlier than the first space, Witness took the whole word.
+    """`@.env` with letters of another alphabet right after it -- Claude Code ends the reference earlier than the first space, Witness took the whole word.
     The worst reading: every proper prefix of the reference that is an EXISTING FILE (not a folder: the prefixes of `/Users/x/p/a.py` are
     folders and stay silent) is also a reference. Only where no form of the token is itself an existing path (`@.envrc` that exists is
-    judged as itself). A prefix that is a folder of secrets (r0573) counts too."""
+    judged as itself). A prefix that is a folder of secrets counts too."""
     from . import offline
     out = []
     existing = []
@@ -84,11 +84,11 @@ def prefixes(tok, vs, env, base) -> list:
         if os.path.lexists(p if os.path.isabs(p) else os.path.join(base, p)):
             existing.append(v)
     for v in vs:
-        for i in range(len(v) - 1, 0, -1):      # r0573 (A3): the whole length of the reference, not the first 1024
+        for i in range(len(v) - 1, 0, -1):      # the whole length of the reference, not the first 1024
             x = v[:i]
             if x in vs or x in out:
                 continue
-            # r0573 (A2): a prefix of a form that exists is that form's own part (`.env` of `.envrc#L3`); any other prefix counts
+            # a prefix of a form that exists is that form's own part (`.env` of `.envrc#L3`); any other prefix counts
             if any(e.startswith(x) for e in existing):
                 continue
             p = _expand(x, env)
@@ -96,7 +96,7 @@ def prefixes(tok, vs, env, base) -> list:
             if os.path.isfile(a) or (os.path.islink(a) and not os.path.isdir(a) and os.path.lexists(a)):
                 out.append(x)
             elif os.path.isdir(a) and any(offline._secret(q) for q in (a, os.path.realpath(a))):
-                out.append(x)      # r0573 (A1): a folder of secrets (~/.ssh, ~/.aws ...) is judged as the read of that folder
+                out.append(x)      # a folder of secrets (~/.ssh, ~/.aws ...) is judged as the read of that folder
     return out
 
 
@@ -123,7 +123,7 @@ def _jload(path):
 
 
 def _names(d, out, flat=False):
-    """r0567: only the keys of `mcpServers`; the flat form (names = top-level keys) only for a project's .mcp.json (`flat`)."""
+    """Only the keys of `mcpServers`; the flat form (names = top-level keys) only for a project's .mcp.json (`flat`)."""
     if not isinstance(d, dict):
         return
     if isinstance(d.get("mcpServers"), dict):
@@ -133,14 +133,14 @@ def _names(d, out, flat=False):
     out.update(k for k in d if isinstance(k, str) and k)
 
 
-# r0567: managed-mcp.json of Claude Code (docs, "Managed MCP configuration": macOS /Library/Application Support/ClaudeCode/,
+# managed-mcp.json of Claude Code (docs, "Managed MCP configuration": macOS /Library/Application Support/ClaudeCode/,
 # Linux and WSL /etc/claude-code/) -- the enterprise's servers, connected whatever the person's files say
 MANAGED_FILES = ("/Library/Application Support/ClaudeCode/managed-mcp.json", "/etc/claude-code/managed-mcp.json",
                  "/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json")
 
 
 def server_names(env, base, root):
-    """r0566/r0567: the names of the MCP servers configured on this computer (read locally, only the NAMES, nothing is sent) -> a set, or
+    """The names of the MCP servers configured on this computer (read locally, only the NAMES, nothing is sent) -> a set, or
     None when nothing could be read. A UNION of the sources: .mcp.json of the project (cwd and its root), ~/.claude.json (`mcpServers`
     and the project's own `mcpServers`, `managedMcpServers`), managed-mcp.json, the installed plugins' .mcp.json / plugin.json
     (`plugin:<plugin>:<server>` and the bare name). A source that is missing or broken is skipped, the names of the others stay."""
@@ -204,7 +204,7 @@ def server_names(env, base, root):
 
 def mcp_ref(v, names):
     """-> an object with group(1) = the server, group(2) = the address, or None (not a resource)."""
-    # r0567: a UNION -- a known name (any address) OR the r0563 shape `name:letter-scheme:rest` (always, not only when the list is unreadable)
+    # a UNION -- a known name (any address) OR the shape `name:letter-scheme:rest` (always, not only when the list is unreadable)
     low = v.casefold()
     for n in sorted(names or (), key=len, reverse=True):
         if low.startswith(n.casefold() + ":") and len(v) > len(n) + 1 and "\n" not in v[len(n) + 1:] and "\r" not in v[len(n) + 1:]:
@@ -213,7 +213,7 @@ def mcp_ref(v, names):
 
 
 def _lang(env) -> str:
-    # r0541: DEUS_WITNESS_LANG, else the ACCOUNT's language (refreshed from the witness when the cache is stale), else English
+    # DEUS_WITNESS_LANG, else the ACCOUNT's language (refreshed from the witness when the cache is stale), else English
     from . import ulang
     return ulang.lang(env, fetch=True)
 
@@ -229,7 +229,7 @@ def _text(kind, shown, env, why="") -> str:
                 "conversation past every check. The request was not sent. Remove @%s; if the agent really needs the file, ask it in words "
                 "(without @) and Witness will ask you." % (shown, shown))
     if kind == "instr":
-        # r0579 (decision of Deus 10.12): the instruction files of the session @-include a credential; `shown` = start_pairs(...)
+        # the instruction files of the session @-include a credential; `shown` = start_pairs(...)
         if ru:
             return ("Witness: %s. Чем опасно: Claude Code сам вставил бы этот файл в разговор с моделью вместе с запросом, без вопроса и "
                     "мимо проверок — ключи увидела бы модель. Запрос не отправлен. Что сделать: уберите строку %s и начните новую сессию."
@@ -251,7 +251,7 @@ def _text(kind, shown, env, why="") -> str:
             return "Witness: в запросе больше %d ссылок @ на файлы — проверить их все нельзя, запрос не отправлен." % MAX_REFS
         return "Witness: this request has more than %d @ file references - too many to check, so it was not sent." % MAX_REFS
     from . import offline
-    w = (" (%s)" % (offline.why_text(why, {"DEUS_WITNESS_LANG": "ru"}) if ru else why)[:300]) if why else ""      # r0546: the phrase in the sentence's language
+    w = (" (%s)" % (offline.why_text(why, {"DEUS_WITNESS_LANG": "ru"}) if ru else why)[:300]) if why else ""      # the phrase in the sentence's language
     if ru:
         return ("Witness: запрос ссылается на @%s — Claude Code вставил бы его содержимое в разговор мимо проверок, а такое чтение Witness "
                 "не пропускает без вас%s. Запрос не отправлен. Уберите @%s или попросите агента прочитать файл словами (без @) — Witness "
@@ -287,7 +287,7 @@ def check(ev, env, judge=None):
     """-> None, or the stderr text of the refusal for this UserPromptSubmit event."""
     from . import offline
     judge = judge or _default_judge
-    # r0579 (class I1, decision of Deus 10.12): Claude Code sends the session's instruction files with EVERY request; while they
+    # Claude Code sends the session's instruction files with EVERY request; while they
     # @-include a credential, no request goes (the same refusal as `@.env` typed in the request)
     cwd0 = ev.get("cwd") if isinstance(ev, dict) and isinstance(ev.get("cwd"), str) and os.path.isabs(ev.get("cwd")) else None
     if cwd0 or (env or {}).get("CLAUDE_PROJECT_DIR"):
@@ -312,7 +312,7 @@ def check(ev, env, judge=None):
     except Exception:      # noqa: BLE001
         kh = None
     seen = set()
-    names = server_names(env, base, root)      # r0566: None = unreadable -> the r0563 shape
+    names = server_names(env, base, root)      # None = unreadable -> the shape
     for tok in toks:
         vs_ = variants(tok)
         for v, full_ in [(x, True) for x in vs_] + [(x, False) for x in prefixes(tok, vs_, env, base)]:
@@ -330,19 +330,19 @@ def check(ev, env, judge=None):
                 why = _verdict(judge(syn, env))
                 if why:
                     return _text("other", v, env, why)
-                # r0563 (decision of Deus 09.12): an MCP resource is never silent -- the witness asks about every one (0.2.107); a request
+                # an MCP resource is never silent -- the witness asks about every one (0.2.107); a request
                 # cannot wait for that answer, so the @-reference to a resource is refused even where an older witness stayed silent
                 return _text("other", v, env, MCP_ALWAYS)
                 fp = _file_uri_path(mm.group(2))
                 if fp is not None:
-                    # r0551 (audit R0548 X2): a `file://` resource IS that file -- judged as the @-reference to the file itself (a
+                    # (audit): a `file://` resource IS that file -- judged as the @-reference to the file itself (a
                     # credential refused here at once, without the network; anything else as its Read), shown as written
                     why = _path_ref(fp, ev, env, judge, base, root, kh, seen)
                     if why is not None:
                         return why if why != "secret" else _text("secret", v, env)
                 if "://" in mm.group(2):
                     continue
-                # r0560: `a:b:c` without `//` may also be a file's own name: judged as that path too (below)
+                # `a:b:c` without `//` may also be a file's own name: judged as that path too (below)
             p = _expand(v, env)
             a = p if os.path.isabs(p) else os.path.join(base, p)
             n = os.path.normpath(a)
@@ -373,7 +373,7 @@ def check(ev, env, judge=None):
 
 
 def _file_uri_path(uri):
-    """r0551 / r0560: the absolute path of a `file:` URI in any form a URL library reads (file:/a, file:///a, file://host/a, file:\\\\a,
+    """The absolute path of a `file:` URI in any form a URL library reads (file:/a, file:///a, file://host/a, file:\\\\a,
     tab / newline anywhere, %-escapes), else None. The witness judges the same URI by its own normalization (hookjudge/urinorm)."""
     from urllib.parse import unquote
     if not isinstance(uri, str):
@@ -389,7 +389,7 @@ def _file_uri_path(uri):
 
 
 def _path_ref(n, ev, env, judge, base, root, kh, seen):
-    """r0551: one file path an @-reference stands for -> None (silent), "secret", or the refusal text of its Read."""
+    """One file path an @-reference stands for -> None (silent), "secret", or the refusal text of its Read."""
     from . import offline
     n = os.path.normpath(n)
     if ("path", n) in seen or not os.path.lexists(n):

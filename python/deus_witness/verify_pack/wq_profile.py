@@ -93,7 +93,7 @@ def wsig_of_wa(env: bytes):
 
 
 def make_wq(typ, payload, policy_hash_, wsigs, sort=True):
-    """wq in CDE. wsigs: dicts {kid, authData, clientDataJSON, sig(64)}. sort=False keeps the given order (negative tests only)."""
+    """Wq in CDE. wsigs: dicts {kid, authData, clientDataJSON, sig(64)}. sort=False keeps the given order (negative tests only)."""
     sigs = sorted(wsigs, key=lambda s: s["kid"]) if sort else list(wsigs)
     return cde({"v": V_WQ, "typ": typ, "payload": payload, "policy": policy_hash_, "sigs": [dict(s) for s in sigs]})
 

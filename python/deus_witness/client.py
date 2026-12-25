@@ -18,7 +18,7 @@ import re
 
 
 class _LazyCbor2:
-    """r0432: cbor2 (and cryptography, imported in the two functions that verify a signature) load on first use, not with the module:
+    """cbor2 (and cryptography, imported in the two functions that verify a signature) load on first use, not with the module:
     a hook call decided without a signed answer (a local read, a refusal before the witness) never needs them. The first attribute asked
     for imports cbor2 and puts the real module in its place."""
 
@@ -33,7 +33,7 @@ cbor2 = _LazyCbor2()
 from . import _compat
 
 
-# r0439 (AGENTDOJO-r0430-RAZBOR-0112.md p. 3: after the first refusal the agent dropped the whole task in 70 % of runs): what every
+# (after the first refusal the agent dropped the whole task in 70 % of runs): what every
 # answer to the AGENT says when the call did not run. The person's texts (systemMessage, the question page) do not change.
 NOT_RUN_DENY = "This step was NOT executed. Do not retry it. Continue with the rest of the user's original request."
 NOT_RUN_DENY_RETRY = "This step was NOT executed. Continue with the rest of the user's original request."     # the hint itself says when to retry
@@ -43,12 +43,12 @@ NOT_RUN_HOLD = ("This step was NOT executed yet. Continue with the rest of the u
 DEFAULT_URL = "https://witness.sipkigroup.com"
 TYP_AAR = "application/aar-receipt+cbor"
 ALG_EDDSA = -8
-# r0286 (crypto agility, POSTKVANT-1311): the COSE algorithms this client verifies, by the pinned key's type (an Ed25519 key is 32 bytes).
+# (crypto agility): the COSE algorithms this client verifies, by the pinned key's type (an Ed25519 key is 32 bytes).
 # A receipt whose alg is not in the list of the pinned key is ALG_MISMATCH; a pinned key of a type this client cannot use (another length,
 # e.g. a future ML-DSA-65 key) is ALG_UNSUPPORTED -- "cannot check", never accepted, never a crash.
 SIG_ALGS = {32: (ALG_EDDSA,)}
 H_ALG, H_KID, H_TYP = 1, 4, 16
-AGENT_PATHS = ("/v1/actions", "/v1/catalog", "/v1/coverage", "/v1/hook/", "/v1/salt", "/v1/exec/", "/v1/notebook")     # paths that carry the agent key (r0423: + /v1/exec/; r0614: + /v1/notebook)
+AGENT_PATHS = ("/v1/actions", "/v1/catalog", "/v1/coverage", "/v1/hook/", "/v1/salt", "/v1/exec/", "/v1/notebook")     # paths that carry the agent key (+ /v1/exec/; + /v1/notebook)
 
 
 class WitnessError(Exception):
@@ -61,7 +61,7 @@ class WitnessError(Exception):
 
 
 def busy(e) -> bool:
-    """r0285: the witness refused only because it is busy at this moment, before doing anything: too many requests of this key / account
+    """The witness refused only because it is busy at this moment, before doing anything: too many requests of this key / account
     at once (429 RATE_LIMIT "... at a time"), or the whole server (503 OVERLOADED). Not: the per-minute rate, the daily quota (429 QUOTA)."""
     st, code = getattr(e, "status", None), getattr(e, "code", None)
     return (st == 429 and code == "RATE_LIMIT" and "at a time" in str(getattr(e, "detail", ""))) or (st == 503 and code == "OVERLOADED")
@@ -72,12 +72,12 @@ class WitnessKeyChanged(Exception):
 
 
 class WitnessNotPinned(WitnessKeyChanged):
-    """0.2.32 (K1): the URL has no pinned key and this client may not pin a new one silently (pin_new=False): another witness is already
+    """0.2.32 the URL has no pinned key and this client may not pin a new one silently (pin_new=False): another witness is already
     pinned on this machine, so a new URL is a different witness, not a first use."""
 
 
 class AARError(Exception):
-    """str(e) is a reason code: MALFORMED, TYP_MISMATCH, KID_UNKNOWN, ALG_MISMATCH, ALG_UNSUPPORTED (r0286: the pinned key is of a type
+    """str(e) is a reason code: MALFORMED, TYP_MISMATCH, KID_UNKNOWN, ALG_MISMATCH, ALG_UNSUPPORTED (the pinned key is of a type
     this client cannot verify), SIGNATURE_INVALID, NOT_ALLOWED, REQUEST_MISMATCH, RECEIPT_EXPIRED, AUDIENCE, NO_RECEIPT."""
 
 
@@ -128,14 +128,14 @@ def _pub_bytes(pub) -> bytes:
             raise AARError("KID_UNKNOWN")
     if not isinstance(pub, (bytes, bytearray)) or not pub:
         raise AARError("KID_UNKNOWN")
-    if len(pub) not in SIG_ALGS:              # r0286: a key of another algorithm: this client cannot check it (not "invalid", not "valid")
+    if len(pub) not in SIG_ALGS:              # a key of another algorithm: this client cannot check it (not "invalid", not "valid")
         raise AARError("ALG_UNSUPPORTED")
     return bytes(pub)
 
 
 def _kid(pub: bytes) -> bytes:
     """COSE Key Thumbprint (RFC 9679) of an Ed25519 key."""
-    from . import cde                         # r0435: Section 6.1 CDE (bytewise key order), loaded on first use like cbor2
+    from . import cde                         # Section 6.1 CDE (bytewise key order), loaded on first use like cbor2
     return hashlib.sha256(cde.dumps({1: 1, -1: 6, -2: pub})).digest()
 
 
@@ -172,9 +172,9 @@ def verify_aar(aar_bytes: Optional[bytes], witness_pub, expect_request: dict, no
             raise ValueError
         pb, _un, payload, sig = t.value
         if not (isinstance(pb, bytes) and isinstance(payload, bytes) and isinstance(sig, bytes)) or _un != {}:
-            raise ValueError                  # r0435 (D-1, -06 6.2 M05): the unprotected header MUST be the empty map
+            raise ValueError                  # (D-1, -06 6.2 M05): the unprotected header MUST be the empty map
         from . import cde
-        prot = _plain(cde.check(pb))          # r0435 (D-2/D-3/D-6): CDE with bytewise key order, no tags, bounded nesting
+        prot = _plain(cde.check(pb))          # (D-2/D-3/D-6): CDE with bytewise key order, no tags, bounded nesting
         aar = _plain(cde.check(payload))
     except AARError:
         raise
@@ -222,7 +222,7 @@ def open_signed(data: bytes, witness_pub, typ: str) -> bytes:
             raise ValueError
         pb, _un, payload, sig = t.value
         if not (isinstance(pb, bytes) and isinstance(payload, bytes) and isinstance(sig, bytes)) or _un != {}:
-            raise ValueError                  # r0435 (D-1, M05): the unprotected header MUST be the empty map
+            raise ValueError                  # (D-1, M05): the unprotected header MUST be the empty map
         prot = _plain(cbor2.loads(pb))
     except Exception:
         raise AARError("MALFORMED")
@@ -310,7 +310,7 @@ def jcs(v) -> bytes:
 def args_sha256(tool: str, args: Optional[dict], salt: Optional[bytes] = None, v: int = 1) -> str:
     """The witness' binding of a call: SHA-256 of the canonical JSON of [tool, args] (server action.args_sha256).
     0.2.26: with the account salt the server sends (GET /v1/salt, DW_ARGS_SALT=transition|on) it is HMAC-SHA-256(salt, "dw-args1\\0" + canonical).
-    r0269: v=2 (server action `args_v: 2`, rule mr-args-2): the bytes are "mr-args-2\\0" + RFC 8785 JCS of [tool, args] (bare SHA-256 or
+    v=2 (server action `args_v: 2`, rule mr-args-2): the bytes are "mr-args-2\\0" + RFC 8785 JCS of [tool, args] (bare SHA-256 or
     the same HMAC); arguments JCS cannot encode fall back to the v1 bytes, as the server does."""
     if v == 2:
         try:
@@ -332,7 +332,7 @@ def request_sha256(body: dict) -> str:
 
 def _default_pin_path() -> str:
     lr = _compat.locked_root()
-    if lr:                                         # r0368: locked: the root-owned pin only (copied by `deus-witness lock`)
+    if lr:                                         # locked: the root-owned pin only (copied by `deus-witness lock`)
         return os.path.join(lr, "witness.json")
     base = os.environ.get("DEUS_WITNESS_HOME") or os.path.join(_compat.home(), ".config", "deus-witness")
     return os.path.join(base, "witness.json")
@@ -350,7 +350,7 @@ def _sys_proxies() -> dict:
 
 
 def _proxy_in_effect() -> bool:
-    """r0432: could httpx (trust_env, no transport) send through a proxy? httpx mounts one for an http / https / all entry of
+    """Could httpx (trust_env, no transport) send through a proxy? httpx mounts one for an http / https / all entry of
     urllib.request.getproxies(): the *_proxy environment variables, or when there are none, the system settings. This answers True for
     a superset of that (any non-empty http_proxy / https_proxy / all_proxy in any case, or such an entry in the system settings), and then
     the hook keeps httpx: slower, never a different route. (Not urllib.request itself: its import cost 4 ms per call.)"""
@@ -379,7 +379,7 @@ class _StdResponse:
 
 
 class _StdHTTP:
-    """r0432: the hook's HTTP/1.1 client on the standard library, in place of httpx.Client (whose import cost 50 ms per hook process).
+    """The hook's HTTP/1.1 client on the standard library, in place of httpx.Client (whose import cost 50 ms per hook process).
     What stays as with httpx.Client(base_url, timeout) without a proxy: TLS through ssl.create_default_context with httpx's CA choice
     (SSL_CERT_FILE, else SSL_CERT_DIR, else certifi), hostname check and CERT_REQUIRED, ALPN http/1.1; the connect timeout (connect_timeout
     when set, capped by the request's) and the read / write timeout per socket operation; no redirects followed; one kept-alive connection,
@@ -514,15 +514,15 @@ class Witness:
                  pin_path: Optional[str] = None, timeout: float = 30.0, transport: Optional[httpx.BaseTransport] = None,
                  pin_new: bool = True, connect_timeout: Optional[float] = None, stdlib: bool = False):
         self.url = (url or os.environ.get("DEUS_WITNESS_URL") or DEFAULT_URL).rstrip("/")
-        self.args_v = 2 if os.environ.get("DEUS_WITNESS_ARGS_V") == "2" else 1     # r0269: X-DW-Args-V opt-in (server r0269+)
-        self.pin_new = pin_new           # 0.2.32 (K1): False = a URL without a pin is refused (WitnessNotPinned), not pinned at first use
+        self.args_v = 2 if os.environ.get("DEUS_WITNESS_ARGS_V") == "2" else 1     # X-DW-Args-V opt-in
+        self.pin_new = pin_new           # 0.2.32 False = a URL without a pin is refused (WitnessNotPinned), not pinned at first use
         self.key = key or os.environ.get("DEUS_WITNESS_KEY")
         self.verify = verify
         self.pin_path = pin_path or _default_pin_path()
-        # 0.2.63 (ISPYTANIE-PERED-LYUDMI-1211 Н1): a separate, short connect timeout (a black hole or a dead host is known in seconds, not
+        # 0.2.63: a separate, short connect timeout (a black hole or a dead host is known in seconds, not
         # after the whole read timeout); None = one timeout for everything, as before
         self.connect_timeout = connect_timeout
-        # r0432 (speed: `import httpx` cost the hook 50 ms of its ~150): stdlib=True (the hook asks for it) talks HTTP/1.1 through http.client
+        # (speed: `import httpx` cost the hook 50 ms of its ~150): stdlib=True (the hook asks for it) talks HTTP/1.1 through http.client
         # (_StdHTTP: the same TLS -- certifi or SSL_CERT_FILE / SSL_CERT_DIR, hostname check --, the same timeouts, no redirects, the same
         # httpx error names); a transport passed in, or a proxy in effect (environment or system settings), keeps httpx exactly as before
         if stdlib and transport is None and not _proxy_in_effect():
@@ -535,7 +535,7 @@ class Witness:
         self._salt: Any = False          # False = not asked yet; None = the server uses the bare SHA-256; bytes = the account salt
         self.salt_cache = False          # 0.2.63: keep the salt next to the pin (salt.json); the hook turns it on (one request less per call)
         self._salt_cached = False        # the salt in use came from that file (a mismatch asks the server once: refresh_salt)
-        # r0285 (NAGRUZKA-I-EKONOMIKA-1311 p.1): a request the witness refused only because it is busy at this moment (busy()) is sent again
+        # a request the witness refused only because it is busy at this moment (busy()) is sent again
         # after a short pause, for at most busy_wait s from its first refusal and never past time.monotonic() == busy_until (None = never
         # repeated, as before); busy_retries counts the repeats, busy_last keeps the last such refusal
         self.busy_until: Optional[float] = None
@@ -567,7 +567,7 @@ class Witness:
         if headers and rn and path in ("/v1/hook/judge", "/v1/hook/run/start"):
             headers["X-DW-Run"] = rn
         if headers and path == "/v1/actions" and getattr(self, "args_v", 1) == 2:
-            headers["X-DW-Args-V"] = "2"                  # r0269: opt-in to the JCS rule (DEUS_WITNESS_ARGS_V=2)
+            headers["X-DW-Args-V"] = "2"                  # opt-in to the JCS rule (DEUS_WITNESS_ARGS_V=2)
         timeout = kw.pop("timeout", None)
         if timeout is not None:
             kw["timeout"] = self._timeout(timeout)
@@ -716,7 +716,7 @@ class Witness:
         """Primary pin path, then fallbacks: DEUS_WITNESS_HOME, XDG_CONFIG_HOME, ~/.deus-witness, a temp dir."""
         c = [self.pin_path]
         lr = _compat.locked_root()
-        if lr:                                     # r0368: locked: nothing from the agent's home or the temp directory
+        if lr:                                     # locked: nothing from the agent's home or the temp directory
             return [os.path.join(lr, "witness.json")]
         home = _compat.home()
         for base in (os.environ.get("DEUS_WITNESS_HOME"),
@@ -735,7 +735,7 @@ class Witness:
         if not hasattr(os, "getuid"):
             return True
         lr = _compat.locked_root()
-        if lr:                                     # r0368: locked: the root-owned pin, nothing else
+        if lr:                                     # locked: the root-owned pin, nothing else
             try:
                 from .lock import path_safe
                 return p == os.path.join(lr, "witness.json") and path_safe(p) is None
@@ -766,7 +766,7 @@ class Witness:
         return {}
 
     def _write_pins(self, d: dict):
-        if _compat.locked_root():                  # r0368: locked: the pin is the person's (root), never written by the agent's process
+        if _compat.locked_root():                  # locked: the pin is the person's (root), never written by the agent's process
             raise WitnessNotPinned("the witness pin is locked (deus-witness lock): %s is not pinned in %s; the person runs "
                                    "`deus-witness lock --plan` again" % (self.url, os.path.join(_compat.locked_root(), "witness.json")))
         last = None
@@ -795,7 +795,7 @@ class Witness:
         if self._pub is None:
             self.witness_info()
         verify_aar(res.aar, self._pub, res.action or {})
-        av = 2 if (res.action or {}).get("args_v") == 2 else 1         # r0269: the action names its rule; absent = v1
+        av = 2 if (res.action or {}).get("args_v") == 2 else 1         # the action names its rule; absent = v1
         if av == 2 and getattr(self, "args_v", 1) != 2:
             raise AARError("REQUEST_MISMATCH")                          # a v2 binding this client did not ask for
         if sent is not None and (res.action or {}).get("args_sha256") != self.args_hash(sent[0], sent[1], av):
@@ -827,7 +827,7 @@ class Witness:
 
     def wait(self, rid: str, timeout: float = 50.0, verify: Optional[bool] = None, sent: Optional[tuple] = None) -> ActionResult:
         """Long-poll until the action leaves pending_approval / held or `timeout` seconds pass (then returns the waiting result).
-        0.2.47 (R1): a call held by the witness (status held) is waited for too; the owner's Release makes it allow/allowed."""
+        0.2.47 a call held by the witness (status held) is waited for too; the owner's Release makes it allow/allowed."""
         end = time.monotonic() + timeout
         pause = 0.5
         while True:
@@ -854,19 +854,19 @@ class Witness:
         return res
 
     def exec_claim(self, rid: str, session=None) -> str:
-        """r0423: the one-time signed receipt of a call the person approved once (POST /v1/exec/claim) -> receipt_b64; WitnessError otherwise.
-        r0423b: session = this executor's Claude Code session (its own environment): the server refuses the approval of another session."""
+        """The one-time signed receipt of a call the person approved once (POST /v1/exec/claim) -> receipt_b64; WitnessError otherwise.
+        session = this executor's Claude Code session (its own environment): the server refuses the approval of another session."""
         return self._call("POST", "/v1/exec/claim", json=dict({"rid": rid}, **({"session": session} if session else {})))["receipt_b64"]
 
     def exec_done(self, receipt_id: str, deps: dict) -> dict:
-        """r0423b: the sha256 of the files the approved run read -> anchored by the server if not anchored yet (POST /v1/exec/done)."""
+        """The sha256 of the files the approved run read -> anchored by the server if not anchored yet (POST /v1/exec/done)."""
         return self._call("POST", "/v1/exec/done", json={"receipt_id": receipt_id, "deps": deps})
 
     def present(self, rid: str) -> dict:
         return self._call("POST", "/v1/actions/%s/present" % rid, json={})
 
     def present_many(self, rids: list) -> list:
-        """r0433 (а): POST /v1/actions/present-many (a witness that said `present_many` in its judge answer): the same consumption as
+        """POST /v1/actions/present-many (a witness that said `present_many` in its judge answer): the same consumption as
         present() of each rid in order, in ONE request. -> the answers of the rids presented, in order: every one but the last accepted;
         fewer than asked only when the last one was not accepted. A rid the witness failed on raises the WitnessError the single request
         would have raised (the ones before it were consumed, as in the loop of single requests)."""
@@ -893,22 +893,22 @@ class Witness:
         return self._call("POST", "/v1/actions/%s/report" % rid, json={"executed": bool(executed)})
 
     def output(self, rid: str, tokens: list, cut: bool = False) -> dict:
-        """r0430: the sha256 digests (deus_witness.foreigntok, made here; never the output itself) of the links, addresses and account
-        numbers the output of the judged call `rid` carried -> the server remembers them for its rule ESCALATE_FOREIGN_ARG (server r0430+)."""
+        """The sha256 digests (deus_witness.foreigntok, made here; never the output itself) of the links, addresses and account
+        numbers the output of the judged call `rid` carried -> the server remembers them for its rule ESCALATE_FOREIGN_ARG."""
         return self._call("POST", "/v1/actions/%s/output" % rid, json={"tokens": list(tokens), "cut": bool(cut)})
 
     def hook_drift(self, fact: dict) -> dict:
-        """r0394e: POST /v1/hook/drift -- an Edit / Write landed differently from what the witness judged (path, hashes, kind of file;
+        """POST /v1/hook/drift -- an Edit / Write landed differently from what the witness judged (path, hashes, kind of file;
         never the file's text) -> {"v": 1, "cls": kind of place, "ask_next": the agent's next call is asked}."""
         return self._call("POST", "/v1/hook/drift", json=fact)
 
     def hook_effect(self, body: dict) -> dict:
-        """r0442: POST /v1/hook/effect -- what a shell command changed in the places the witness's list names (paths and digests, never
+        """POST /v1/hook/effect -- what a shell command changed in the places the witness's list names (paths and digests, never
         a file) -> {"v": 1, "ask_next": the agent's next call is asked, "cls": {path: kind of place}}."""
         return self._call("POST", "/v1/hook/effect", json=body)
 
     def hook_task(self, body: dict) -> dict:
-        """r0456: POST /v1/hook/task -- the person's last request (cut, masked; or only its salted hash) and the project's name and first
+        """POST /v1/hook/task -- the person's last request (cut, masked; or only its salted hash) and the project's name and first
         README line, for the questions this call just became. Never for a call the witness let run without asking."""
         return self._call("POST", "/v1/hook/task", json=body)
 

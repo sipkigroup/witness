@@ -1,4 +1,4 @@
-"""r0444 (П3, server app/netwatch.py): the network of an allowed shell line goes only through this local proxy, which sees the REAL request.
+"""(server app/netwatch.py): the network of an allowed shell line goes only through this local proxy, which sees the REAL request.
 
 Standalone on purpose (no package imports): the wrapped line runs `<python> -I <this file> --spec-b64 ... -- <shell> -c <line>`, so the
 runner starts without the package path. The runner (the parent, outside the sandbox):
@@ -270,7 +270,7 @@ def run(spec, argv, log_path=None, upstream=None, env=None, stderr=None):
 
 
 def log_path(tmp, key):
-    """the runner's log of one call: <hook temp>/net-<sha256 of the call's key>.jsonl (the check after the call finds it by the same key)"""
+    """The runner's log of one call: <hook temp>/net-<sha256 of the call's key>.jsonl (the check after the call finds it by the same key)"""
     import hashlib
     if not isinstance(tmp, str) or not tmp.startswith("/") or not isinstance(key, str) or not key:
         return None
@@ -278,7 +278,7 @@ def log_path(tmp, key):
 
 
 def call_key(ev):
-    """session id + tool_use_id of a hook event (PreToolUse and PostToolUse carry the same pair), or None"""
+    """Session id + tool_use_id of a hook event (PreToolUse and PostToolUse carry the same pair), or None"""
     if not isinstance(ev, dict):
         return None
     sid, tid = ev.get("session_id"), ev.get("tool_use_id")
@@ -288,7 +288,7 @@ def call_key(ev):
 
 
 def take_held(tmp, key):
-    """after the call: the held rows of its run, and the log removed. [] when the call was not run through the proxy."""
+    """After the call: the held rows of its run, and the log removed. [] when the call was not run through the proxy."""
     p = log_path(tmp, key)
     if p is None or not os.path.isfile(p):
         return []
@@ -301,7 +301,7 @@ def take_held(tmp, key):
 
 
 def held_of(log_path):
-    """the held / cut rows of a finished run (for the report after the call): host, port, code only."""
+    """The held / cut rows of a finished run (for the report after the call): host, port, code only."""
     out = []
     try:
         with open(log_path) as f:

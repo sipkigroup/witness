@@ -1,4 +1,4 @@
-"""r0541 (rehearsal of the owner's walk 13.12, step 8): the refusal of `@.env` was English for a person whose account is Russian -- the hook read
+"""(rehearsal, step 8): the refusal of `@.env` was English for a person whose account is Russian -- the hook read
 only DEUS_WITNESS_LANG. The language of the hook's own texts to the person, in this order:
   1. DEUS_WITNESS_LANG (ru* / en*): the client's own setting wins, as before;
   2. the ACCOUNT's language (the one the person chose on the quick start page or in Settings), as the witness said it: GET /v1/hook/status
@@ -20,7 +20,7 @@ def _env_lang(e):
     if v.startswith("ru"):
         return "ru"
     if v:
-        return "en"          # any other value: the client chose not-Russian (as before r0541: English)
+        return "en"          # any other value: the client chose not-Russian (English)
     return None
 
 
@@ -94,7 +94,7 @@ def lang(env=None, fetch=False, transport=None, now=None):
 
 
 def ru(env=None) -> bool:
-    """r0545: True when the hook's own texts to the person go in Russian whole (the setting, else the account's cached language). Never raises."""
+    """True when the hook's own texts to the person go in Russian whole (the setting, else the account's cached language). Never raises."""
     try:
         return lang(env) == "ru"
     except Exception:      # noqa: BLE001
@@ -102,5 +102,5 @@ def ru(env=None) -> bool:
 
 
 def t(env, en, ruv):
-    """r0545: the English text as it was, or the Russian one WHOLE for a Russian account."""
+    """the English text as it was, or the Russian one WHOLE for a Russian account."""
     return ruv if ru(env) else en

@@ -282,6 +282,8 @@ def run(argv, out=sys.stdout):
                     "seen_rids": list(a.seen_rid), "subset": bool(a.some_files), "tsa_accuracy": a.tsa_accuracy,
                     "require_release_time": bool(a.require_release_time)}
 
+    if nonce is not None:                           # r0706: compared by the verifier itself (SPEC 5 `expected.nonce`), as by the Rust one
+        expected["nonce"] = a.nonce
     pin = list(dict.fromkeys(a.signing_origin)) or None
     for o in pin or ():
         _check_origin_form(o)
@@ -291,11 +293,8 @@ def run(argv, out=sys.stdout):
     partial = code == vr.PARTIAL                      # every file given is an approved one; never the same as valid
     if partial:
         code = None
-    if code is None and nonce is not None:
-        if p["nonce"] != nonce:                       # only after the whole of SPEC 6 passed (p is then the signed payload)
-            code = "RELEASE_NONCE"
-        else:
-            compared.append("nonce")
+    if code is None and nonce is not None:            # RELEASE_NONCE is the verifier's own code since r0706 (end of SPEC 6)
+        compared.append("nonce")
     if nonce is None and p is not None:
         taken.append("nonce")
     w = lambda s="": print(s, file=out)

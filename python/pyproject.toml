@@ -4,14 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deus-witness"
-version = "0.2.127"
-description = "Deus Witness: MCP proxy, Claude Code hook and SDK that send each agent tool call to a witness service before it runs"
+version = "0.2.128"
+description = "See what your AI agent did without asking: one local command over your Claude Code history. Also a hook and MCP proxy that ask you before a step runs."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 classifiers = ["Development Status :: 4 - Beta", "Intended Audience :: Developers", "Programming Language :: Python :: 3"]
-dependencies = ["mcp>=1.7,<2", "httpx>=0.27", "cbor2>=5.6", "cryptography>=42", "pyyaml>=6"]   # r0494: pyyaml reads skill / subagent frontmatter (projagents)
+dependencies = ["mcp>=1.7,<2", "httpx>=0.27", "cbor2>=5.6", "cryptography>=42", "pyyaml>=6",   # pyyaml reads skill / subagent frontmatter (projagents)
+                # a Mac with an Intel processor: the newer ones have no wheel for it, uv and pip would ask for a Rust compiler
+                "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'", "cbor2<6; sys_platform == 'darwin' and platform_machine == 'x86_64'"]
 
 [project.optional-dependencies]
 verify = ["asn1crypto>=1.5", "opentimestamps>=0.4"]   # only for RFC 3161 tokens and the online Bitcoin anchor check
@@ -30,8 +32,8 @@ deus-witness-demo-tools = "deus_witness.demo_upstream:main"
 deus-witness-hook = "deus_witness.hook.main:main"
 deus-witness-verify-pack = "deus_witness.verify_pack.cli:main"
 deus-witness-exec = "deus_witness.execout:main"
-deus-witness-verify-release = "deus_witness.verify_release:main"   # r0676 day 5: one release receipt (contract/release/SPEC.md 9)
-deus-witness-tf-changes = "deus_witness.tfchanges:main"   # r0678: changes.json of a saved terraform plan (contract/release/tfchanges.py)
+deus-witness-verify-release = "deus_witness.verify_release:main"   # day 5: one release receipt (contract/release/SPEC.md 9)
+deus-witness-tf-changes = "deus_witness.tfchanges:main"   # changes.json of a saved terraform plan (contract/release/tfchanges.py)
 
 [tool.hatch.build.targets.wheel]
 packages = ["deus_witness"]

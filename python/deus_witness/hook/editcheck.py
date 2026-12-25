@@ -1,6 +1,6 @@
-"""r0394e: what the hook judged for an Edit / MultiEdit / Write == what landed on the disk? A structural check of any difference.
+"""What the hook judged for an Edit / MultiEdit / Write == what landed on the disk? A structural check of any difference.
 
-Why (SVERKA-POMOSHCHNIKOV-2511): Claude Code changes a file edit between the hook and the disk in ways the hook does not see --
+Why: Claude Code changes a file edit between the hook and the disk in ways the hook does not see --
 anthropics/claude-code#101842 (the PreToolUse hook gets new_string with the trailing blanks of each line already cut, outside .md),
 #108916 (an empty new_string also takes the line break after the text), #93311 / #46001 (no PreToolUse at all when old_string does not
 match), and its own read / write path (CRLF read as LF and written back as CRLF, a BOM kept, curly quotes matched). Every one of those, and
@@ -279,7 +279,7 @@ def _say(env, report, kind, rec, now) -> dict:
     told = _fact(env, report, kind, rec, now)
     ask = isinstance(told, dict) and told.get("ask_next") is True
     from . import ulang
-    if ulang.ru(env):      # r0545: the person's line in the account's language, whole (the model's context stays as the hook's instruction)
+    if ulang.ru(env):      # the person's line in the account's language, whole (the model's context stays as the hook's instruction)
         msg = ("DEUS WITNESS: %s файла %s легло иначе, чем то, что показали Witness и он оценил (файл на диске не совпадает с результатом, который он "
                "вычислил). %s" % ("правка" if rec.get("tool") != "Write" else "запись", _short(rec["path"]),
                                   "Witness спросит вас перед следующим действием агента." if ask else

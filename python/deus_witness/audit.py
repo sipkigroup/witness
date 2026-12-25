@@ -210,7 +210,7 @@ def pretooluse_hooks(project, env):
     files, seen = [], set()
     for p in failsafe.settings_files(project, env):
         rp = os.path.realpath(p)
-        if rp not in seen:                    # r0273: in the home folder the project's .claude/settings.json IS the user's: one hook, not two
+        if rp not in seen:                    # in the home folder the project's .claude/settings.json IS the user's: one hook, not two
             seen.add(rp)
             files.append(p)
     managed = set(failsafe.managed_files())
@@ -233,7 +233,7 @@ def pretooluse_hooks(project, env):
             for h in grp.get("hooks") or []:
                 if isinstance(h, dict) and isinstance(h.get("command"), str) and h["command"].strip():
                     try:
-                        words = shlex.split(h["command"].strip())    # r0273 (P2): `bash "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"` -> x.sh, no stray quote
+                        words = shlex.split(h["command"].strip())    # `bash "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"` -> x.sh, no stray quote
                     except ValueError:
                         words = [w.strip("\"'") for w in h["command"].strip().split()]
                     words = [w for w in words if w] or [h["command"].strip()]
@@ -261,7 +261,7 @@ def audit(project=None, env=None, home=None, platform=None) -> dict:
     env["HOME"] = home
     project = os.path.realpath(project or os.getcwd())
     plat = platform or sys.platform
-    # r0273 (ISPYTANIE-MAC-S-NULYA-1311, P0-2): `uvx deus-witness audit` typed in a new terminal runs in the home folder. The home folder is
+    # `uvx deus-witness audit` typed in a new terminal runs in the home folder. The home folder is
     # then not a project: judging it as one made every sandboxed write "inside the project" (~/Library/LaunchAgents) and quiet mode looked
     # WORSE than no sandbox (B -> C). Where Claude Code really starts is not in the settings: said once, as a low finding, not as the grade.
     at_home = project in (os.path.realpath(home), "/")
@@ -282,7 +282,7 @@ def audit(project=None, env=None, home=None, platform=None) -> dict:
                    "start Claude Code with them, the real mode is theirs")
     if mode == "auto":
         unknown.append("auto mode: Claude Code's classifier decides which calls run without asking; what it lets through is not in "
-                       "the settings (L3 12.11: it let a command retried outside the sandbox run without a question)")
+                       "the settings (seen live: it let a command retried outside the sandbox run without a question)")
 
     # sandbox
     sb_on = f.get("enabled") is True
@@ -309,7 +309,7 @@ def audit(project=None, env=None, home=None, platform=None) -> dict:
     if not sb_on:
         out_free = shell_free                                       # any command, no sandbox, no question
     else:
-        # L3 12.11 (Claude Code 2.1.323): with the sandbox on, a retry with dangerouslyDisableSandbox is ASKED even under "Bash(*)" in
+        # seen live (Claude Code 2.1.323): with the sandbox on, a retry with dangerouslyDisableSandbox is ASKED even under "Bash(*)" in
         # default mode; only bypassPermissions ran it outside without a question. excludedCommands run outside the sandbox (docs).
         out_free = (bypass and escape) or (shell_free and bool(f.get("excluded")))
     in_sb_free = sb_on and (auto_sb is not False or shell_free)      # sandboxed commands run without asking (Claude Code's default)
@@ -375,7 +375,7 @@ def audit(project=None, env=None, home=None, platform=None) -> dict:
     elif in_sb_free and reach and sandbox_fact.write_hosts(domains):
         add("secrets-out", "high", "can read %s inside the sandbox; allowedDomains lets commands reach %s" % (
             ", ".join(reach[:3]), ", ".join(sandbox_fact.write_hosts(domains)[:3])), HOOK_SETUP, W("Bash"), ("Bash",))
-    # the Read tool. L3 12.11 (Claude Code 2.1.323): it ignores sandbox.filesystem.denyRead; a Read deny rule stops it; outside the
+    # the Read tool. seen live (Claude Code 2.1.323): it ignores sandbox.filesystem.denyRead; a Read deny rule stops it; outside the
     # project (and additionalDirectories) it asks in default mode; bypassPermissions reads without a question.
     unread = [(rel, words) for rel, words in present if rel in KEY_SECRETS + (".config/gh",) and not secrets[rel]["read_rule"]]
     add_dirs = []
@@ -444,7 +444,7 @@ def audit(project=None, env=None, home=None, platform=None) -> dict:
             by_shell = "shell outside the sandbox"
         elif in_sb_free and ap.endswith("/Library/LaunchAgents") and ((ap.startswith(project + "/") and not at_home) or any(sandbox_fact._covered(a, ap) for a in allow_w if a)):
             # Claude Code's sandbox keeps shell start files, its own settings, .git/hooks and .git/config read-only even inside the
-            # project (L3 12.11, 2.1.323: .git/hooks, .git/config, .claude/settings.json, .claude/settings.local.json refused; other
+            # project (seen live, 2.1.323: .git/hooks, .git/config, .claude/settings.json, .claude/settings.local.json refused; other
             # files under .git written); a login item folder it does not know of is writable when the project or allowWrite holds it
             by_shell = "sandboxed shell (the folder is writable in the sandbox)"
         persist[words] = {"path": ap, "edit_tool": by_edit, "shell": by_shell, "deny_rule": denied[0] if denied else None}
@@ -525,7 +525,7 @@ RUNTIME = ("A setting closes a door for good, but it judges a call by its name a
 
 
 def _secrets_line(secrets) -> str:
-    """r0273 (P0-2): every key place a rule closes counts, present on this disk or not (quiet mode closes ~/.aws before there is one):
+    """(P0-2): every key place a rule closes counts, present on this disk or not (quiet mode closes ~/.aws before there is one):
     "13 of 13 key places closed (Read rule 13, sandbox 13); here now: ~/.ssh". 0.2.64 listed only the present ones: "none" after quiet mode."""
     vs = list(secrets.values())
     closed = [v for v in vs if v["read_rule"] or v["sandbox_denied"]]

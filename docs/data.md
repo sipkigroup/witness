@@ -27,7 +27,7 @@ The details follow.
   for). HTTPS. The requests under `/v1/hook/`, `/v1/actions`, `/v1/exec/`, `/v1/salt`, `/v1/catalog` and `/v1/coverage` carry the agent key as
   `Authorization: Bearer <key>` and the header `X-DW-Args-Salt: 1` (a constant marker, no data of yours), and the hook sends `User-Agent: deus-witness-hook` with every request; `X-DW-Run: <nonce>` only under `deus-witness run`, `X-DW-Args-V: 2` only with `DEUS_WITNESS_ARGS_V=2` on `POST /v1/actions`. The key is: the key from `DEUS_WITNESS_KEY` or from the key file `deus-witness try` saved
   (`~/.config/deus-witness/agent-key.json`); `try` sends the previous trial key the same way when it replaces it. The witness sees your IP address, as any server does.
-- **PyPI:** the plugin runs `uvx --no-config --quiet --from deus-witness==0.2.127 deus-witness-hook` (only when no `deus-witness-hook` outside the project is on your PATH). The first time (and whenever uv's cache does not hold
+- **PyPI:** the plugin runs `uvx --no-config --quiet --from deus-witness==0.2.128 deus-witness-hook` (only when no `deus-witness-hook` outside the project is on your PATH). The first time (and whenever uv's cache does not hold
   that version) uv downloads the package and its dependencies, about 30 packages, from `pypi.org` and `files.pythonhosted.org`, uv's
   default index. PyPI sees your IP address and which versions you download. Whether uv contacts PyPI again on later runs depends on uv's
   cache; we have not measured it. With `pip install` into your own venv there is no download at hook time.
@@ -154,6 +154,7 @@ answers only about paths inside the project, the session's folders and their par
 | `facts.exec_out` | only `true`, and only when the Witness executor is switched on on this computer (`DEUS_WITNESS_EXEC_OUTSIDE=1`) | only then |
 | `facts.agent_sandbox` | only for a Codex call: how Codex's own sandbox is set, in words - `agent` (codex), `mode` (read-only / workspace-write / danger-full-access or none), `net` (closed / open / unknown) and `src` (where it was read: the session transcript, the environment or your Codex config; never the project's own config) | only for Codex |
 | `facts.contain` | `{"os": "darwin" | "linux"}` -- this computer can run the line in the witness's read-only profile (macOS `/usr/bin/sandbox-exec`, Linux `bwrap`) and Claude Code's own sandbox is off for it; nothing else | shell calls, when true |
+| `facts.ask_rule` | your own rule "ask me on the phone about this" that this call falls under, as you wrote it with `uvx deus-witness ask-next-time` (Claude Code's rule format, such as `Bash(npm publish:*)`; up to 200 characters). The witness then asks you about the call every time; it can only add a question | only when one of your Witness ask rules matches the call |
 | `facts.sandbox` | a summary of Claude Code's settings for the sandbox, below | shell calls (`Bash`) and Write / Edit / MultiEdit / NotebookEdit (built with no command line, so the command-related members are empty); left out when it could not be built |
 | `facts.sandbox.v` | the format version | with `facts.sandbox` |
 | `facts.sandbox.platform` | `darwin`, `linux`, `wsl2`, `wsl1`, or the system's own name (`win32`) | with `facts.sandbox` |
@@ -294,5 +295,5 @@ your request does not name, "Your task does not name … — is this part of it?
   above), so the question can show where your code goes. Other remote addresses in git's configuration are not read out and sent (a
   command line that contains one is sent like any command).
 
-The plugin needs uv; it runs `uvx --no-config --quiet --from deus-witness==0.2.127 deus-witness-hook` (a pinned PyPI package whose source is in this
+The plugin needs uv; it runs `uvx --no-config --quiet --from deus-witness==0.2.128 deus-witness-hook` (a pinned PyPI package whose source is in this
 repository under `python/`).

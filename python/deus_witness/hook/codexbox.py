@@ -1,4 +1,4 @@
-"""r0427 (live L3 Linux/Codex 29.11): how Codex's sandbox is set, in words, for the witness (facts.agent_sandbox).
+"""(live L3 Linux/Codex 29.11): how Codex's sandbox is set, in words, for the witness (facts.agent_sandbox).
 
 Claude Code's sandbox is read by sandbox_fact; Codex has its own (sandbox_mode: read-only | workspace-write | danger-full-access; in
 workspace-write the network is closed unless [sandbox_workspace_write] network_access = true). The witness uses this fact ONLY to give the

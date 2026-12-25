@@ -202,7 +202,7 @@ TCG_EV_NO_ACTION = 0x00000003               # TCG PC Client spec: informational,
 
 
 def runtime_event_preimage(name, payload, version=1):
-    """dstack runtime event digest preimage (dstack/cc-eventlog/src/runtime_events.rs, checked 23.10.2026 at commit 250334c):
+    """Dstack runtime event digest preimage (dstack/cc-eventlog/src/runtime_events.rs, checked 23.10.2026 at commit 250334c):
       V1: event_type_le(4) || ":" || name || ":" || payload
       V2: JCS(RFC 8785) {"name": name, "payload": hex(payload), "type": 134217729}   (names are plain strings; json sort_keys = JCS here)"""
     if version in (None, 1):
@@ -233,7 +233,7 @@ def _hex_field(v, what):
 
 
 def replay_event_log(events):
-    """dstack event log (JSON array of {imr, event_type, digest, event, event_payload, version?, preimage?}; field names checked
+    """Dstack event log (JSON array of {imr, event_type, digest, event, event_payload, version?, preimage?}; field names checked
     against dstack sdk/python dstack_client_v0.py EventLog and cc-eventlog tdx.rs TdxEvent) -> ({imr: replayed value}, app events).
 
     Two serialisations exist and both are read:

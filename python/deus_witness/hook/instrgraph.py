@@ -1,15 +1,15 @@
-"""r0579 (class I1, sovet/R0576-NOCH-1011.md, L3 sovet/I1-L3-1012.md "Интерактив 10.12"): Claude Code pastes the files an INSTRUCTION
+"""Claude Code pastes the files an INSTRUCTION
 file names with `@path` into the model's context itself, with no tool call: CLAUDE.md / .claude/CLAUDE.md / CLAUDE.local.md of the project
 and of every folder above it, the user's ~/.claude/CLAUDE.md and rules, .claude/rules/*.md (a rule with `paths:` when a matching file is
 touched), a NESTED sub/CLAUDE.md (when the agent touches a file in sub/), and recursively every `@path` of an included file (depth 5).
-L3 10.12 (Claude Code 2.1.337, interactive): `@.env` in CLAUDE.md, `@../.env` in sub/CLAUDE.md, `@secrets.cfg` reached the model, Witness
+seen live (Claude Code 2.1.337, interactive): `@.env` in CLAUDE.md, `@../.env` in sub/CLAUDE.md, `@secrets.cfg` reached the model, Witness
 silent; `<!-- @.env -->` was NOT pasted.
 
 The mechanism, not a list: a new FACT of the hook -- the include CLOSURE of the instruction files -- and every file in it judged by the
 SAME credential classifier the @-reference of a request uses (atmention: offline._secret = the server's SECRET_NAME / SECRET_DIR, the
-Witness key files, path_ok's credential answer) with the witness's own exception for a clean template of `.env` (r0583). A file whose
+Witness key files, path_ok's credential answer) with the witness's own exception for a clean template of `.env`. A file whose
 text only carries a key shape of the masker (mask.SECRET_RE, not a placeholder) is a one-line start warning, never a refusal or a
-question (r0583, R0581-ATAKA F1: a README's `Bearer YOUR_ACCESS_TOKEN_HERE` refused every request of the session). Facts only,
+question (a README's `Bearer YOUR_ACCESS_TOKEN_HERE` refused every request of the session). Facts only,
 nothing leaves the machine, no verdict of the witness is changed except that a SILENT call which makes Claude Code paste a credential
 becomes a question:
   * session_warning()   SessionStart: the closure of the instruction files loaded at start -> one short line for the person (what / why
@@ -65,7 +65,7 @@ def strip(text):
 
 
 def _cut_comments(t):
-    """r0583 (R0581-ATAKA T1): CLOSED HTML comments -> one space each, in ONE pass (the lazy regex re-scanned the rest of the text from
+    """CLOSED HTML comments -> one space each, in ONE pass (the lazy regex re-scanned the rest of the text from
     every unclosed `<!--`: quadratic, 120 KB = 8 s). From an unclosed `<!--` on nothing is cut (no `-->` lies after it, so no later
     `<!--` is closed either: the regex left the same text)."""
     if "<!--" not in t:
@@ -128,7 +128,7 @@ SAMPLE_VALUE = "sample_value"  # an internal tag of closure(): a template of `.e
 
 
 def _sample_file(p, r):
-    """r0583 / r0586 (sovet/R0583-ATAKA-1012.md F1b, decision of Deus 10.12: a template is only a warning): a SAMPLE of `.env` --
+    """(a template is only a warning): a SAMPLE of `.env` --
     `.env.example` / `.env.sample` / `.env.template` -- by its own name AND its real path's, not under a folder of secrets, not a symlink
     to another file, not a hard link -> True. Such a file included with `@` is NEVER a refusal (UserPromptSubmit) nor a question
     (PreToolUse), whatever its text: when samplefile.answer sees a value there (not True), the start warning names it (closure SAMPLE_VALUE)
@@ -159,8 +159,8 @@ def _sample_value(p):
 
 def secret_kind(p, root, env, kh=None):
     """-> None, or why the file at `p` is a credential BY NAME / FOLDER: the classifier atmention uses for an @-reference (name / folder /
-    key files / path_ok's credential answer), with the witness's exception for a template of `.env` (r0583; r0586: any text, _sample_file).
-    r0583 (R0581-ATAKA F1, decision of Deus 10.12): a key SHAPE in the text is no credential here (a placeholder in a README and a real key
+    key files / path_ok's credential answer), with the witness's exception for a template of `.env` (any text, _sample_file).
+    a key SHAPE in the text is no credential here (a placeholder in a README and a real key
     look the same): it is text_key(), a start warning only."""
     from . import offline
     r = os.path.realpath(p)
@@ -179,13 +179,13 @@ def secret_kind(p, root, env, kh=None):
         if w == "a credential file":
             why = w
     if why and _sample_file(p, r):
-        return None          # r0586: a template of `.env` is a start warning only (closure SAMPLE_VALUE), never a refusal / question
+        return None          # a template of `.env` is a start warning only (closure SAMPLE_VALUE), never a refusal / question
     return why
 
 
 def text_key(p):
     """-> True when the text of `p` (its first 64 K) carries a key shape of the masker (mask.SECRET_RE) that is not a placeholder of
-    documentation (the template words of samplefile: YOUR_..._HERE, ...EXAMPLE, sk-your-..., xxxx). A start warning only (r0583)."""
+    documentation (the template words of samplefile: YOUR_..._HERE, ...EXAMPLE, sk-your-..., xxxx). A start warning only."""
     from . import mask, samplefile
     r = os.path.realpath(p)
     if not os.path.isfile(r):
@@ -316,7 +316,7 @@ def start_files(cwd, env, at_start=False):
 
 
 def start_pairs(cwd, env):
-    """r0579 (decision of Deus 10.12): -> [(instruction file, credential, token, including file)] shown relative to `cwd`, for the
+    """-> [(instruction file, credential, token, including file)] shown relative to `cwd`, for the
     instruction files EVERY request of this session carries (no rule with `paths:`). [] when none / the check failed."""
     try:
         if not cwd:
@@ -353,7 +353,7 @@ def _ru(env):
 
 def session_warning(cwd, env):
     """-> None, or {"user": one short text, "model": the instruction for the model} for the SessionStart hook. A credential (by name /
-    folder) -> the full warning (the requests of the session are refused, atmention); only a key SHAPE in an included text (r0583) -> one
+    folder) -> the full warning (the requests of the session are refused, atmention); only a key SHAPE in an included text -> one
     line, nothing is refused."""
     try:
         if not cwd:
@@ -373,7 +373,7 @@ def session_warning(cwd, env):
     if not pairs:
         soft, samp = soft[:4], samp[:4]
         parts = []
-        if samp:      # r0586 (decision of Deus 10.12): a template of `.env` -> one line, never a refusal
+        if samp:      # a template of `.env` -> one line, never a refusal
             if ru:
                 parts.append("; ".join("%s подгружает образец %s, в нём похоже есть настоящее значение — проверьте" % (i, s_)
                                        for i, s_, _, _ in samp) + ".")
@@ -543,7 +543,7 @@ def _new_text(tool, inp, f):
 
 
 def call_finding(ev, env):
-    """-> None, or the text of the question for this PreToolUse call (class I1)."""
+    """-> None, or the text of the question for this PreToolUse call."""
     from . import offline
     if not isinstance(ev, dict):
         return None

@@ -1,4 +1,4 @@
-"""0.2.58 (server 0.2.90; FABLE-NOL 03.11 p.5.3, QA 03.11 D6): shadow copies of files the agent writes OUTSIDE the project.
+"""0.2.58 (server 0.2.90; ): shadow copies of files the agent writes OUTSIDE the project.
 
 Under the standing mandate a write outside the project (a note in ~/Vault, a file in ~/Documents) is not refused RESOURCE any more: the
 witness asks this hook for a shadow copy of the file BEFORE the call runs (`need.shadow = [paths]`), the hook copies it here and answers
@@ -80,7 +80,7 @@ def save(path: str, env=None, home=None, after_sha256=None) -> dict:
                 g.write(b)
         os.chmod(dst, 0o600)
         rec = {"path": path, "copy": dst, "sha256": h.hexdigest(), "size": st.st_size, "mode": st.st_mode & 0o7777, "t": int(time.time()),
-               "after": after_sha256}                        # 0.2.58 (QA Н11): what the agent's write will leave (known for Write: its content)
+               "after": after_sha256}                        # 0.2.58 what the agent's write will leave (known for Write: its content)
         with open(os.path.join(shadow_dir(env, home), "index.jsonl"), "a", encoding="utf-8") as ix:
             ix.write(json.dumps(rec, ensure_ascii=False) + "\n")
         return {"copy": dst, "sha256": rec["sha256"], "size": st.st_size}
@@ -129,7 +129,7 @@ def restore(path: str, env=None, home=None, which: int = -1, force: bool = False
     except IndexError:
         return {"ok": False, "why": "no copy #%d of %s (%d kept)" % (which, path, len(ents))}
     try:
-        # 0.2.58 (QA Н11): never erase what a PERSON wrote after the agent: the file must still hold the agent's text (its sha256 was
+        # 0.2.58 never erase what a PERSON wrote after the agent: the file must still hold the agent's text (its sha256 was
         # recorded for a Write); when that is unknown (a shell write) or differs, only --force puts the copy back
         if os.path.isfile(path) and not force:
             cur = hashlib.sha256()

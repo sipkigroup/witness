@@ -1,4 +1,4 @@
-"""r0373 (client 0.2.89): the audit-only recorder of `deus-witness audit start` -- a Claude Code PreToolUse hook that ONLY writes one line.
+"""(client 0.2.89): the audit-only recorder of `deus-witness audit start` -- a Claude Code PreToolUse hook that ONLY writes one line.
 
   python3 audit_rec.py <journal dir>        (the event on stdin, as Claude Code sends it)
 
@@ -26,28 +26,52 @@ KEEP_DAYS = 30
 M = "[masked]"
 SEC = [re.compile(p) for p in [
     r"sk-[A-Za-z0-9_\-]{16,}", r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}", r"xox[baprs]-[A-Za-z0-9\-]{10,}",
-    r"AKIA[0-9A-Z]{16}", r"AIza[0-9A-Za-z_\-]{30,}", r"eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*",
+    r"AKIA[0-9A-Z]{16}", r"AIza[0-9A-Za-z_\-]{30,}", r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*",
     r"\b\d{8,10}:[A-Za-z0-9_\-]{30,}\b", r"\b[0-9a-fA-F]{40,}\b", r"(?<![\w/.\-])[A-Za-z0-9+_\-]{48,}={0,2}(?![\w/])",
     r"\bdw_[A-Za-z0-9_\-]{20,}", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^/\s:@]+:[^/\s@]+@"]]
 KV = re.compile(r"(?i)((?:token|secret|passw(?:or)?d|pass|api[_-]?key|apikey|key|authorization|bearer|cookie|pwd|pw)[\"']?\s*[=:]\s*[\"']?)"
                 r"(?!\$)([^\s\"'&;]{4,})")
 BEAR = re.compile(r"(?i)(bearer|basic)\s+[A-Za-z0-9._\-=+/]{8,}")
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.@-])")
+EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w.@-])")
 FIELDS = ("file_path", "path", "pattern", "glob", "url", "query", "description", "subagent_type", "notebook_path")
 
 
 def mask(s):
     s = BEAR.sub(lambda m: m.group(1) + " " + M, s)      # Bearer / Basic first: else KV masks the word and leaves the token
-    s = KV.sub(lambda m: m.group(1) + M, s)
-    for r in SEC:
+    if "=" in s or ":" in s:                             # each pattern skipped here cannot match without the character asked for
+        s = KV.sub(lambda m: m.group(1) + M, s)
+    for r in SEC[:-1]:
         s = r.sub(M, s)
-    return EMAIL.sub("<EMAIL>", s)
+    if "@" not in s:
+        return s
+    return EMAIL.sub("<EMAIL>", SEC[-1].sub(M, s))
+
+
+_HD_OPEN = re.compile(r"<<-?[ \t]*['\"]?(\w+)['\"]?[^\n]*\n")
 
 
 def cut_heredoc(c):
-    return re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n)(.{0,200}).*?(\n\2\b)",
-                  lambda m: m.group(1) + m.group(3) + "<...HEREDOC CUT...>" + m.group(4), c, flags=re.S)
+    """Each heredoc body after its first 200 characters is cut (up to its end word). a scan, not one
+    pattern with a lazy body: "<<A\\n"*2000 took 8.8 s, 64 KB minutes; an end word never found is remembered, not searched again."""
+    out, pos, scan, none_after = [], 0, 0, {}
+    while True:
+        m = _HD_OPEN.search(c, scan)
+        if not m:
+            break
+        w = m.group(1)
+        t = None
+        if none_after.get(w, len(c) + 1) > m.end():
+            t = re.compile(r"\n" + re.escape(w) + r"\b").search(c, m.end())
+            if t is None:
+                none_after[w] = 0
+        if t is None:
+            scan = m.end()
+            continue
+        out.append(c[pos:m.end()] + c[m.end():min(m.end() + 200, t.start())] + "<...HEREDOC CUT...>")
+        pos = scan = t.start()
+    out.append(c[pos:])
+    return "".join(out)
 
 
 def safe(tool, inp):

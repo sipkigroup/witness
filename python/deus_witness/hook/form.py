@@ -38,15 +38,15 @@ DEFAULT_SAFE_COMMANDS = ["ls", "pwd", "cd", "cat", "head", "tail", "wc", "echo",
                          "docker ps", "top -l", "vm_stat", "sysctl read", "scutil --get", "sw_vers", "netstat", "ruff check", "sqlite3 read", "printf", "hostname", "spctl --status", "unzip -l", "zip", "sips", "uptime", "["]
 
 
-# 0.2.56 (V3): command.sandboxed = "allow" in the RECOMMENDED form: a test runner (pytest, npm test, make ...) runs without a question only
+# 0.2.56 command.sandboxed = "allow" in the RECOMMENDED form: a test runner (pytest, npm test, make ...) runs without a question only
 # while the hook reports that THIS call runs inside a strict Claude Code sandbox (macOS Seatbelt, no network, secrets unreadable, no retry
 # outside it: server/app/hookjudge/sandbox.py); without that sandbox every runner is asked as before. A mandate signed WITHOUT this key is
 # never widened: the core allows OK_SANDBOXED only when the signed mandate says "allow" (svidetel_v4/decide.py). Same value: the Mandate
 # page's recommended section (web/js/mandate_form.js RECOMMENDED_SANDBOXED); a test keeps them equal.
 DEFAULT_SANDBOXED = "allow"
-# r0339 (Р-1711-baza п.2, the owner 17.11): the RECOMMENDED form says `unlisted: "ask"` and never offers "allow" by default; "allow" is the
+# the RECOMMENDED form says `unlisted: "ask"` and never offers "allow" by default; "allow" is the
 # person's explicit choice on the Mandate page, named there honestly ("like an antivirus: what Witness does not know passes").
-# HISTORY, no longer the default -- 0.2.58 (server 0.2.90, FABLE-NOL 03.11 "standing mandate") proposed `unlisted: "allow"`: every shell command runs with
+# HISTORY, no longer the default -- 0.2.58 (server 0.2.90,  "standing mandate") proposed `unlisted: "allow"`: every shell command runs with
 # a receipt; the owner is asked only at the four gates the witness names itself (G1 an irreversible delete outside the project, G2 any
 # non-loopback exit incl. git push / pip install, G3 secrets, G4 shell rc / LaunchAgents / crontab / the agent's own settings / the witness),
 # at a file this agent wrote and now runs, at a changed executed file, and for a line the classifier cannot read (opaque) outside a strict
@@ -63,7 +63,7 @@ DEFAULT_SANDBOXED_CODE = True
 
 
 class ProjectRefused(ValueError):
-    """29.10 (RT-BASHRC-2910, the "mine"): the directory given as the project is the whole machine or the home directory (or a folder
+    """29.10 (the "mine"): the directory given as the project is the whole machine or the home directory (or a folder
     above it). The recommended form lets the agent write anywhere inside the project, so such a form would let it rewrite ~/.bashrc,
     ~/.ssh/authorized_keys, LaunchAgents ... without a question once the owner signs it. Refused, never silently narrowed."""
 
@@ -96,11 +96,11 @@ def refuse_reason(project_dir: str, home=None) -> str | None:
             % (proj, what))
 
 
-SHARED_TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm", "/run/shm", "/usr/tmp")    # r0279 = server hookjudge/mapping.SHARED_TEMP_ROOTS
+SHARED_TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm", "/run/shm", "/usr/tmp")    # server hookjudge/mapping.SHARED_TEMP_ROOTS
 
 
 def personal_temp(tmp):
-    """r0279 (= server mapping.personal_temp): the realpath of the temp folder when it is the person's own; None when it is shared (a
+    """(= server mapping.personal_temp): the realpath of the temp folder when it is the person's own; None when it is shared (a
     shared temp root by name, or world-writable). On Linux without TMPDIR, gettempdir() is the machine's shared /tmp: never a target."""
     if not isinstance(tmp, str) or not tmp:
         return None
@@ -127,13 +127,13 @@ def _scratch_targets() -> list:
     return ["/private/tmp/claude-%d/*" % uid, "/tmp/claude-%d/*" % uid]
 
 
-# r0296 (server hookjudge/mapping.py AUTO_PROFILE, web/js/mandate_form.js): the profile "auto mode + Witness" = two reserved entries of
+# (server hookjudge/mapping.py AUTO_PROFILE, web/js/mandate_form.js): the profile "auto mode + Witness" = two reserved entries of
 # the signed command list. AUTO_PROFILE is the one line the person reads and signs ("ask only what cannot be undone"); the outside entry
 # lets the core allow the pseudo-command "(write outside the project) <path>", which the witness makes only for a write in the home folder,
 # outside the project, that is no secret / persistence / agent or git configuration and whose file this hook copied first (undo). Delete,
 # network, git push, money, secrets, autostart, the agent's settings stay asked; code stays quiet only in the strict sandbox. Same strings
 # as the server's (a test keeps them equal).
-# r0410t: the outside entry names the home folder itself, "(write outside the project) /Users/anna/*" (auto_outside); the old entry
+# the outside entry names the home folder itself, "(write outside the project) /Users/anna/*" (auto_outside); the old entry
 # "(write outside the project) /*" (AUTO_OUTSIDE_LEGACY) read as the whole disk. A mandate signed with it keeps working as before: the
 # witness never made the pseudo-command outside the home folder (server mapping.py, the comment at AUTO_OUTSIDE_LEGACY).
 AUTO_PROFILE = "(auto mode: ask only what cannot be undone)"
@@ -142,7 +142,7 @@ PROFILES = ("default", "auto")
 
 
 def auto_outside(home):
-    """r0410t: the profile's outside entry for this home folder (= server mapping.auto_outside), or None for no plain absolute home."""
+    """The profile's outside entry for this home folder (= server mapping.auto_outside), or None for no plain absolute home."""
     if not isinstance(home, str) or not home.startswith("/") or any(ch in home for ch in '*?[]{}$`\\\n\0"'):
         return None
     h = os.path.normpath(home)
@@ -154,10 +154,10 @@ def auto_outside(home):
 def default_form(project_dir: str, web_domains=None, safe_commands=None, home=None, profile="default") -> dict:
     """Recommended mandate form for a Claude Code agent (the 'default rules'):
       - writes (Write/Edit/NotebookEdit/Bash redirections) only inside the project and the temp dir; elsewhere deny RESOURCE;
-        0.2.32 (K1): EXCEPT the agent's own harness (<proj>/.claude/**, <proj>/.mcp.json, <proj>/.git/hooks/**, ~/.claude/**, the Deus
+        0.2.32 EXCEPT the agent's own harness (<proj>/.claude/**, <proj>/.mcp.json, <proj>/.git/hooks/**, ~/.claude/**, the Deus
         Witness key files): the mandate format has no exclusions, so the witness asks the owner for those (category agent-config /
         git-config) and the hook itself refuses them without an owner-approved receipt (hook/main.py agent_config_target);
-      - shell commands: the listed ones run; every other command is asked (`unlisted: "ask"`, r0339: "allow" is never the default).
+      - shell commands: the listed ones run; every other command is asked (`unlisted: "ask"`: "allow" is never the default).
         Under a mandate the person signed with "allow" (0.2.58): every command runs with a receipt; the four gates (delete outside the project,
         any non-loopback exit, secrets, persistence / the witness itself), a file the agent wrote and runs, a changed executed file and
         an unreadable line are asked; reading a credential file is asked; a write outside the project runs after the hook kept a
@@ -170,13 +170,13 @@ def default_form(project_dir: str, web_domains=None, safe_commands=None, home=No
     if why:
         raise ProjectRefused(why)
     proj = os.path.realpath(_expand(project_dir, home))
-    tmp = personal_temp(tempfile.gettempdir())         # r0279: None on Linux without a TMPDIR of the person's (shared /tmp)
+    tmp = personal_temp(tempfile.gettempdir())         # None on Linux without a TMPDIR of the person's (shared /tmp)
     scratch = _scratch_targets()
     if profile not in PROFILES:
         raise ValueError("profile: default | auto")
     allow = list(DEFAULT_SAFE_COMMANDS if safe_commands is None else safe_commands) + ([SANDBOXED_CODE] if DEFAULT_SANDBOXED_CODE else [])
     if profile == "auto":
-        out = auto_outside(os.path.realpath(_expand("~", home)))      # r0410t: the home folder itself, as the hook's own paths name it
+        out = auto_outside(os.path.realpath(_expand("~", home)))      # the home folder itself, as the hook's own paths name it
         allow = [x for x in allow if x not in (AUTO_PROFILE, AUTO_OUTSIDE_LEGACY, out)] + [AUTO_PROFILE] + ([out] if out else [])
     return {"currency": "USD", "valid_days": 30, "purchase": None,
             "message": {"domains": list(DEFAULT_WEB_DOMAINS if web_domains is None else web_domains), "to": []},

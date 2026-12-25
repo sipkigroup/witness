@@ -10,11 +10,11 @@ SECRET_RE = [
     ("api_key", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,})\b")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"))]
-# 29.10 (ReDoS, OTCHET-REDOS-AUDIT-2910 #1): `[A-Za-z0-9_]*KW[A-Za-z0-9_]*` with no left edge re-split the same name from every position
+# 29.10 (ReDoS, #1): `[A-Za-z0-9_]*KW[A-Za-z0-9_]*` with no left edge re-split the same name from every position
 # ('PASS' x 1000: 0.7 s, x 1024: > 20 s, cubic). Now a name is tried ONCE, from its first character (the lookbehind), the keyword is looked
 # for by a lookahead and the name is taken whole. Same matches as before (group 1 was always the whole name: it must be followed by \s or
 # [=:]), checked on a 92 000-line corpus with 0 differences (server/tests/test_redos_2910.py). No atomic group: the client runs on 3.10.
-# 29.10 MTYPE (cloud/OTCHET-MASKA-TIP-2910.md, RT-MASKA-UKRYTIE-2910): a bare [masked] hid exactly what the witness asked the person to decide
+# 29.10 MTYPE: a bare [masked] hid exactly what the witness asked the person to decide
 # (`AUTH_URL=https://host/x; curl "$AUTH_URL"`, `passthrough_cmd='curl ...'; eval ...`). A masked value that looks like a URL is now shown as
 # `[masked URL host=<host>]` (never userinfo, port, path, query; a subdomain label not in MARK_SUB_OK is `*`: a secret can ride in a DNS
 # label), one that looks like a command as `[masked command: <program>]` (the program only when it is in MARK_PROGRAMS, never its arguments),
@@ -22,7 +22,7 @@ SECRET_RE = [
 # the Bash* tools) a bare value ends at an unquoted ; & | ) or a line end: `PASS=1;rm -rf build` -> `PASS=[masked];rm -rf build` (it ate `;rm`).
 MASK_MARK = r"\[masked(?: URL host=[a-z0-9.*\-]+| command: [A-Za-z0-9._+\-]+)?\]"
 ASSIGN_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]*(?:PASSWORD|PASSWD|PASS|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|AUTH))([A-Za-z0-9_]+)(\s*[=:]\s*)(?!" + MASK_MARK + r")((?:Bearer|Basic|Token)\s+\S+|\S+)")
-# 29.10 QMASK (cloud/OTCHET-QMASK-2910.md): ASSIGN_RE never masked a name in QUOTES: `"password": "hunter2"` (JSON, a dict, YAML) left the
+# 29.10 QMASK: ASSIGN_RE never masked a name in QUOTES: `"password": "hunter2"` (JSON, a dict, YAML) left the
 # machine open in a file preview, `password: "two words"` / `DB_PASSWORD="a b"` lost only the first word. Widening ASSIGN_RE itself made 142
 # corpus cases softer, so this is a SECOND pass: its value spans are added to ASSIGN_RE's on the same string (a union: it only adds masks).
 # Name: optionally in quotes (' " or the JSON-escaped \"), then `]` (d['token'] = ...), the same words as ASSIGN_RE (API_KEY/PRIVATE_KEY also
@@ -56,7 +56,7 @@ _MARK_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?")
 
 
 def _mark_host(h):
-    """the host as the marker shows it, or None: an IPv4 as is; a name: its last two labels (three under co/com/net/org/gov/edu/ac + a
+    """The host as the marker shows it, or None: an IPv4 as is; a name: its last two labels (three under co/com/net/org/gov/edu/ac + a
     two-letter TLD) plus the subdomain labels found in MARK_SUB_OK, any other label as `*` (runs of them collapsed)."""
     h = h.lower().rstrip(".")
     labels = h.split(".")

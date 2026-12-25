@@ -1,4 +1,4 @@
-"""r0656 (OBHOD-L2-1512, screen 25): `deus-witness uninstall` -- one command that leaves Claude Code as it was before Witness.
+"""(screen 25): `deus-witness uninstall` -- one command that leaves Claude Code as it was before Witness.
 
 1. The sandbox Witness wrote (quiet mode): the settings keys it changed go back to the newest settings.json.bak-strict-* (strict.undo:
    `sandbox`, `env`, our permissions.deny rules; every other key stays as it is now). The undo is remembered (strict.refuse), so a hook
@@ -150,9 +150,9 @@ def run(argv=None, env=None, out=None, runner=subprocess.run, isatty=None, ask=N
         _say(out, "Kept: %d backup file(s) %s.bak-strict-* (delete them when you no longer need them)." % (len(baks), p))
     if rc == 0:
         _say(out, "Done: Claude Code runs as it did before Witness (start a new Claude Code session).")
-    # r0665: removing the client does not touch the server (the trust page says so); the one line that tells where to delete the rest
+    # removing the client does not touch the server (the trust page says so); the one line that tells where to delete the rest
     _say(out, "Your account and its journal stay on the server until you delete the account: %s/devices.html (Delete account)." % site)
-    _say(out, links.help_line("cli-uninstall"))      # r0665h (owner 17.12): support is one tap away, the answer comes right away
+    _say(out, links.help_line("cli-uninstall"))      # support is one tap away, the answer comes right away
     return rc
 
 

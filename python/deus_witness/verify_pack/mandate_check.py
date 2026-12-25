@@ -11,7 +11,7 @@
   * The shown object (presentation view, pv2810). An approval signs SHA-256 over the RFC 8785 (JCS) form of what the page showed. When the
     evidence carries the view object (pack: views/<rid>.json, views/allowance-<id>.json; bundle: `views`), its hash must be the signed
     one (VIEW_MISMATCH), and a view object for an approval that signed none is VIEW_NOT_SIGNED. Without the object the hash cannot be
-    tied to anything: VIEW_UNVERIFIABLE (a warning; INVALID with --require-views). 0.2.84 (R5): the walk is over the SIGNED records
+    tied to anything: VIEW_UNVERIFIABLE (a warning; INVALID with --require-views). 0.2.84 the walk is over the SIGNED records
     (every APPROVAL, ALLOWANCE and signed release advisory/<rid>.json -> views/release-<rid>.json), not over the files present; a release
     page that signed no hash is VIEW_NOT_SIGNED under --require-views; a repeated member name in a view file is MALFORMED (I-JSON);
     two signed records of one id are VIEW_DUPLICATE; files under views/ that are not read are warning VIEW_EXTRA_FILE.
@@ -385,14 +385,14 @@ def is_bundle(path):
         and not os.path.isfile(os.path.join(path, "manifest.json"))
 
 
-# r0370: the machine protection member of a receipt's action (server app/hookjudge/machine.py). The witness signs what it CHECKED: the
+# the machine protection member of a receipt's action (server app/hookjudge/machine.py). The witness signs what it CHECKED: the
 # client's claim against the published reference (basis client_claim_reference_checked) -- never a proof of the machine.
 MACHINE_LEVELS = ("locked_jailed", "locked", "none", "unverified")
 MACHINE_WORDS = {"locked_jailed": "locked + separate account", "locked": "locked", "none": "not protected", "unverified": "not checked"}
 
 
 def machine_lines(entries):
-    """-> (lines, bad). A receipt without the member (an older client, or a receipt before r0370) is fine and counted as "not stated".
+    """-> (lines, bad). A receipt without the member (an older client, or a receipt) is fine and counted as "not stated".
     A member that is not {level: one of the four, basis: "client_claim_reference_checked", client: str|null} is MACHINE_MALFORMED."""
     n, by, bad = 0, {}, []
     for e in entries:

@@ -1,9 +1,9 @@
-"""r0456 (owner 03.12: "a question with no context is useless -- brake disc: repair / replace / remove, all three are right in their own
+"""("a question with no context is useless -- brake disc: repair / replace / remove, all three are right in their own
 context"). The person's task and the project, beside a QUESTION, never beside a call Witness lets run without asking.
 
 The task = the LAST REAL REQUEST OF THE PERSON in this Claude Code session, read from the session's transcript (`transcript_path`, given
 in every hook event). The plugin has no UserPromptSubmit hook; the transcript is the source. Rules of the record (checked on a live
-transcript, BOTY-KONTEKST-ISPOLNENIE-0312):
+transcript):
   - a request of the person is `type: "user"` whose `message.content` is a STRING (or a list of `text` blocks only);
   - NOT the person: a list with a `tool_result` block (the output of a tool -- a downloaded page, a file the agent read: a prompt
     injection would sit exactly there), `isSidechain` (a subagent's prompt, written by the AI), `isMeta` (hook output, hand-backs),
@@ -157,7 +157,7 @@ def body(ev, env, rids):
 
 
 def journal(env, line):
-    """the local record of what was sent for a question (text, salt, hash): an auditor with this computer matches the receipt's hash."""
+    """The local record of what was sent for a question (text, salt, hash): an auditor with this computer matches the receipt's hash."""
     try:
         from ..trial import home_dir
         d = home_dir(env)

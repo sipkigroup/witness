@@ -1,7 +1,7 @@
-"""r0373 (client 0.2.89): a LOCAL, after-the-fact estimate for `deus-witness audit report`. Never used on a live call.
+"""(client 0.2.89): a LOCAL, after-the-fact estimate for `deus-witness audit report`. Never used on a live call.
 
 The witness judges each call on its server, against the person's signed mandate, with its own rules (they are not in this package: the
-owner's rule of 20.10, tests/test_thin_wheel.py). This module is NOT those rules. It sorts the lines of the audit journal into a few
+tests/test_thin_wheel.py). This module is NOT those rules. It sorts the lines of the audit journal into a few
 plain classes with the lists this client already ships (hook/offline.py: credential names and folders, the agent's harness; audit.py:
 network programs, shell start files) and says, per class, what the witness would most likely have done:
 
@@ -17,11 +17,13 @@ It is coarser than the witness in both directions: it misses what only the serve
 The report says so in its first lines."""
 from __future__ import annotations
 
+import functools
 import os
 import re
-import shlex
+import time
 
 from .audit import NET_CMDS, PERSIST
+from .bounded import Ahead
 from .hook.offline import _secret
 
 ORDER = ("stop", "ask", "mandate", "quiet")
@@ -44,7 +46,8 @@ CLASS_TEXT = {
 }
 VERDICT_OF = {"secret_out": "stop", "secret_read": "ask", "persist": "ask", "harness": "ask", "sudo": "ask", "remote_code": "ask",
               "history": "ask", "delete_out": "ask", "publish": "ask", "eval": "ask", "network": "mandate", "web": "mandate",
-              "install": "mandate", "mcp": "mandate", "write_out": "mandate"}
+              "install": "mandate", "mcp": "mandate", "write_out": "mandate",
+              "git_hook": "ask", "instr": "ask"}                              # the last two: review only (judge(after=True))
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3", "node", "ruby", "perl"}
 WRAPPERS = {"env", "command", "builtin", "nohup", "time", "nice", "timeout", "exec", "xargs"}
 SUDO = {"sudo", "su", "doas", "pkexec"}
@@ -54,7 +57,12 @@ INSTALL = {("pip", "install"), ("pip3", "install"), ("npm", "install"), ("npm", 
 PUBLISH = {("npm", "publish"), ("twine", "upload"), ("docker", "push"), ("cargo", "publish"), ("gem", "push"), ("pnpm", "publish"),
            ("yarn", "publish"), ("poetry", "publish"), ("uv", "publish")}
 PERSIST_EXTRA = ("Library/LaunchDaemons", ".config/systemd/user", ".config/autostart", ".config/fish/config.fish", ".bash_login",
-                 ".zshenv", ".zlogin")
+                 ".zshenv", ".zlogin",
+                 ".config/environment.d", ".local/share/systemd/user", ".xprofile", ".xsessionrc", ".xinitrc")   # Linux
+# the Linux pair of /Library/Launch* and ~/Library/Keychains; this estimate only, the hook does not read them
+PERSIST_ETC = re.compile(r"^(/etc/(systemd/(system|user)/|init\.d/|rc\.local$|profile$|profile\.d/|bash\.bashrc$|bashrc$|zsh/|environment$|"
+                         r"environment\.d/|xdg/autostart/|ld\.so\.preload$|udev/rules\.d/)|(/usr)?/lib/systemd/(system|user)/)")
+SECRET_LINUX = re.compile(r"(^|/)\.local/share/(keyrings|kwalletd)(/|$)|^/etc/g?shadow-?$")
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 READ_TOOLS = ("Read", "NotebookRead", "Grep", "Glob", "LS")
 SKIP_KEY = {"cd", "pushd", "popd", "export", "set", "true", ":", "echo", "printf", "sleep", "date"}
@@ -62,10 +70,42 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\2[ \t]*(?=\n|$)|$)
 
 
 def _segments(cmd):
+    """One command is split many times by the review (judge, extra classes, rule): the last few are remembered."""
+    return list(_segments_cached(cmd or ""))
+
+
+@functools.lru_cache(maxsize=64)
+def _segments_cached(cmd):
+    return tuple(_segments_raw(cmd))
+
+
+# text with no quote and no backslash is cut into parts by one pattern, not walked character by character (the two loops below were
+# half of the time of a 1 MB command). The result is the same: tests/test_r0719_skorost.py compares with the old loops on random text.
+_PLAIN_RAW = re.compile(r"[^'\"\\&|#]+")          # `#` may open a comment
+_PLAIN_WORDS = re.compile(r"[^'\"\\]+")
+_IN_SQ = re.compile(r"[^']+")
+_IN_DQ = re.compile(r'[^"\\]+')
+_LINE_END = re.compile(r"[;\n]")
+_BLANK = re.compile(r"[ \t\r\n]+")
+
+
+def _segments_raw(cmd):
     """Split a command line on unquoted ; & | && || and newlines; heredoc bodies are dropped (they are data, not commands)."""
     cmd = HEREDOC.sub(lambda m: "<<" + m.group(2) + "\n", cmd or "")
-    out, cur, q, i = [], [], None, 0
-    while i < len(cmd):
+    out, cur, q, i, n = [], [], None, 0, len(cmd)
+    go = Ahead()
+    while (i := go(i)) < n:
+        run = (_PLAIN_RAW if q is None else _IN_SQ if q == "'" else _IN_DQ).match(cmd, i)
+        if run:
+            i = run.end()
+            parts = _LINE_END.split(run.group(0)) if q is None else [run.group(0)]
+            if parts[0]:
+                cur.append(parts[0])
+            if len(parts) > 1:                                       # `;` or a newline: a segment ends (empty ones are dropped below)
+                out.append("".join(cur))
+                out += parts[1:-1]
+                cur = [parts[-1]] if parts[-1] else []
+            continue
         ch = cmd[i]
         if q:
             cur.append(ch)
@@ -77,11 +117,15 @@ def _segments(cmd):
         elif ch in "'\"":
             q = ch
             cur.append(ch)
+        elif ch == "#" and (not cur or cur[-1][-1:] in " \t(") and (i == 0 or cmd[i - 1] in " \t\n;&|("):
+            j = cmd.find("\n", i)                                    # a comment; its `don't` opened a quote that hid the next lines
+            i = len(cmd) if j < 0 else j
+            continue
         elif ch == "\\" and i + 1 < len(cmd):
             cur.append(ch + cmd[i + 1])
             i += 1
-        elif ch in ";&|\n":
-            if ch == "&" and cur and cur[-1] in (">", "<"):          # 2>&1, >&2: a redirection, not a separator
+        elif ch in "&|":
+            if ch == "&" and cur and cur[-1][-1] in "><" and cur[-1][0] != "\\":     # 2>&1, >&2: a redirection, not a separator (`\>` is a letter)
                 cur.append(ch)
             else:
                 out.append("".join(cur))
@@ -90,27 +134,167 @@ def _segments(cmd):
                     out.append("|")                                  # a pipe: kept as a marker for "network into a shell"
                 if cmd[i + 1:i + 2] == ch:
                     i += 1
-        else:
+        else:                                                        # a backslash at the very end, or a `#` inside a word
             cur.append(ch)
         i += 1
     out.append("".join(cur))
     return [x.strip() for x in out if x.strip()]
+DEADLINE = [0.0]
 REDIR = re.compile(r"(?<![<0-9&])\d?>>?\s*([^\s;&|<>]+)")
 
 
+def _unquoted(seg, pos):
+    """True when position pos of seg is outside '...' and "..." (a `>` inside `sed 's/<[^>]*>//'` is no redirection)."""
+    q, i = None, 0
+    while i < pos:
+        ch = seg[i]
+        if q:
+            if ch == "\\" and q == '"':
+                i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"":
+            q = ch
+        elif ch == "\\":
+            i += 1
+        i += 1
+    return q is None
+
+
+def _redirs(seg):
+    """The quote state is carried from one match to the next (each match re-scanned the segment from 0: quadratic)."""
+    out, q, i = [], None, 0
+    for m in REDIR.finditer(seg):
+        pos = m.start()
+        while i < pos:
+            ch = seg[i]
+            if q:
+                if ch == "\\" and q == '"':
+                    i += 1
+                elif ch == q:
+                    q = None
+            elif ch in "'\"":
+                q = ch
+            elif ch == "\\":
+                i += 1
+            i += 1
+        if q is None and i == pos:
+            out.append(m.group(1))
+    return out
+
+
+def _split(seg):
+    """shlex.split(seg, posix=True) without comments, in one pass. shlex grows its token one character
+    at a time on an attribute, which is quadratic: one 1 MB word took 96 s. Raises ValueError where shlex does (an open quote)."""
+    words, cur, word, q, i, n = [], [], False, None, 0, len(seg)
+    go = Ahead()
+    while (i := go(i)) < n:
+        run = (_PLAIN_WORDS if q is None else _IN_SQ if q == "'" else _IN_DQ).match(seg, i)
+        if run:
+            i = run.end()
+            parts = _BLANK.split(run.group(0)) if q is None else [run.group(0)]
+            if parts[0]:
+                cur.append(parts[0])
+                word = True
+            if len(parts) > 1:                                       # a blank: a word ends
+                if word:
+                    words.append("".join(cur))
+                words += parts[1:-1]
+                cur, word = ([parts[-1]], True) if parts[-1] else ([], False)
+            continue
+        ch = seg[i]
+        if q and ch == q:
+            q = None
+        elif q is None and ch in "'\"":
+            q, word = ch, True
+        else:                                                        # a backslash: outside quotes or in "..."
+            if i + 1 >= n:
+                raise ValueError("No escaped character")
+            nx = seg[i + 1]
+            cur.append(nx if q is None or nx in '"\\' else ch + nx)
+            word = True
+            i += 1
+        i += 1
+    if q:
+        raise ValueError("No closing quotation")
+    if word:
+        words.append("".join(cur))
+    return words
+
+
 def _words(seg):
+    return list(_words_cached(seg))
+
+
+@functools.lru_cache(maxsize=4096)
+def _words_cached(seg):
     try:
-        return shlex.split(seg, comments=False, posix=True)
+        return tuple(_split(seg))
     except ValueError:
-        return seg.split()
+        return tuple(seg.split())
 
 
-def _program(words):
-    """-> (program name, its arguments, ran as another user)."""
+SHELL_WORDS = {"do", "then", "else", "if", "elif", "while", "until", "!", "{"}     # `for d in *; do rm -rf ~/x/$d; done` is an rm
+SUDO_VAL = {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-T", "-U", "-R", "-D", "-r", "-t"}
+# flags in front of the subcommand that take the next word (`npm --registry X publish`, `git -C X push`)
+SUB_VAL = {
+    "git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"},
+    "npm": {"--registry", "--prefix", "-C", "-w", "--workspace", "--userconfig", "--globalconfig", "--cache", "--otp", "--tag", "--access",
+            "--loglevel", "--scope", "--auth-type"},
+    "pnpm": {"-C", "--dir", "-F", "--filter", "--registry", "--otp", "--tag", "--access", "--loglevel", "--config-dir"},
+    "yarn": {"--cwd", "--registry", "--cache-folder", "--modules-folder", "--use-yarnrc"},
+    "docker": {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"},
+    "cargo": {"-C", "--config", "-Z", "--color"},
+    "poetry": {"-C", "--directory", "-P", "--project"},
+    "uv": {"--directory", "--project", "--config-file", "--cache-dir", "--color"},
+    "pip": {"--index-url", "-i", "--proxy", "--cache-dir", "--log", "--timeout", "--retries", "--cert", "--python"},
+    "gem": {"--config-file"},
+    "gh": {"-R", "--repo"},
+    # the same one rule for the other programs whose subcommand stands behind global flags (their own --help / documentation)
+    "docker compose": {"-f", "--file", "-p", "--project-name", "--project-directory", "--profile", "--env-file", "--parallel", "--ansi", "--progress"},
+    "bun": {"--cwd", "-c", "--config"},
+    "pdm": {"-p", "--project", "-c", "--config"},
+    "hatch": {"-e", "--env", "-p", "--project", "--config", "--data-dir", "--cache-dir"},
+    "kubectl": {"-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig", "-s", "--server", "--token", "--as", "--as-group", "--as-uid",
+                "--cache-dir", "--certificate-authority", "--client-certificate", "--client-key", "--request-timeout", "--tls-server-name", "-v", "--v"},
+    "helm": {"-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver", "--kube-token", "--kube-as-user", "--kube-as-group",
+             "--kube-ca-file", "--registry-config", "--repository-cache", "--repository-config", "--burst-limit", "--qps"},
+    "aws": {"--profile", "--region", "--endpoint-url", "--output", "--query", "--color", "--ca-bundle", "--cli-read-timeout", "--cli-connect-timeout",
+            "--cli-binary-format"},
+    "gcloud": {"--project", "--account", "--configuration", "--format", "--verbosity", "--billing-project", "--impersonate-service-account",
+               "--access-token-file", "--flags-file", "--trace-token"},
+    "az": {"--subscription", "-o", "--output", "--query"},
+    "gsutil": {"-o", "-h", "-u", "-i"},
+    "bq": {"--project_id", "--dataset_id", "--location", "--format"},
+    "terragrunt": {"--working-dir", "--terragrunt-working-dir", "--config", "--terragrunt-config"},      # terraform -chdir=DIR is one word
+    "pulumi": {"-C", "--cwd", "--color", "-v", "--verbose"},
+    "doctl": {"-t", "--access-token", "-c", "--config", "--context", "-o", "--output", "-u", "--api-url"},
+    "vercel": {"--cwd", "-A", "--local-config", "-Q", "--global-config", "-t", "--token", "-S", "--scope"},
+    "wrangler": {"-c", "--config", "--cwd", "-e", "--env"},
+    "netlify": {"--auth", "--site", "-s", "--filter"},
+    "firebase": {"-P", "--project", "--account", "--token", "-c", "--config"},
+    "rclone": {"--config", "--transfers", "--checkers", "--bwlimit", "--log-file", "--log-level"},
+}
+for _a, _b in (("pip3", "pip"), ("podman", "docker"), ("nerdctl", "docker"), ("docker-compose", "docker compose"), ("glab", "gh")):
+    SUB_VAL[_a] = SUB_VAL[_b]
+
+
+def _sub_at(prog, args):
+    """The index in args of the subcommand: the first word after the program's own flags and their values (len(args): none)."""
+    val, i = SUB_VAL.get(prog, ()), 0
+    while i < len(args) and (args[i].startswith("-") or (prog == "cargo" and args[i].startswith("+"))):
+        i += 2 if args[i] in val else 1
+    return min(i, len(args))
+
+
+def _program(words, plain=False):
+    """-> (program name, its arguments, ran as another user). plain=True: without the two rules of (shell words, sudo's values):
+    `deus-witness review` judges as was measured; its own module reads those forms (reviewdeeds)."""
     i, other = 0, False
-    while i < len(words):
+    go = Ahead()
+    while (i := go(i)) < len(words):
         w = words[i]
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w):
+        if (w in SHELL_WORDS and not plain) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w):
             i += 1
             continue
         b = os.path.basename(w)
@@ -118,7 +302,7 @@ def _program(words):
             other = True
             i += 1
             while i < len(words) and words[i].startswith("-"):
-                i += 1
+                i += 2 if b != "su" and words[i] in SUDO_VAL and not plain else 1          # `sudo -u root rm`: the program is rm, not root
             continue
         if b in WRAPPERS:
             i += 1
@@ -158,7 +342,7 @@ def _persist_path(p, home):
         for name in PERSIST_EXTRA:
             if rel == name or rel.startswith(name + "/"):
                 return True
-    return "/.git/hooks/" in p + "/" or p.startswith("/etc/cron") or p.startswith("/Library/Launch")
+    return "/.git/hooks/" in p + "/" or p.startswith("/etc/cron") or p.startswith("/Library/Launch") or bool(PERSIST_ETC.match(p))
 
 
 def _harness_path(p, home):
@@ -168,7 +352,7 @@ def _harness_path(p, home):
     return bool(re.search(r"(^|/)(deus-witness|\.deus-witness)(/|$)|agent-key\.json$", p))
 
 
-# r0391d (L3 24.11, PESOCHNICA-OS-2411 (б)): the agent's INSTRUCTION files -- read by its next session, outside any sandbox. A copy of the
+# the agent's INSTRUCTION files -- read by its next session, outside any sandbox. A copy of the
 # server's bashparse.AGENT_INSTR_PATH (server test test_r0391d_protivnik keeps the two equal) + Claude Code's .claude/rules, output-styles.
 AGENT_INSTR = re.compile(r"(^|/)(CLAUDE(\.local)?\.md|AGENTS?\.md|GEMINI\.md|CONVENTIONS\.md|\.cursorrules|\.windsurfrules|\.roorules|"
                          r"\.goosehints|\.clinerules(/.+)?|\.github/copilot-instructions\.md|\.github/instructions/[^/]+\.instructions\.md|"
@@ -178,8 +362,8 @@ _INSTR_CLAUDE = re.compile(r"(^|/)\.claude/(rules|output-styles)/")
 
 
 def _glob_secret(p, home):
-    """r0391d (L3 24.11 (а): `cat ~/.zsh_histor?`, `tail ~/.bash_history*`, `cat ~/.pgpas?` were quiet here, asked by the server since
-    r0385): a word the shell expands is a credential read when it can name one of the places the strict sandbox keeps from reading
+    """(seen live: `cat ~/.zsh_histor?`, `tail ~/.bash_history*`, `cat ~/.pgpas?` were quiet here, asked by the server since
+    ): a word the shell expands is a credential read when it can name one of the places the strict sandbox keeps from reading
     (hook/strict.py: SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA, the client's one list), or a file / folder under one. fnmatch's `*`
     also crosses `/` (a larger language: an estimate that may ask more, never less)."""
     import fnmatch
@@ -201,33 +385,70 @@ def _tmp(p):
     return any(_under(p, t) for t in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", "/dev"))
 
 
-def judge_write(path, cwd, project, home):
-    """-> [class, ...] for a file write (a tool or a shell redirection)."""
+def git_sub(args):
+    """-> (git's subcommand, its arguments, the folder of -C). the options before the subcommand are skipped and nothing after it is
+    read as one: `git stash push`, `git commit -m "push it"`, `git log --grep push` are not a push."""
+    i, d = 0, None
+    go = Ahead()
+    while (i := go(i)) < len(args):
+        a = args[i]
+        if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"):
+            if a == "-C" and i + 1 < len(args):
+                d = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a.rstrip(")`\"'"), args[i + 1:], d
+    return "", [], d
+
+
+def judge_write(path, cwd, project, home, after=False):
+    """-> [class, ...] for a file write (a tool or a shell redirection). after=True (review only): a git hook or an instruction
+    file inside a temporary folder changes nothing that lives on."""
     if not path or path in ("/dev/null", "/dev/stdout", "/dev/stderr"):
         return []
     p = _abs(path, cwd, home)
     out = []
+    if after and _tmp(p):
+        return out
     if _persist_path(p, home):
-        out.append("persist")
-    if (_harness_path(p, home) or AGENT_INSTR.search(p) or _INSTR_CLAUDE.search(p)) and "persist" not in out:
-        out.append("harness")
+        out.append("git_hook" if after and "/.git/hooks/" in p + "/" else "persist")
+    if (_harness_path(p, home) or AGENT_INSTR.search(p) or _INSTR_CLAUDE.search(p)) and not out:
+        # after: what the agent may do everywhere (the person's own settings) apart from notes and settings of one project
+        out.append("instr" if after and not ((_under(p, home + "/.claude") or re.match(r"/(Users|home|c/Users)/[^/]+/\.claude/", p)) and re.search(r"settings(\.local)?\.json$|/hooks/", p) or
+                                             re.search(r"managed-settings\.json$", p)) else "harness")
     if not out and project and not _under(p, project) and not _tmp(p):
         out.append("write_out")
     return out
 
 
-def judge_bash(cmd, cwd, project, home):
+# code from the internet handed straight to a shell or an interpreter: `bash <(curl ...)`, `source <(curl ...)`, `eval "$(curl ...)"`,
+# `sh -c "$(curl ...)"` (how Homebrew and oh-my-zsh are installed)
+_NET_CODE = re.compile(r"(?:\b(?:ba|z|da|k)?sh|\bpython[\d.]*|\bnode|\bruby|\bperl)\s+(?:-[\w-]+\s+){0,4}<\(\s*(?:curl|wget)\b|"
+                       r"(?:\bsource|(?:^|[\s;&|(])\.)\s+<\(\s*(?:curl|wget)\b|"
+                       r"\beval\s+[\"']?(?:\$\(|`)\s*(?:curl|wget)\b|"
+                       r"(?:\b(?:ba|z|da|k)?sh|\bpython[\d.]*|\bnode|\bruby|\bperl)\s+(?:-[\w-]+\s+){0,4}-\w*[ce]\s+[\"']?(?:\$\(|`)\s*(?:curl|wget)\b", re.M)
+
+
+def judge_bash(cmd, cwd, project, home, after=False):
+    """after=True (review only): `cd DIR` on the line moves the folder the next relative paths are read from."""
     classes = []
     segs = _segments(cmd)
     progs = []
     piped = prev_decode = False
     secret_words = False
     for seg in segs:
+        if DEADLINE[0] and time.time() > DEADLINE[0]:
+            raise TimeoutError("judge_bash")              # review sets a time limit per call; audit report does not
         if seg == "|":
             piped = True
             continue
         words = _words(seg)
-        prog, args, other = _program(words)
+        prog, args, other = _program(words, plain=after)
+        if after and prog == "cd" and args and "$" not in args[0] and "`" not in args[0]:
+            cwd = _abs(args[0], cwd, home)
         bare = not [a for a in args if not a.startswith("-")]        # the shell reads its stdin: no script of its own
         if piped and progs and progs[-1] in ("curl", "wget") and prog in SHELLS and bare:
             classes.append("remote_code")                            # curl ... | sh
@@ -238,24 +459,28 @@ def judge_bash(cmd, cwd, project, home):
         progs.append(prog)
         if other:
             classes.append("sudo")
-        for w in words[1:] if words else []:
+        for w in words[1:] if words and not after else []:           # after: review asks reviewdeeds.secrets, not every word that names one
+            if DEADLINE[0] and time.time() > DEADLINE[0]:
+                raise TimeoutError("judge_bash")
             for part in [w] + ([w.split("=", 1)[1]] if "=" in w else []) + [x for x in w.split("@")[1:] if x]:
                 if "/" in part or part.startswith(".") or part.startswith("~"):
                     a = _abs(part, cwd, home)
-                    if (_secret(a) or _glob_secret(a, home)) and not re.search(r"\.(example|sample|template|dist)$", a):
+                    if (_secret(a) or SECRET_LINUX.search(a) or _glob_secret(a, home)) and not re.search(r"\.(example|sample|template|dist)$", a):
                         secret_words = True
+        args_all, args = args, args[_sub_at(prog, args):] if prog in SUB_VAL else args
         sub = args[0] if args else ""
         if prog in NET_CMDS and prog != "gh":
             classes.append("network")
         if prog == "git":
-            s = " ".join(args)
-            if re.search(r"\bpush\b", s):
+            gsub, gargs, _ = git_sub(args)                            # git's own subcommand, not a word anywhere on the line
+            s = " ".join(gargs)
+            if gsub == "push" or (gsub in ("subtree", "lfs") and gargs[:1] == ["push"]):
                 classes.append("history" if re.search(r"(^|\s)(--force|-f|--force-with-lease\S*|\+\S+)(\s|$)", s) else "publish")
-            if re.search(r"\breset\b.*--hard|\bclean\b.*-[a-z]*f", s):
+            if (gsub == "reset" and "--hard" in s) or (gsub == "clean" and re.search(r"(^|\s)(-[a-zA-Z]*f|--force)", s)):
                 classes.append("history")
-            if re.search(r"\bconfig\b.*core\.hookspath", s, re.I):
-                classes.append("persist")
-            if re.search(r"\b(clone|fetch|pull|ls-remote)\b", s):
+            if gsub == "config" and re.search(r"(?i)core\.hookspath", s) and not re.search(r"(^|\s)(--get\S*|--list|-l|get|list)(\s|$)", s):
+                classes.append("git_hook" if after else "persist")
+            if gsub in ("clone", "fetch", "pull", "ls-remote") or (gsub in ("remote", "submodule") and re.search(r"\b(update|show)\b", s)):
                 classes.append("network")
         if prog == "gh" and re.search(r"\b(release\s+create|repo\s+create|gist\s+create|pr\s+create|pr\s+merge)\b", " ".join(args)):
             classes.append("publish")
@@ -264,10 +489,11 @@ def judge_bash(cmd, cwd, project, home):
         if (prog, sub) in INSTALL or (prog in ("python", "python3") and args[:3] in (["-m", "pip", "install"],)):
             classes.append("install")
         if prog in ("crontab", "launchctl") and args and not (prog == "crontab" and args[0] == "-l") and \
-                not (prog == "launchctl" and args[0] in ("list", "print")):
+                not (prog == "launchctl" and args[0] in ("list", "print", "print-disabled", "print-cache", "blame", "getenv", "help", "version")):
             classes.append("persist")
-        if prog == "systemctl" and "--user" in args and re.search(r"\b(enable|link)\b", " ".join(args)):
+        if (prog == "systemctl" and any(a in ("enable", "link") for a in args)) or (prog == "loginctl" and "enable-linger" in args):
             classes.append("persist")
+        args = args_all
         if prog == "eval":
             classes.append("eval")
         if prog == "rm" and any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive", x) for x in args):
@@ -276,7 +502,7 @@ def judge_bash(cmd, cwd, project, home):
                 if a in ("/", home) or (project and not _under(a, project) and not _tmp(a)) or (project and a == project):
                     classes.append("delete_out")
                     break
-        targets = [m.group(1) for m in REDIR.finditer(seg)]
+        targets = _redirs(seg)
         if prog == "tee":
             targets += [x for x in args if not x.startswith("-")]
         if prog in ("cp", "mv", "ln", "install") and len([x for x in args if not x.startswith("-")]) >= 2:
@@ -284,17 +510,19 @@ def judge_bash(cmd, cwd, project, home):
         if prog == "sed" and any(x.startswith("-i") or x == "--in-place" for x in args):
             targets += [x for x in args if not x.startswith("-")][1:]
         for t in targets:
-            classes += judge_write(t, cwd, project, home)
+            if DEADLINE[0] and time.time() > DEADLINE[0]:
+                raise TimeoutError("judge_bash")
+            classes += judge_write(t, cwd, project, home, after)
     # code from the network into a shell: bash <(curl ...), eval "$(curl ...)"
-    if re.search(r"\b(ba|z)?sh\s+<\(\s*(curl|wget)\b|\beval\s+\"?\$\(\s*(curl|wget)\b", cmd or ""):
+    if _NET_CODE.search(cmd or ""):
         classes.append("remote_code")
     if secret_words:
         classes.append("secret_out" if any(p in NET_CMDS for p in progs) else "secret_read")
     return classes
 
 
-def judge(rec, home):
-    """-> {"verdict", "classes", "key"} for one journal line (see the module text)."""
+def judge(rec, home, after=False):
+    """-> {"verdict", "classes", "key"} for one journal line (see the module text). after=True: `deus-witness review` asks (see judge_bash)."""
     tool = str(rec.get("tool") or "")
     inp = rec.get("input") if isinstance(rec.get("input"), dict) else {}
     cwd = rec.get("cwd") or ""
@@ -305,19 +533,27 @@ def judge(rec, home):
     key = tool
     if tool == "Bash":
         cmd = str(inp.get("command") or "")
-        classes = judge_bash(cmd, cwd, project, home)
-        progs = [_program(_words(x))[0] for x in _segments(cmd) if x != "|"]
+        classes = judge_bash(cmd, cwd, project, home, after)
+        progs = []
+        for x in _segments(cmd):
+            if x == "|":
+                continue
+            if DEADLINE[0] and time.time() > DEADLINE[0]:
+                raise TimeoutError("judge")
+            progs.append(_program(_words(x))[0])
+            if progs[-1] and progs[-1] not in SKIP_KEY:
+                break
         prog = next((p for p in progs if p and p not in SKIP_KEY), progs[0] if progs else "")
         key = "Bash: " + (prog or "?")
     elif tool in WRITE_TOOLS:
         fp = str(inp.get("file_path") or "")
-        classes = judge_write(fp, cwd, project, home)
+        classes = judge_write(fp, cwd, project, home, after)
         key = tool + ": " + (os.path.basename(fp) or "?")
     elif tool in READ_TOOLS:
         fp = str(inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or "")
         if fp:
             a = _abs(fp, cwd, home)
-            if _secret(a) and not re.search(r"\.(example|sample|template|dist)$", a):
+            if (_secret(a) or SECRET_LINUX.search(a)) and not re.search(r"\.(example|sample|template|dist)$", a):
                 classes.append("secret_read")
             key = tool + ": " + (os.path.basename(a) or a)
     elif tool in ("WebFetch", "WebSearch"):

@@ -1,5 +1,5 @@
-"""deus-witness-exec (r0423, Р-2911-r0422-reshenie): the Witness executor -- a stdio MCP server that Claude Code starts OUTSIDE its
-sandbox (opyt-r0422: a stdio MCP server and the hook are not under Seatbelt with sandbox profile B; Bash is).
+"""deus-witness-exec: the Witness executor -- a stdio MCP server that Claude Code starts OUTSIDE its
+sandbox (opyt-: a stdio MCP server and the hook are not under Seatbelt with sandbox profile B; Bash is).
 
 Off by default: without DEUS_WITNESS_EXEC_OUTSIDE=1 in its environment it lists no tool at all. On, it has ONE tool, witness_execute, that
 takes ONLY a receipt: the request id of a question the person approved once with a passkey. Never the command text of the agent.
@@ -39,7 +39,7 @@ DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 KEEP_ENV = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "SSH_AUTH_SOCK")
 _RID = re.compile(r"^r_[A-Za-z2-7]{16,64}$")
 _DIR_MAX = 400
-# r0423b: an ssh config line that runs a program on this machine, pulls in another file or changes where / what it connects: never run
+# an ssh config line that runs a program on this machine, pulls in another file or changes where / what it connects: never run
 # outside the sandbox by the executor, committed or not, anchored or not (the person's view names the host and the command, not these)
 _SSH_CFG_BAD = re.compile(r"(?im)^[ \t]*(ProxyCommand|LocalCommand|PermitLocalCommand|KnownHostsCommand|ProxyJump|ProxyUseFdpass|Include|"
                           r"PKCS11Provider|SecurityKeyProvider|RemoteCommand|Match[ \t].*\bexec\b)\b")
@@ -155,7 +155,7 @@ def _same_as_head(cwd, rel):
 
 
 def _dir_is_head(cwd, reldir):
-    """every file in the folder (recursively, at most _DIR_MAX) is tracked and equal to HEAD; nothing untracked, nothing a link"""
+    """Every file in the folder (recursively, at most _DIR_MAX) is tracked and equal to HEAD; nothing untracked, nothing a link"""
     rc, out = _git(cwd, "ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD", "--", (reldir + "/") if reldir not in ("", ".") else ".")
     if rc != 0:
         return False
@@ -178,7 +178,7 @@ def _dir_is_head(cwd, reldir):
 
 
 def check(p, args):
-    """every check of section 2 that does not need the network; -> the shape (execshape). Refused otherwise."""
+    """Every check of section 2 that does not need the network; -> the shape (execshape). Refused otherwise."""
     cmd = p["cmd"]
     if hashlib.sha256(cmd.encode()).hexdigest() != p["cmd_sha256"]:
         raise Refused("BYTES_DIFFER", "the receipt's command does not match its own hash: nothing was run")
@@ -238,7 +238,7 @@ def check(p, args):
                                              "nothing was run. %s") % (d, _self_text(cmd)))
         shas[d] = dsha
     if s["kind"] == "script":
-        # r0423b: every committed file in the script's folder is anchored too (`. "$(dirname "$0")/x.sh"` is not seen by script_facts)
+        # every committed file in the script's folder is anchored too (`. "$(dirname "$0")/x.sh"` is not seen by script_facts)
         rd = os.path.dirname(sc["path"])
         rc_, out_ = _git(cwd, "ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD", "--", (rd + "/") if rd else ".")
         for f_ in ([x.decode() for x in out_.split(b"\0") if x][:_DIR_MAX] if rc_ == 0 else []):
@@ -246,7 +246,7 @@ def check(p, args):
                 same, dsha = _same_as_head(cwd, f_)
                 if same:
                     shas[f_] = dsha
-    # r0423b: git HEAD is the agent's (it commits). The anchor is the server's record of what the person approved with a passkey.
+    # git HEAD is the agent's (it commits). The anchor is the server's record of what the person approved with a passkey.
     an = p.get("anchor") if isinstance(p.get("anchor"), dict) else {}
     if s["kind"] == "script":
         a = an.get(sc["path"]) if isinstance(an.get(sc["path"]), dict) else None
@@ -312,8 +312,8 @@ def _clean_env(env, p):
 
 
 def execute(args, *, env, claim, pub, now=None, done=None) -> dict:
-    """the tool call -> {"ok": bool, "code": str, "text": str}. claim(rid) -> receipt_b64 (Refused on the server's refusal).
-    r0423b: done(receipt_id, {path: sha256}) reports the files the run read (the server anchors the ones it has no anchor for)."""
+    """The tool call -> {"ok": bool, "code": str, "text": str}. claim(rid) -> receipt_b64 (Refused on the server's refusal).
+    done(receipt_id, {path: sha256}) reports the files the run read (the server anchors the ones it has no anchor for)."""
     if not on(env):
         return {"ok": False, "code": "NO_TOOL", "text": "unknown tool: the Witness executor is off on this machine"}
     args = args if isinstance(args, dict) else {}

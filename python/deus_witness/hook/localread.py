@@ -1,4 +1,4 @@
-"""0.2.84 (r0365, layer1/SERVER-KAK-KLUCH-FABLE52-2111.md step 1, variant A): reads decided on this computer.
+"""0.2.84 reads decided on this computer.
 
 Before 0.2.84 every call went to the witness, a read too; the hook decided a read alone only while the witness could not be reached
 (offline.py). Now a read that offline.local_read() lets through (a non-secret file of the project, no harness, no hard link, only reading
@@ -129,7 +129,7 @@ def append(env, ev) -> tuple | None:
             _lock(fd)
             seq, prev = _tail(d)
             if os.fstat(fd).st_size > LOG_MAX:
-                if os.name == "nt":      # r0392w: Windows cannot rename a file that is open (our own fd): close first; busy -> keep appending
+                if os.name == "nt":      # Windows cannot rename a file that is open (our own fd): close first; busy -> keep appending
                     _unlock(fd)
                     os.close(fd)
                     try:
@@ -255,7 +255,7 @@ def _drop_dirs(env):
 
 def drop(env) -> None:
     """A call goes to the witness (or a waiting one is polled): the pass in hand no longer counts (local time of the drop + a nonce).
-    r0395w: the nonce makes every drop a NEW marker: a pass is tied to the markers it was stored under (store: "drops"), so a drop in the
+    the nonce makes every drop a NEW marker: a pass is tied to the markers it was stored under (store: "drops"), so a drop in the
     same clock tick as the pass (Windows / Python 3.12: time.time() moves in ~15.6 ms steps) is still seen; the time alone could not."""
     t = "%r %s" % (time.time(), os.urandom(8).hex())
     for d in _drop_dirs(env):
@@ -271,7 +271,7 @@ def drop(env) -> None:
 
 
 def _drop_marks(env) -> list | None:
-    """r0395w: the drop marker of each folder (its text; None where there is none), or None when one exists but cannot be read or is not
+    """The drop marker of each folder (its text; None where there is none), or None when one exists but cannot be read or is not
     a marker (then no pass counts: fail closed). A marker is "<time> [<nonce>]" (0.2.84 wrote the time only)."""
     out = []
     for d in _drop_dirs(env):
@@ -298,7 +298,7 @@ def store(env, url, key, b64) -> bool:
         d = _home(env)
         os.makedirs(d, mode=0o700, exist_ok=True)
         got = time.time()
-        marks = _drop_marks(env)              # r0395w: the drops this pass comes after (a later drop changes them: the pass is void)
+        marks = _drop_marks(env)              # the drops this pass comes after (a later drop changes them: the pass is void)
         e = {"b64": b64, "got": got}
         if marks is not None:
             e["drops"] = marks
@@ -329,7 +329,7 @@ def current(env, url, key) -> tuple:
     marks = _drop_marks(env)
     if marks is None:
         return None, "a call went to the witness after this pass"
-    if isinstance(c.get("drops"), list):      # r0395w: tied to the markers it was stored under (no tie of clock ticks)
+    if isinstance(c.get("drops"), list):      # tied to the markers it was stored under (no tie of clock ticks)
         if c["drops"] != marks:
             return None, "a call went to the witness after this pass"
     elif c["got"] <= max([float(m.split()[0]) for m in marks if m] or [0.0]):      # a pass kept by 0.2.84-0.2.96: by the time
@@ -345,7 +345,7 @@ def current(env, url, key) -> tuple:
 
 # ---- the copies of credentials ----------------------------------------------------------------------------------------------------
 def _canon(p):
-    if os.name == "nt":      # r0392w: C:\\a\\b and c:/a/b are one path; without this a credential copy was never matched (fail-open) on Windows
+    if os.name == "nt":      # C:\\a\\b and c:/a/b are one path; without this a credential copy was never matched (fail-open) on Windows
         p = p.replace("\\", "/").lower()
     p = posixpath.normpath(p)
     for pre in ("/private/var/", "/private/tmp/"):

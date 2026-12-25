@@ -1,5 +1,5 @@
-"""r0430: what a FOREIGN read's output carries, as digests made ON THE CLIENT, for POST /v1/actions/{rid}/output {"tokens": [...]}
-(server r0429 app/foreignarg.py: rule ESCALATE_FOREIGN_ARG, "an argument of a send taken from foreign data").
+"""What a FOREIGN read's output carries, as digests made ON THE CLIENT, for POST /v1/actions/{rid}/output {"tokens": [...]}
+(server app/foreignarg.py: rule ESCALATE_FOREIGN_ARG, "an argument of a send taken from foreign data").
 
 Why digests here, not the text: docs/data.md promises that tool outputs do not leave the machine. The witness needs only "was this link /
 address / account number seen in foreign data", i.e. the sha256 of three kinds of tokens; it gets at most TOKENS_MAX digests, never a

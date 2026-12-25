@@ -1,6 +1,6 @@
 """Links the client prints for people (sign-up, Agents page, quickstart): always on the witness this client is set up for.
 
-r0274 (open server trial 13.11): a self-hosted witness got https://witness.sipkigroup.com in every hint (quickstart, plugin install,
+(open server trial 13.11): a self-hosted witness got https://witness.sipkigroup.com in every hint (quickstart, plugin install,
 key help) - it sent the self-hoster to somebody else's service. The base is now the configured witness:
   the URL of the saved agent key (`deus-witness try`, agent-key.json), else DEUS_WITNESS_URL, else the default service -
 the same order the hook uses to choose where it sends the key (main.Settings, 0.2.32 K1). The open server serves the same pages
@@ -13,20 +13,20 @@ import os
 import re
 
 DEFAULT_URL = "https://witness.sipkigroup.com"     # the same value as client.DEFAULT_URL / trial.DEFAULT_URL (tests check)
-# r0288: the status page of the DEFAULT service, kept off its server (GitHub Actions + Pages of the open repository). Never shown for
+# the status page of the DEFAULT service, kept off its server (GitHub Actions + Pages of the open repository). Never shown for
 # another witness: a self-hoster names their own with DEUS_WITNESS_STATUS_URL (https only), or none is shown.
 DEFAULT_STATUS = "https://sipkigroup.github.io/witness-server/"
 _PLAIN = re.compile(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~\-/]*)?")
 
 
-# r0663f (live Windows 16.12): native Windows is not supported -- the witness takes POSIX paths only (every call was refused 400 while the
+# (live Windows 16.12): native Windows is not supported -- the witness takes POSIX paths only (every call was refused 400 while the
 # client said "is on"). One plain line wherever the person starts or uses Witness on win32; the hook stays fail-closed there.
 WINDOWS_TEXT = ("Deus Witness runs on macOS, Linux and Windows through WSL2. On Windows, open Ubuntu (WSL2) and run the install line there.")
 WINDOWS_TEXT_RU = ("Deus Witness работает на macOS, Linux и Windows через WSL2. На Windows откройте Ubuntu (WSL2) и выполните строку "
                    "установки там.")
 
 
-# r0665h (owner 17.12: "a Help button right in the product ... so they know they have support and get an answer right away"): the support bot
+# ("a Help button right in the product ... so they know they have support and get an answer right away"): the support bot
 # answers at once and reads screenshots; `help-<place>` tells it where the person got stuck (the bot knows: approve, trial, site, cli-start,
 # cli-error, cli-uninstall; anything else -> drugoe). The bot is the vendor's support, the same for every witness; it never needs the account.
 HELP_BOT = "https://t.me/DeusWitnessBot"
@@ -83,17 +83,17 @@ def signup(url=None) -> str:
 
 
 def data(url=None) -> str:
-    """r0487 (N01 08.12: the GitHub links were a dead end on the newcomer's path): the full list of what the hook sends, on the witness."""
+    """(N01 08.12: the GitHub links were a dead end on the newcomer's path): the full list of what the hook sends, on the witness."""
     return site(url) + "/dl/docs/data.html"
 
 
 def settings_unattended(url=None) -> str:
-    """r0487: the settings.unattended.json template, served by the witness (was a GitHub link)."""
+    """The settings.unattended.json template, served by the witness (was a GitHub link)."""
     return site(url) + "/dl/settings.unattended.json"
 
 
 def status(url=None, env=None):
-    """r0288: the status page for the witness at `url` (None = none known). DEUS_WITNESS_STATUS_URL (a plain https URL) wins; the default
+    """The status page for the witness at `url` (None = none known). DEUS_WITNESS_STATUS_URL (a plain https URL) wins; the default
     service has DEFAULT_STATUS; any other witness has none (its operator did not tell us one, and ours would be about somebody else)."""
     e = os.environ if env is None else env
     v = (e.get("DEUS_WITNESS_STATUS_URL") or "").strip().rstrip("/")

@@ -1,4 +1,4 @@
-"""0.2.81 (r0353, poligon-lyudi/drugie-agenty/OTCHET-2026-11-19.md): the same hook for other coding agents than Claude Code.
+"""0.2.81: the same hook for other coding agents than Claude Code.
 
 Measured 18-19.11 (L2, each agent's OFFICIAL interception, probe "create probe.txt"):
   - Goose 1.60: the Claude Code answer (`hookSpecificOutput.permissionDecision: deny`, exit 0) is IGNORED -- the file was created. Goose
@@ -6,7 +6,7 @@ Measured 18-19.11 (L2, each agent's OFFICIAL interception, probe "create probe.t
   - OpenHands 1.16 (SDK 1.21): blocks on exit 2 or a top-level `{"decision": "deny"}`; `hookSpecificOutput` is not read; an error or a
     timeout of the hook = the call runs.
   - Codex CLI 0.170: understands the Claude Code answer (deny blocks); a hook that crashes (exit 1) or is not trusted = the call runs.
-    r0538 (live 09.12, fake model, L2): from Codex 0.173 a PreToolUse hook with `onFailure = "block"` (camelCase; `on_failure` is
+    (live 09.12, fake model, L2): from Codex 0.173 a PreToolUse hook with `onFailure = "block"` (camelCase; `on_failure` is
     ignored) blocks the call when the hook fails; 0.172 and older drop the key silently. Trust in /hooks is still needed.
     Its file edits may come as the tool `apply_patch` (or a shell line `apply_patch <<EOF`): judged as the writes they are.
 
@@ -142,7 +142,7 @@ def normalize(ev, agent, env=None):
         name = ev.get("hook_event_name")
         cwd = ev.get("cwd") or os.getcwd()
     if agent == "codex":
-        upd["DEUS_WITNESS_AGENT"] = "codex"           # r0427: the hook's facts say how Codex's sandbox is set (codexbox)
+        upd["DEUS_WITNESS_AGENT"] = "codex"           # the hook's facts say how Codex's sandbox is set (codexbox)
     if not e.get("CLAUDE_PROJECT_DIR") and "CLAUDE_PROJECT_DIR" not in upd and agent in ("goose", "codex"):
         upd["CLAUDE_PROJECT_DIR"] = cwd
     if name not in (None, "PreToolUse"):
@@ -183,7 +183,7 @@ def normalize(ev, agent, env=None):
 
 
 def combine(results):
-    """the answers for the parts of one call -> one answer: the first deny, else the first ask, else the first allow, else None"""
+    """The answers for the parts of one call -> one answer: the first deny, else the first ask, else the first allow, else None"""
     rs = [r for r in results if isinstance(r, dict)]
     for want in ("deny", "ask", "defer", "allow"):
         for r in rs:
@@ -196,7 +196,7 @@ def _decision(r):
     h = (r or {}).get("hookSpecificOutput") or {} if isinstance(r, dict) else {}
     why = h.get("permissionDecisionReason") or (r or {}).get("systemMessage") or ""
     if h.get("permissionDecision") in ("deny", "ask", "defer") and isinstance(h.get("additionalContext"), str) and h["additionalContext"]:
-        why = (why + " " + h["additionalContext"]).strip()   # r0470: the model's part of a Claude Code answer, for an agent without it
+        why = (why + " " + h["additionalContext"]).strip()   # the model's part of a Claude Code answer, for an agent without it
     return h.get("permissionDecision"), why
 
 
@@ -207,7 +207,7 @@ def render(r, agent):
     d, why = _decision(r)
     if agent == "codex":
         if d == "deny" and why != (r["hookSpecificOutput"].get("permissionDecisionReason") or ""):
-            r = dict(r, hookSpecificOutput=dict(r["hookSpecificOutput"], permissionDecisionReason=why))     # r0470: one text for Codex
+            r = dict(r, hookSpecificOutput=dict(r["hookSpecificOutput"], permissionDecisionReason=why))     # one text for Codex
         if d in ("ask", "defer"):
             # Codex has no question of its own here: a question of the witness is a block until the person answers in Witness
             h = dict(r["hookSpecificOutput"], permissionDecision="deny",
@@ -248,7 +248,7 @@ def _read(p):
         return None
 
 
-CODEX_MIN_ONFAILURE = (0, 173, 0)       # r0538: first Codex measured to honour onFailure = "block" (0.172.0: dropped; live 09.12)
+CODEX_MIN_ONFAILURE = (0, 173, 0)       # first Codex measured to honour onFailure = "block" (0.172.0: dropped; live 09.12)
 
 
 def codex_version(env=None):
@@ -268,7 +268,7 @@ def codex_version(env=None):
 
 
 def _codex_onfailure_block(t, p):
-    """does every PreToolUse hook naming deus-witness-hook in this Codex file carry onFailure = "block" (camelCase)?"""
+    """Does every PreToolUse hook naming deus-witness-hook in this Codex file carry onFailure = "block" (camelCase)?"""
     if p.endswith(".json"):
         try:
             d = json.loads(t)
@@ -276,7 +276,7 @@ def _codex_onfailure_block(t, p):
             return bool(hs) and all(h.get("onFailure") == "block" for h in hs)
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
-    # r0571 (r0538): TOML -- each [[...hooks]] entry on its own; onFailure counts only inside the entry that names deus-witness-hook
+    # TOML -- each [[...hooks]] entry on its own; onFailure counts only inside the entry that names deus-witness-hook
     ent, cur = [], None
     for ln in t.splitlines():
         if re.match(r"^\s*\[", ln):
@@ -298,7 +298,7 @@ def doctor_lines(home=None, codex_version=None, env=None):
     or a Codex older than 0.173). codex_version: (x, y, z), False = cannot tell, None = ask `codex --version`."""
     import glob
     from . import ulang
-    R = ulang.ru(env if env is not None else os.environ)      # r0545: the account's language, whole
+    R = ulang.ru(env if env is not None else os.environ)      # the account's language, whole
     h = home or os.path.expanduser("~")
     out = []
     for p in sorted(glob.glob(os.path.join(h, ".agents", "plugins", "*", "hooks", "hooks.json")) +
@@ -351,8 +351,8 @@ def doctor_lines(home=None, codex_version=None, env=None):
                           " Codex %s is older than 0.173: a crash of the hook does not block the command -- update Codex.")
                          % ".".join(str(x) for x in codex_version))
             out.append(line)
-    # r0360: a bare `deus-witness-hook` starts Python through its shebang, where PYTHONPATH / PYTHONHOME ... of the environment the agent
-    # gives its hooks decide which code runs (L2 21.11, Claude Code: a project's env ran its own "hook"). The isolated command does not.
+    # a bare `deus-witness-hook` starts Python through its shebang, where PYTHONPATH / PYTHONHOME ... of the environment the agent
+    # gives its hooks decide which code runs (seen live, Claude Code: a project's env ran its own "hook"). The isolated command does not.
     files = [p for p, _ in found]
     files += sorted(glob.glob(os.path.join(h, ".agents", "plugins", "*", "hooks", "hooks.json")) +
                     glob.glob(os.path.join(h, ".config", "goose", "*.json")) + glob.glob(os.path.join(h, ".config", "goose", "*.yaml")))
@@ -369,9 +369,9 @@ def doctor_lines(home=None, codex_version=None, env=None):
     return out
 
 
-# ---------------------------------------------------------------- Codex: the hook files and the session-start reminder (0.2.82, r0355)
+# ---------------------------------------------------------------- Codex: the hook files and the session-start reminder (0.2.82)
 def codex_files(home=None, cwd=None, env=None):
-    """the files Codex reads hooks from (Codex docs, "Hooks": /etc/codex/hooks.json, $CODEX_HOME/hooks.json, a trusted project's
+    """The files Codex reads hooks from (Codex docs, "Hooks": /etc/codex/hooks.json, $CODEX_HOME/hooks.json, a trusted project's
     .codex/hooks.json; hooks also inline under [hooks] in config.toml), those that exist"""
     e = os.environ if env is None else env
     h = home or os.path.expanduser("~")
@@ -439,7 +439,7 @@ def codex_session_line(home=None, cwd=None, env=None):
     real; with no PreToolUse entry at all it says that nothing is checked."""
     found = codex_hooks(home, cwd, env)
     from . import ulang
-    if ulang.ru(env if env is not None else os.environ):      # r0545
+    if ulang.ru(env if env is not None else os.environ):
         if not any("PreToolUse" in k for _, k in found):
             return ("DEUS WITNESS: Codex в этой сессии не отправляет свои вызовы инструментов в Witness -- ни один хук PreToolUse не запускает "
                     "deus-witness-hook. Добавьте его (`deus-witness-hook --agent codex`) и доверьте в /hooks.")

@@ -1,11 +1,11 @@
-"""deus-witness start: the newcomer's one command (A1 "one touch", duel 18.12). Run by the one line in any terminal, in any folder:
+"""deus-witness start: the newcomer's one command ("one touch"). Run by the one line in any terminal, in any folder:
 
   deus-witness start [--url URL] [--project DIR] [--wait SECONDS]
 
 It does, in this order, saying one line per step:
   1. adds the Witness plugin to Claude Code for your user (`claude plugin marketplace add sipkigroup/witness`, `claude plugin install
      deus-witness@sipkigroup`), unless the plugin is already there: it works in every project, no folder is opened or trusted; an
-     installed plugin OLDER than this line is updated (`claude plugin marketplace update`, `claude plugin update`; r0673), a newer one
+     installed plugin OLDER than this line is updated (`claude plugin marketplace update`, `claude plugin update`), a newer one
      is left as it is;
   2. makes your account (as `deus-witness try`) with the rules for the project folder (the current one; from the home folder, web/go
      passes the folder where Claude Code ran last, or else ~/witness-trial it made) and opens the page in your browser;
@@ -48,8 +48,8 @@ MIN_CLAUDE = (2, 1, 295)
 ONE_LINE = '/bin/bash -c "$(curl -fsSL https://witness.sipkigroup.com/go)"'   # what the home page, go and the hook all name
 CONNECTED = ("Witness is connected. Open Claude Code and work as usual: a risky step waits for your %s on the page. "
              "The page shows Installed, Connected, then Active after the first step of Claude Code goes through Witness.")
-# r0670r (walk-through 18.12, L2): pasted in the home folder, the person is still in ~ when the line ends; "Open Claude Code" there opens it in
-# ~, which the rules do not cover. B+ (Fable 18.12): with a terminal, start opens Claude Code in the folder itself (STARTING_IN); without
+# (walk-through 18.12, L2): pasted in the home folder, the person is still in ~ when the line ends; "Open Claude Code" there opens it in
+# ~, which the rules do not cover. B+: with a terminal, start opens Claude Code in the folder itself (STARTING_IN); without
 # one, this line names the folder.
 CONNECTED_IN = ("Witness is connected for %s. Open Claude Code there (%s, then claude) and work as usual: a risky step waits for your %s on "
                 "the page. The page shows Installed, Connected, then Active after the first step of Claude Code goes through Witness.")
@@ -59,12 +59,16 @@ NO_PROJECT = ("Witness is added to Claude Code. To connect it, open Claude Code 
               "then paste the same line again: it finds that folder by itself.")
 SANDBOX_KEPT_OFF = "4/4 Sandbox: left off, because you switched it off in Claude Code's settings yourself (Witness will ask more often)."
 SANDBOX_MANAGED = "4/4 Sandbox: not changed, your organization manages Claude Code's settings on this computer."
-# r0671c: the signed rules do not ask for the sandbox (mandate.strict is not true): they were signed on a page that does not offer it -- the
+# the signed rules do not ask for the sandbox (mandate.strict is not true): they were signed on a page that does not offer it -- the
 # rules page (mandate.html) has no sandbox field, and the trial page shows the sandbox line only where it runs (?os= of the client, or a Mac
-# browser for an older client). There is no box to tick any more (A1), so "not ticked" was not true.
+# browser for an older client). There is no box to tick any more , so "not ticked" was not true.
 SANDBOX_NOT_SIGNED = ("4/4 Sandbox: off. The rules signed for this folder do not turn it on (the page they were signed on does not offer it), "
                       "so Witness will ask more often. To turn it on: uvx --from deus-witness deus-witness-hook --setup-strict")
-NOT_READY = 3     # r0669b: Linux / WSL2, the sandbox ticked on the page needs a one-time sudo step first (the lines are printed)
+# said BEFORE the first change, not found out afterwards on the trial page
+SETTINGS_NOTE = ("Before anything changes: this sets up Claude Code for your user, in every project (~/.claude/settings.json): it adds the "
+                 "Witness plugin, whose hook runs in every project, and turns on Claude Code's own sandbox when your signed rules include it "
+                 "(a backup of the file first). To undo all of it: uvx deus-witness uninstall")
+NOT_READY = 3     # Linux / WSL2, the sandbox ticked on the page needs a one-time sudo step first (the lines are printed)
 
 
 def _say(out, s):
@@ -104,7 +108,7 @@ def _vt(v):
 
 
 def plugin_versions(env) -> list:
-    """r0673: the versions of Deus Witness plugin installs as Claude Code recorded them (2.1.353, checked 21.12): installed_plugins.json
+    """The versions of Deus Witness plugin installs as Claude Code recorded them (2.1.353, checked 21.12): installed_plugins.json
     {"plugins": {"deus-witness@<mkt>": [{"scope", "installPath", "version"}]}}; the install's .claude-plugin/plugin.json when "version" is
     missing. -> [(scope, version)], versions as strings; [] when none is recorded (a settings.json hook, or nothing). Never raises."""
     from .hook import failsafe
@@ -133,7 +137,7 @@ def plugin_versions(env) -> list:
 
 
 def update_plugin(claude, env, run=subprocess.run, cwd=None) -> str:
-    """r0673 (owner's pass 20.12: the window kept the plugin 0.2.118, so the client 0.2.118 it pins, while the line was 0.2.120): bring an
+    """(the window kept the plugin 0.2.118, so the client 0.2.118 it pins, while the line was 0.2.120): bring an
     OLDER installed plugin up to this client's version; never downgrade a newer one. `claude plugin install` on an installed plugin does
     not update it (2.1.353, 21.12); `claude plugin marketplace update <mkt>` refreshes the catalog, `claude plugin update <id> -s <scope>`
     re-records the install (both rc 0, non-interactive, same check). -> the text after "1/4 Witness plugin: "."""
@@ -167,7 +171,7 @@ def update_plugin(claude, env, run=subprocess.run, cwd=None) -> str:
 
 
 def status(env, transport=None, project=None):
-    """-> the JSON of GET /v1/trial/status for the saved key, or None. r0651: `project` = the folder start runs for (its rules must
+    """-> the JSON of GET /v1/trial/status for the saved key, or None. `project` = the folder start runs for (its rules must
     cover it), else the folder the key was made for."""
     k = trial.load_key(env)
     if not k or not isinstance(k.get("key"), str):
@@ -184,9 +188,9 @@ def status(env, transport=None, project=None):
 
 
 def ready(st) -> bool:
-    """claimed, the rules signed and in force, and (r0651, VYKHOD-DIKTATOR T-3) covering this folder: the line pasted in a SECOND project
+    """claimed, the rules signed and in force, and (VYKHOD-DIKTATOR T-3) covering this folder: the line pasted in a SECOND project
     folder said "Done" and started Claude Code, and every write there was refused (RESOURCE). Now it opens the rules page for that folder
-    (trial.run, r0637) and waits for the one touch."""
+    (trial.run) and waits for the one touch."""
     m = st.get("mandate") if isinstance(st, dict) else None
     return bool(isinstance(st, dict) and st.get("claimed") is True and isinstance(m, dict) and m.get("active") is True
                 and m.get("covers") is not False)
@@ -205,7 +209,7 @@ def wait_ready(env, out, wait_s, transport=None, sleep=time.sleep, clock=time.ti
 
 FIRST_RUN = ("Claude Code has not finished its first start on this computer yet. Type claude and press Enter, finish its first screens "
              "(sign-in or API key), type /exit, then paste the same line again (your account and rules are kept).")
-# r0670b (L3 18.12, Claude Code 2.1.352, signed in): `claude "<prompt>"` in a new folder shows only the trust screen ("No, exit" first);
+# (seen live, Claude Code 2.1.352, signed in): `claude "<prompt>"` in a new folder shows only the trust screen ("No, exit" first);
 # after "Yes, I trust this folder" the prompt is NOT lost: it is sent and answered. So an untrusted folder no longer stops start.
 TRUST_LINE = 'Claude Code may ask whether to trust this folder: choose "Yes, I trust this folder" (arrow up, then Enter).'
 MOVED = "DEUS_WITNESS_MOVED"     # set to 1 by web/go when it left the home folder for another one: then no "here" / "this folder"
@@ -217,7 +221,7 @@ NOT_SIGNED = ("Claude Code is still not signed in. Run   claude auth login   (or
 
 
 def signed_in(claude, env, run=subprocess.run):
-    """r0670f (owner's live pass 18.12: `claude "/deus-witness:first"` answered "Not logged in · Please run /login", and the person did
+    """(`claude "/deus-witness:first"` answered "Not logged in · Please run /login", and the person did
     not know to type /deus-witness:first after /login). `claude auth status` (Claude Code 2.1.352, checked 18.12): prints JSON with
     "loggedIn"; rc 0 when signed in (also with ANTHROPIC_API_KEY set: "API key: ANTHROPIC_API_KEY", rc 0), rc 1 + "loggedIn": false
     under a fresh HOME. True / False; None when the answer cannot be read (an older Claude Code, a timeout): then start goes on as before."""
@@ -261,7 +265,7 @@ def _state(env):
 
 
 def onboarding_done(env) -> bool:
-    """r0663c (L3 Ubuntu 16.12): Claude Code's own first screens (text style, sign-in / API key) came up over the trial question start
+    """(L3 Ubuntu 16.12): Claude Code's own first screens (text style, sign-in / API key) came up over the trial question start
     launched; the Enter meant for the question closed Claude Code. True when Claude Code's state file (~/.claude.json, or
     $CLAUDE_CONFIG_DIR/.claude.json) says hasCompletedOnboarding and, with ANTHROPIC_API_KEY set, that key was answered already.
     Unreadable / absent / another shape: False (one line, no launch)."""
@@ -270,7 +274,7 @@ def onboarding_done(env) -> bool:
         return False
     k = env.get("ANTHROPIC_API_KEY")
     if isinstance(k, str) and len(k) >= 20:
-        # L3 16.12: a key in the environment that Claude Code has not been asked about yet brings "Detected a custom API key ... Do you want
+        # seen live: a key in the environment that Claude Code has not been asked about yet brings "Detected a custom API key ... Do you want
         # to use this API key?" ("No (recommended)" first), also after the onboarding; the answer is kept as the key's last 20 characters
         # in customApiKeyResponses.approved / .rejected (checked on the VM: the stored entry == key[-20:]). Only compared, never printed.
         r = d.get("customApiKeyResponses")
@@ -280,7 +284,7 @@ def onboarding_done(env) -> bool:
 
 
 def trusted(env, proj) -> bool:
-    """The trust dialog accepted for this folder or a folder above it (L3 16.12, Claude Code 2.1.351: a subfolder of a trusted folder
+    """The trust dialog accepted for this folder or a folder above it (seen live, Claude Code 2.1.351: a subfolder of a trusted folder
     opens with no dialog, a new folder shows it; declining or leaving it writes nothing)."""
     d = _state(env)
     ps = d.get("projects") if d else None
@@ -306,7 +310,7 @@ TRIAL_MARK = ".deus-witness-trial"    # web/go: the mark in the ~/witness-trial 
 
 
 def trust_trial_folder(env, proj) -> bool:
-    """B+ (walk-through 87, L3 2.1.352: the trust screen opens on "No, exit", a lone Enter closes Claude Code). Only for the folder web/go
+    """(seen live, 2.1.352: the trust screen opens on "No, exit", a lone Enter closes Claude Code). Only for the folder web/go
     made itself (~/witness-trial with its mark): record Claude Code's own "Yes, I trust this folder" (projects[<path>].hasTrustDialogAccepted
     in ~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json) -- the folder holds nothing but the mark. Atomic (a temp file in the same folder,
     then rename), everything else in the file and its mode kept. Unreadable / not a JSON object / not our folder: nothing written, False."""
@@ -356,7 +360,7 @@ def _tilde(p, env):
     return "~" + p[len(h):] if p == h or p.startswith(h + os.sep) else p
 
 
-# A1 (duel 18.12, "the sandbox box"): Claude Code's managed settings (an organization's). A "sandbox" key there wins over the user's file,
+# Claude Code's managed settings (an organization's). A "sandbox" key there wins over the user's file,
 # so the user's file is not touched and the person is told so. Paths: Claude Code's docs (settings, managed settings); a list for the tests.
 MANAGED_PATHS = ("/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json")
 
@@ -388,11 +392,11 @@ def sandbox_choice(env, managed=None) -> str | None:
 def sandbox_on(env, out, platform=None, problems=None) -> str:
     """Write Claude Code's strict sandbox now (the person ticked it on the page and signed it). -> 'on-now' | 'on' | why not.
     Leaves the hook's mark (strict-consent.json) so the hook does not do it again in the session.
-    r0663: Linux / WSL2 too -- strict.state / strict.setup run their own preflight (strict.linux_problems); problems: its test arguments."""
+    Linux / WSL2 too -- strict.state / strict.setup run their own preflight (strict.linux_problems); problems: its test arguments."""
     from .hook import strict
     plat = strict._platform(platform)
     if strict.refused(env):
-        return "refused"                              # r0656: the person turned it off (--undo-strict / uninstall): not again by itself
+        return "refused"                              # the person turned it off (--undo-strict / uninstall): not again by itself
     why = sandbox_choice(env)
     if why:
         return why                                    # A1: an organization's settings, or the person's own "enabled": false -- kept
@@ -423,7 +427,7 @@ def _in_uv_cache(path, env, realpath=os.path.realpath) -> bool:
 
 
 def own_env_off(env, prefix=None, base_prefix=None, realpath=os.path.realpath) -> dict:
-    """r0672c (robot 19.12, T1): the line runs under uvx, and uvx puts ITS environment's bin (~/.cache/uv/archive-v0/<id>/bin, with
+    """(robot 19.12, T1): the line runs under uvx, and uvx puts ITS environment's bin (~/.cache/uv/archive-v0/<id>/bin, with
     deus-witness-hook of the /go pin) first on PATH. Claude Code started from here inherited it, and the plugin's script takes the first
     `deus-witness-hook` on PATH over its own pin -> the newcomer's first screen was "plugin X runs client Y ... Fix: update both".
     Returns a copy of env for `claude`: this client's own environment's bin (sys.prefix/bin, every copy, as given or resolved) is taken
@@ -452,7 +456,7 @@ def own_env_off(env, prefix=None, base_prefix=None, realpath=os.path.realpath) -
 
 def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subprocess.run, execvp=None, isatty=None,
         sleep=time.sleep, clock=time.time, platform=None, problems=None) -> int:
-    """r0665h (owner 17.12): every run ends with one line naming the support bot -- help-cli-start when it went through, help-cli-error
+    """Every run ends with one line naming the support bot -- help-cli-start when it went through, help-cli-error
     when it stopped on a problem or was interrupted. Before Claude Code replaces this process (execvp) the line is printed first."""
     out = out or sys.stdout
     said = []
@@ -480,7 +484,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, runner=subpr
 
 
 def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock, platform, problems, _help) -> int:
-    e = own_env_off(os.environ if env is None else env)     # r0672c: uvx's own bin never reaches `claude`
+    e = own_env_off(os.environ if env is None else env)     # uvx's own bin never reaches `claude`
     ap = argparse.ArgumentParser(prog="deus-witness start", description=__doc__.split("\n\n")[0])
     ap.add_argument("--url", default=e.get("DEUS_WITNESS_URL") or trial.DEFAULT_URL)
     ap.add_argument("--project", default=os.getcwd(), help="project directory (default: current)")
@@ -490,23 +494,28 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     ap.add_argument("--internal", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--invite", default=None, help="an invitation code (from the ad or the message that brought you), if you have one")
     ap.add_argument("--cohort", default=None, help=argparse.SUPPRESS)
+    # where the person came from (`deus-witness review` prints `start --from review`): one fixed word, nothing review found
+    ap.add_argument("--from", dest="came_from", default=None, help="where you came from (review), if a command told you to add it")
     o = ap.parse_args(argv)
     for k in ("invite", "cohort"):
         v = getattr(o, k)
         if v is not None and not trial.COHORT_RX.fullmatch(v):
             _say(out, "--%s takes letters, digits, _ and - (up to 64). Nothing changed." % k)
             return 2
+    if o.came_from is not None and o.came_from not in trial.FROM_PLACES:
+        _say(out, "--from takes one of: %s. Nothing changed." % ", ".join(trial.FROM_PLACES))
+        return 2
     from . import links
-    if links.native_windows(platform):                # r0663f (live Windows 16.12): nothing is made for a platform the witness cannot judge
+    if links.native_windows(platform):                # (live Windows 16.12): nothing is made for a platform the witness cannot judge
         _say(out, links.WINDOWS_TEXT + " Nothing changed.")
         return 2
     proj = os.path.realpath(o.project)
-    where = _tilde(proj, e) if e.get(MOVED) == "1" else "this folder"   # r0670b: web/go moved here; the person's terminal did not
+    where = _tilde(proj, e) if e.get(MOVED) == "1" else "this folder"   # web/go moved here; the person's terminal did not
     from .hook import strict
-    plat = strict._platform(platform)                  # r0663: darwin | linux | wsl2 | wsl1 | sys.platform (sandbox_fact.os_kind)
+    plat = strict._platform(platform)                  # darwin | linux | wsl2 | wsl1 | sys.platform (sandbox_fact.os_kind)
     claude = shutil.which("claude", path=e.get("PATH"))
     if claude:
-        claude = os.path.abspath(claude)              # r0672c: exec'd after chdir(proj); a relative PATH entry must not move it
+        claude = os.path.abspath(claude)              # exec'd after chdir(proj); a relative PATH entry must not move it
     if not claude:
         _say(out, "Claude Code is not installed (no `claude` on PATH). Install it (https://docs.claude.com/en/docs/claude-code/setup), "
                   "then run the same line again.")
@@ -515,11 +524,12 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     if v is not None and v < MIN_CLAUDE:
         _say(out, "Claude Code %s is too old for Witness (needs 2.1.295+): run `claude update`, then the same line again." % ".".join(map(str, v)))
         return 2
+    _say(out, SETTINGS_NOTE)
     # 1. the plugin
     from .hook.form import refuse_reason
     no_project = refuse_reason(proj, e.get("HOME")) is not None    # A1: pasted in ~ with no folder Claude Code knows: no folder is made
     if trial.hook_installed(proj, e) is True:
-        _say(out, "1/4 Witness plugin: " + update_plugin(claude, e, runner, proj))   # r0673: an older plugin is brought up
+        _say(out, "1/4 Witness plugin: " + update_plugin(claude, e, runner, proj))   # an older plugin is brought up
     else:
         if not add_plugin(claude, e, out, runner):
             return 1
@@ -533,8 +543,9 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         _say(out, "    By continuing you agree to the Terms and Privacy: %s/terms.html, %s/privacy.html" % (o.url.rstrip("/"), o.url.rstrip("/")))
         buf = io.StringIO()
         targs = ["--project", proj, "--url", o.url] + (["--internal"] if o.internal else []) + \
-            sum((["--" + k, getattr(o, k)] for k in ("invite", "cohort") if getattr(o, k)), [])
-        opened = []                                   # r0669b: "a page opened" only when the browser said it did
+            sum((["--" + k, getattr(o, k)] for k in ("invite", "cohort") if getattr(o, k)), []) + \
+            (["--from", o.came_from] if o.came_from else [])
+        opened = []                                   # "a page opened" only when the browser said it did
 
         def _open(u, new=0):
             import webbrowser
@@ -546,7 +557,7 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         if rc not in (0, 2) or (rc == 2 and trial.load_key(e) is None):
             _say(out, text.rstrip())
             return rc
-        if "Next: sign new rules" in text or "Next: open " in text:    # r0637: expired rules / another folder: the rules page opened
+        if "Next: sign new rules" in text or "Next: open " in text:    # expired rules / another folder: the rules page opened
             _say(out, text.rstrip())
         how = trial.passkey_how(plat)
         if opened and opened[-1]:
@@ -569,11 +580,11 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
     m = st.get("mandate") or {}
     why = None
     if m.get("strict") is True and plat in ("darwin",) + strict.LINUX_FAMILY:
-        res = sandbox_on(dict(e, CLAUDE_PROJECT_DIR=proj), out, plat, problems)   # r0651b (R0651-ATAKA N2): the project's .env is closed too
-        if res == "not-ready":                        # r0663: Linux / WSL2 -- the same preflight --setup-strict runs, in its own words
+        res = sandbox_on(dict(e, CLAUDE_PROJECT_DIR=proj), out, plat, problems)   # the project's .env is closed too
+        if res == "not-ready":                        # Linux / WSL2 -- the same preflight --setup-strict runs, in its own words
             fix = []
             why = strict.linux_problems(plat, cmds=fix, **(problems or {}))
-            if why and fix:                           # r0669b (clean Ubuntu 24.04, 17.12): a known fix -> stop BEFORE Claude Code covers it
+            if why and fix:                           # (clean Ubuntu 24.04, 17.12): a known fix -> stop BEFORE Claude Code covers it
                 _say(out, ("4/4 Sandbox: this machine is not ready for it yet, so Claude Code is not started now. " if o.launch else
                            "4/4 Sandbox: this machine is not ready for it yet. ") + why[0])
                 for w in why[1:]:
@@ -601,12 +612,12 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
                 _say(out, "    " + w)
         else:
             _say(out, "4/4 Sandbox: could not be turned on here (%s); Witness will ask more often." % res)
-    elif m.get("strict") is True or plat not in ("darwin",) + strict.LINUX_FAMILY:   # r0671c: no sandbox here, whatever was signed
+    elif m.get("strict") is True or plat not in ("darwin",) + strict.LINUX_FAMILY:   # no sandbox here, whatever was signed
         _say(out, "4/4 Sandbox: off. " + (strict.WSL1 if plat == "wsl1" else
                                           "Claude Code's sandbox runs only on macOS, Linux and WSL2, not on this system (%s); "
                                           "Witness will ask more often." % plat))
     else:
-        # r0671: the page that signed these rules (mandate.html) has no sandbox field; what Claude Code's settings hold is left as it is
+        # the page that signed these rules (mandate.html) has no sandbox field; what Claude Code's settings hold is left as it is
         # and said as it is (before: "off" even when the person's sandbox was on)
         from .hook import strict as _strict
         _d = _json_file(_strict.settings_path(e))
@@ -615,25 +626,28 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
             _say(out, "4/4 Sandbox: on in Claude Code's settings (these rules did not change it).")
         else:
             _say(out, SANDBOX_NOT_SIGNED)
-    # 5. A1 (duel 18.12): no trial question -- one line; the page shows Installed -> Connected -> Active. B+: from ~, claude opens there
+    # 5. no trial question -- one line; the page shows Installed -> Connected -> Active. B+: from ~, claude opens there
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if isatty is None else isatty
+    if o.came_from == "review":                       # review's terminal ask rules would still ask
+        from . import review as _rv                   # in the terminal after an Allow on the phone: offered to move into Witness
+        _rv.offer_move(proj, e, lambda t: _say(out, t), tty=tty)
     if not o.launch:
         if e.get(MOVED) != "1":                       # pasted in the project folder: the person opens Claude Code there as usual
             _say(out, CONNECTED % trial.passkey_how(plat))
             return 0
         t = _tilde(proj, e)
-        if o.no_launch or not tty:                    # r0670r: no terminal to open Claude Code in -> the folder is named
+        if o.no_launch or not tty:                    # no terminal to open Claude Code in -> the folder is named
             cd = "cd " + t if re.fullmatch(r"[~A-Za-z0-9._/+-]+", t) else 'cd "%s"' % proj.replace('"', '\\"')
             _say(out, CONNECTED_IN % (t, cd, trial.passkey_how(plat)))
             return 0
-        # B+ (Fable 18.12, owner: not one typed command): pasted in ~, Claude Code opens in the rules' folder here -- plain `claude`, no
+        # B+ (owner: not one typed command): pasted in ~, Claude Code opens in the rules' folder here -- plain `claude`, no
         # prompt; its own sign-in / first screens / trust screen come by themselves (no auth status, no onboarding check)
         try:
             os.chdir(proj)
         except OSError:
             _say(out, CONNECTED_IN % (t, 'cd "%s"' % proj.replace('"', '\\"'), trial.passkey_how(plat)))
             return 0
-        if signed_in(claude, e, runner) is False:    # r0670f / B+ follow-up: Claude Code's own sign-in here, before it opens
+        if signed_in(claude, e, runner) is False:    # / B+ follow-up: Claude Code's own sign-in here, before it opens
             try:
                 ok = sign_in(claude, e, out, runner)
             except KeyboardInterrupt:
@@ -643,7 +657,7 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         if not trusted(e, proj) and not trust_trial_folder(e, proj):
             _say(out, TRUST_LINE)
         _say(out, STARTING_IN % (t, trial.passkey_how(plat)))
-        _help("cli-start")                             # r0665h: before execvp, which never returns
+        _help("cli-start")                             # before execvp, which never returns
         out.flush()
         _exec(execvp, claude, [claude], e)
         return 0
@@ -651,9 +665,9 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         _say(out, "Next: in %s run   claude \"%s\"   (one trial question, one touch), then work as usual." % (where, FIRST))
         return 0
     if not onboarding_done(e):
-        _say(out, FIRST_RUN)                          # r0663c: the trial question would be lost under Claude Code's first screens
+        _say(out, FIRST_RUN)                          # the trial question would be lost under Claude Code's first screens
         return 0
-    if signed_in(claude, e, runner) is False:        # r0670f: signed out after the first screens -> Claude Code's own sign-in here
+    if signed_in(claude, e, runner) is False:        # signed out after the first screens -> Claude Code's own sign-in here
         try:
             ok = sign_in(claude, e, out, runner)
         except KeyboardInterrupt:
@@ -661,10 +675,10 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
         if not ok:
             _say(out, NOT_SIGNED)
             return 1
-    if not trusted(e, proj):                          # r0670b: only the trust screen comes; the question survives "Yes, I trust"
+    if not trusted(e, proj):                          # only the trust screen comes; the question survives "Yes, I trust"
         _say(out, TRUST_LINE)
     _say(out, "Starting Claude Code with one trial question: answer it on the page with one touch.")
-    _help("cli-start")                                 # r0665h: before execvp, which never returns
+    _help("cli-start")                                 # before execvp, which never returns
     out.flush()
     try:
         os.chdir(proj)
@@ -675,7 +689,7 @@ def _run(argv, env, transport, opener, out, runner, execvp, isatty, sleep, clock
 
 
 def _exec(execvp, claude, args, env):
-    """r0672c: Claude Code replaces this process with env (own_env_off: the person's PATH, not uvx's); os.execvp used this process's
+    """Claude Code replaces this process with env (own_env_off: the person's PATH, not uvx's); os.execvp used this process's
     environ, uvx's bin first. execvp given = our tests' stand-in (file, args)."""
     if execvp is None:
         os.execve(claude, args, env)

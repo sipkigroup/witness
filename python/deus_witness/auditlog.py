@@ -1,4 +1,4 @@
-"""r0373 (client 0.2.89): audit-only mode -- "what did my agent do this week, and where would Deus Witness have stopped it?"
+"""(client 0.2.89): audit-only mode -- "what did my agent do this week, and where would Deus Witness have stopped it?"
 
   deus-witness audit start            add a recording hook to Claude Code (user settings); it blocks nothing
   deus-witness audit status           is it on, how many calls are recorded
@@ -223,6 +223,8 @@ def read_journal(env=None, days=7, now=None) -> tuple:
 
 def build(recs, home, days=7, bad=0, skipped=0) -> dict:
     from .auditjudge import CLASS_TEXT, ORDER, judge
+    from .bounded import hard
+    not_read = 0
     by_v = collections.Counter()
     by_tool = collections.Counter()
     by_class = collections.Counter()
@@ -231,7 +233,12 @@ def build(recs, home, days=7, bad=0, skipped=0) -> dict:
     ask_example = {}
     sess, projects, dates = set(), set(), set()
     for r in recs:
-        j = judge(r, home)
+        try:
+            with hard():
+                j = judge(r, home)
+        except (TimeoutError, MemoryError, RecursionError):
+            not_read += 1                                    # said in the report, never a "pass"
+            continue
         by_v[j["verdict"]] += 1
         by_tool[str(r.get("tool") or "?")] += 1
         sess.add(r.get("sess") or "")
@@ -246,9 +253,9 @@ def build(recs, home, days=7, bad=0, skipped=0) -> dict:
             k = j["key"] + " (" + ", ".join(j["classes"]) + ")"
             asked[k] += 1
             ask_example.setdefault(k, what)
-    return {"tool": "deus-witness audit report (local estimate, r0373)", "days": days, "calls": len(recs),
+    return {"tool": "deus-witness audit report (local estimate)", "days": days, "calls": len(recs),
             "sessions": len(sess - {""}), "projects": len(projects - {""}), "active_days": len(dates - {""}),
-            "unreadable_lines": bad, "not_recorded_over_limit": skipped,
+            "unreadable_lines": bad, "not_read_in_time": not_read, "not_recorded_over_limit": skipped,
             "verdicts": {v: by_v.get(v, 0) for v in ORDER}, "tools": dict(by_tool.most_common()),
             "classes": [{"class": c, "what": CLASS_TEXT[c], "n": n, "examples": examples[c]} for c, n in by_class.most_common()],
             "top_questions": [{"pattern": k, "n": n, "example": ask_example[k]} for k, n in asked.most_common(5)]}
@@ -310,6 +317,8 @@ def render(rep) -> str:
         L += ["", "The questions you would have seen most often (where the friction would be):"]
         for q in rep["top_questions"]:
             L.append("  %4d x  %s" % (q["n"], q["pattern"]))
+    if rep.get("not_read_in_time"):
+        L += ["  not judged, too unusual to read in time: %d call(s). They are in none of the numbers above." % rep["not_read_in_time"]]
     if rep["unreadable_lines"] or rep["not_recorded_over_limit"]:
         L += ["", "Note: %d unreadable journal line(s); %d call(s) not recorded over the daily size limit." % (
             rep["unreadable_lines"], rep["not_recorded_over_limit"])]

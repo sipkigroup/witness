@@ -4,14 +4,14 @@
   deus-witness lock --plan    what the installation does, step by step, and ONE command for a person to run with sudo
   deus-witness lock --check   no privileges: LOCKED / NOT LOCKED (why); exit code 0 / 1
 
-Why a root copy (ZAKREPLENIE-HUKA-1511, trap 2): the plugin's hook lives in ~/.claude/plugins/cache/... and the client in a venv of the
+Why a root copy (trap 2): the plugin's hook lives in ~/.claude/plugins/cache/... and the client in a venv of the
 user - both writable by the agent, so a managed hook that calls them calls whatever the agent wrote there. The managed hook calls
 <root>/hook.sh, a script owned by root that runs the client from <root>/venv (also owned by root) with `python -I`.
 This command never runs sudo and never writes to system folders: it prints; the person runs the one command.
 allowManagedHooksOnly is NOT set by default: it would switch off every user, project and plugin hook of the owner (their own rules);
 --strict sets it (and the sandbox, and the managed-only MCP allowlist) for a machine where the agent has its own account.
 
-r0368 (BARER-ZHELEZOBETON-FABLE52-2111 step 3, L3 in a Linux VM 22.11):
+(step 3, seen live in a Linux VM 22.11):
   - no root-owned Python 3.10+ (macOS: only Apple's 3.9) -> a portable CPython (python-build-standalone) pinned by sha256 below,
     unpacked into <root>/python by the same one command;
   - the client's dependencies are installed with pip --require-hashes from lock_requirements.txt; --wheel <file> installs the client
@@ -36,7 +36,7 @@ from . import __version__
 
 MATCHER = ("Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|"
            "ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*")          # the same matcher as the plugin's hooks.json
-PRESKILL_MATCHER = "Bash|PowerShell"                                 # r0495: = failsafe.PRESKILL_MATCHER (test_r0495_adv6)
+PRESKILL_MATCHER = "Bash|PowerShell"                                 # = failsafe.PRESKILL_MATCHER (test_r0495_adv6)
 PLACES = {
     "darwin": {"managed": "/Library/Application Support/ClaudeCode/managed-settings.json",
                "root": "/Library/Application Support/ClaudeCode/deus-witness", "group": "wheel", "sha": "shasum -a 256",
@@ -48,7 +48,7 @@ PLACES = {
     "linux": {"managed": "/etc/claude-code/managed-settings.json", "root": "/etc/claude-code/deus-witness", "group": "root",
               "sha": "sha256sum", "python": ("/usr/bin/python3", "/usr/local/bin/python3")},
 }
-# r0368: portable CPython for the root venv when the machine has no root-owned Python 3.10+. python-build-standalone release 20261026
+# portable CPython for the root venv when the machine has no root-owned Python 3.10+. python-build-standalone release 20261026
 # (27 days old when pinned on 22.11.2026), CPython 3.13.18, the "install_only" builds. Each sha256 was taken from the release's SHA256SUMS
 # and compared with the GitHub asset digest (two sources, the same value).
 PBS_RELEASE, PBS_PYTHON = "20261026", "3.13.18"
@@ -58,12 +58,12 @@ PORTABLE = {
     ("linux", "aarch64"): ("aarch64-unknown-linux-gnu", "b48451865bde9a39e2f3e71d7fdcbf1f32615f50f24d78dc50d04ede6501cf81"),
     ("linux", "x86_64"): ("x86_64-unknown-linux-gnu", "126343c54daff4068efc1ac269518d0cc202d57857794948103dd1454e8881be"),
 }
-# r0368: loader variables blanked by the managed "env" (managed wins over user / project "env"; an empty value = unset for the child)
-# CLAUDE_CODE_SHELL_PREFIX wraps every shell-form hook and Bash command (L3 22.11: a user "env" prefix that ran its code and exited 0
+# loader variables blanked by the managed "env" (managed wins over user / project "env"; an empty value = unset for the child)
+# CLAUDE_CODE_SHELL_PREFIX wraps every shell-form hook and Bash command (seen live: a user "env" prefix that ran its code and exited 0
 # switched the managed hook off: form F01); CLAUDE_ENV_FILE runs a script before each Bash command, after Witness judged the command.
 LOADER_ENV = ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
               "DYLD_FRAMEWORK_PATH", "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_ENV_FILE")
-# r0368 --strict: the sandbox is required and cannot be stepped out of (bwrap + socat on Linux; Seatbelt on macOS)
+# strict: the sandbox is required and cannot be stepped out of (bwrap + socat on Linux; Seatbelt on macOS)
 STRICT_SANDBOX = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False}
 
 
@@ -154,7 +154,7 @@ def expected_sha256(root: str) -> str:
 
 
 def hook_commands(hook: str) -> dict:
-    """r0368: exec form (command + args, no shell): no `sh -c`, so no CLAUDE_CODE_SHELL_PREFIX wrapper and no shell start-up files; a
+    """Exec form (command + args, no shell): no `sh -c`, so no CLAUDE_CODE_SHELL_PREFIX wrapper and no shell start-up files; a
     failing hook blocks through onFailure (exec form has no `|| exit 2`)."""
     return {"session": ["--session-start"], "pretool": [], "post": [], "prompt": ["--prompt-submit"]}
 
@@ -170,18 +170,18 @@ def ours(hook: str, strict: bool = False) -> dict:
     c = hook_commands(hook)
     d = {"hooks": {"SessionStart": [{"hooks": [_hook_entry(hook, c["session"], 60)]}],
                       "PreToolUse": [{"matcher": MATCHER, "hooks": [_hook_entry(hook, c["pretool"], 620, block=True)]}],
-                      # r0495 (R0494-ATAKA6 p.1): a skill's injected `!` command reaches no PreToolUse hook (docs hooks, PreSkillShellCommand)
+                      # a skill's injected `!` command reaches no PreToolUse hook (docs hooks, PreSkillShellCommand)
                       "PreSkillShellCommand": [{"matcher": PRESKILL_MATCHER, "hooks": [_hook_entry(hook, c["pretool"], 620, block=True)]}],
-                      # r0316: the check after the call (pin.check): a call that ran is compared with the input Witness approved
-                      # r0525 (sovet/AT-MENTION-0812.md): an @-reference in the request pastes a file with no tool call (no PreToolUse)
+                      # the check after the call (pin.check): a call that ran is compared with the input Witness approved
+                      # an @-reference in the request pastes a file with no tool call (no PreToolUse)
                       "UserPromptSubmit": [{"hooks": [_hook_entry(hook, c["prompt"], 620, block=True)]}],
                       "PostToolUse": [{"matcher": MATCHER, "hooks": [_hook_entry(hook, c["post"], 30)]}],
                       "PostToolUseFailure": [{"matcher": MATCHER, "hooks": [_hook_entry(hook, c["post"], 30)]}]},
             "permissions": {"disableBypassPermissionsMode": "disable"},
-            # r0368: managed "env" wins over user / project / --settings "env": the loader names are blanked for every hook and command
+            # managed "env" wins over user / project / --settings "env": the loader names are blanked for every hook and command
             "env": {k: "" for k in LOADER_ENV}}
     if strict:
-        # r0368 --strict (the agent has its own OS account; the person's own hooks / MCP servers are moved to managed or given up):
+        # strict (the agent has its own OS account; the person's own hooks / MCP servers are moved to managed or given up):
         # only managed hooks run (a project's .claude/settings.json hooks run under -p BEFORE and beside the Witness hook), only the
         # managed MCP allowlist (empty: none) applies (a project's .mcp.json server is a program started without asking under -p),
         # and every Bash command runs in the sandbox with no way out.
@@ -439,7 +439,7 @@ def fact(p=None, allowed_uids=(0,)) -> dict | None:
     try:
         p = p or places()
         r = check(p, allowed_uids, deep=False)
-        # r0370: + "root" (the fixed system folder of the root copy): the witness rebuilds the reference sha256 of hook.sh from it and
+        # + "root" (the fixed system folder of the root copy): the witness rebuilds the reference sha256 of hook.sh from it and
         # the client version (server app/hookjudge/machine.py); a root it does not publish is "not checked", never "locked"
         return {"locked": bool(r["locked"]), "sha256": r["sha256"], "root": p["root"], **({"strict": r["strict"]} if r["locked"] else {})}
     except BaseException:      # noqa: BLE001  (SystemExit on an unsupported OS too): no fact

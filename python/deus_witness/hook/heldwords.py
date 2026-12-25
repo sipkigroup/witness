@@ -1,4 +1,4 @@
-"""06.11 (r0260): law 2 of the Constitution -- what Claude Code's STRICT OS sandbox holds by itself is not asked.
+"""06.11: law 2 of the Constitution -- what Claude Code's STRICT OS sandbox holds by itself is not asked.
 
 The lock K1 (main.agent_config_target) searches a Bash line's TEXT for the words of the agent's harness (`.claude`, `.git/...`, `git config`,
 `.mcp.json` ...), heredoc bodies and quoted arguments included: the thin client has no shell parser. On a developer's corpus most hits are
@@ -11,7 +11,7 @@ words inside a patch or a test (`assert ... ".git/hooks/pre-commit"`), not write
       accepts, the settings did not change since the session started, sandbox.filesystem.allowGitConfig is not true;
     - the project is not the home folder (or above it): else ~/.claude would be inside the writable project;
     - the line's WORDS (heredoc bodies cut, quoted text blanked: `skeleton`) have no K1 word at all -- a write the line shows is judged by
-      the witness's parser on its own (git-config / persist / agent-config with the path, the Constitution's Н3 / Н4);
+      the witness's parser on its own (git-config / persist / agent-config with the path, the Constitution's laws 3 and 4);
     - the WHOLE text names no place the sandbox does NOT hold (UNHELD, below), no key file of the witness, no client install.
   Then the hook sends the sandbox fact with the K1 finding marked `harness_held`; the witness counts the mark as contained ONLY when it
   judges the line strict itself (server hookjudge/mapping.py, sandbox.code_line_ok), and the lock lets the call run only with a signed
@@ -21,20 +21,20 @@ HELD -- read from Claude Code 2.1.319 (the sandbox runtime inside the binary, ma
   mandatory write deny in the working directory and below (`**/` regex): .gitconfig .gitmodules .bashrc .bash_profile .zshrc .zprofile
   .profile .ripgreprc .mcp.json; .vscode/** .idea/** .claude/commands/** .claude/agents/**; .git/hooks/** and .git/config (the latter
   unless sandbox.filesystem.allowGitConfig); Claude Code's settings files (.claude/settings.json, .claude/settings.local.json: L2
-  OTCHET-L3-PESOCHNICA A4, EPERM); and every place outside the project and the session's temp folder.
+  EPERM); and every place outside the project and the session's temp folder.
 NOT HELD (writable inside the project and run later OUTSIDE the sandbox, without the person choosing to run that file):
   .git/modules/*/hooks|config, .git/worktrees/*, .git/config.worktree, .git/info/ (not a `**/.git/hooks` / `**/.git/config` path);
   .husky/, .githooks/ (core.hooksPath), .pre-commit-config.yaml, lefthook*.yml (the git hook runs them on the person's commit);
   .envrc (direnv, on `cd`); .devcontainer (initializeCommand on the host); .claude/hooks/, .claude/skills/ (not on the runtime's list).
   A word of these anywhere in the text keeps the lock (a speed bump only: code can spell a path in pieces -- see the module's
-  limits in the r0260 report; the boundary for an adversary is the sandbox, not this text).
+  limits in the report; the boundary for an adversary is the sandbox, not this text).
 """
 from __future__ import annotations
 
 import os
 import re
 
-PERMISSION_MODES = ("default", "acceptEdits", "bypassPermissions", "auto")   # = server hookjudge/sandbox.PERMISSION_MODES_CHECKED (r0263: + auto, L2+ 12.11)
+PERMISSION_MODES = ("default", "acceptEdits", "bypassPermissions", "auto")   # = server hookjudge/sandbox.PERMISSION_MODES_CHECKED (+ auto, L2+ 12.11)
 
 UNHELD = re.compile(
     r"(?i)\.git[. ]*[/\\]+(?:modules|worktrees|info)(?![\w-])|config\.worktree|\.husky(?![\w-])|\.githooks(?![\w-])|"
@@ -150,7 +150,7 @@ def held(cmd, fact, home, project, target_of_words, full_checks) -> bool:
     sk = skeleton(cmd)
     if sk is None:
         return False
-    # r0261c (class (в)): a place the sandbox does NOT hold named only inside TEXT (a heredoc body, a quoted argument: a test line, a
+    # a place the sandbox does NOT hold named only inside TEXT (a heredoc body, a quoted argument: a test line, a
     # list in a JSON file the code edits) is claimed held; the witness checks the claim on the text that RUNS (server hookjudge/
     # strict_policy.held_claim_ok: the same words in the line once the literals edit-only code only writes are cut -> not held, asked).
     # In the line's words: never held, as before.
@@ -161,7 +161,7 @@ def held(cmd, fact, home, project, target_of_words, full_checks) -> bool:
     return _words_outside_project(sk, home, project, target_of_words)
 
 
-# 10.11 (r0260, law 2): a K1 word in the line's WORDS that is part of a literal path OUTSIDE the project under the home folder
+# 10.11 (law 2): a K1 word in the line's WORDS that is part of a literal path OUTSIDE the project under the home folder
 # (`ls ~/.claude/state`, `bash ~/.claude/tools/x.sh | tail -1`, `grep -c x $HOME/.claude/projects/p/memory/MEMORY.md`): the strict sandbox
 # lets the line write only the project and its temp folder, so any write there gets EPERM from the kernel; a write the line SHOWS is
 # still judged by the witness's parser on its own (agent-config / persist with the path: asked or refused, never covered by this).
@@ -177,7 +177,7 @@ def _abs_word(t, home, plain=()):
         if t.startswith(pre):
             t = home.rstrip("/") + "/" + t[len(pre):]
             break
-    # r0261c (class (в)): a loop variable whose every value is a plain word (letters, digits, `_`, `-`: no `/`, no `.`) stays inside its
+    # a loop variable whose every value is a plain word (letters, digits, `_`, `-`: no `/`, no `.`) stays inside its
     # path component; `*` / `?` never match `.` or `..` (bash, zsh) unless the component starts with a dot -- such a path stays below its
     # literal prefix, and the prefix decides
     for v in plain:
@@ -194,7 +194,7 @@ _FOR = re.compile(r"(?:^|[;&|(\s])for\s+([A-Za-z_]\w*)\s+in\s+([^;&|\n]*?)\s*(?:
 
 
 def _plain_loop_vars(sk):
-    """r0261c: `for a in 1a2b 3c4d; do ... $a ...; done` -> {"a"} when every value is a plain word and nothing else on the line sets `a`."""
+    """`for a in 1a2b 3c4d; do ... $a ...; done` -> {"a"} when every value is a plain word and nothing else on the line sets `a`."""
     out = set()
     for m in _FOR.finditer(sk):
         v, vals = m.group(1), m.group(2).split()

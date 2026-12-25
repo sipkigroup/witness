@@ -52,7 +52,8 @@ PAYLOAD_KEYS = {"v", "rid", "nonce", "repo", "ref", "sha", "version", "artifacts
 REG_KEYS = {"v", "repo", "ver", "prev", "rp", "threshold", "members", "revoked"}
 SREG_KEYS = {"reg", "sigs"}
 EXPECTED_KEYS = {"repo", "ref", "sha", "version", "dest", "artifacts", "now"}           # SPEC 5: present in every `expected`
-EXPECTED_OPTIONAL = {"seen_rids", "subset", "tsa_accuracy", "require_release_time"}     # may be absent; nothing else may be there
+EXPECTED_OPTIONAL = {"seen_rids", "subset", "tsa_accuracy", "require_release_time",     # may be absent; nothing else may be there
+                     "nonce"}                    # r0706: the nonce the caller sent with its request (32 lowercase hex)
 _HEX = re.compile(r"(?:[0-9a-f]{2})*")
 _RID = re.compile(r"ra_[A-Z2-7]{16}")
 _REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}")
@@ -69,7 +70,8 @@ CODES = ("WA_MALFORMED", "RELEASE_TYP", "RELEASE_PAYLOAD",
          "RELEASE_ARTIFACT_MISSING", "RELEASE_ARTIFACT_HASH", "RELEASE_ARTIFACT_EXTRA",
          "APPROVAL_TIMELINESS_UNPROVEN", "RELEASE_NOT_YET", "RELEASE_EXPIRED", "RELEASE_TIME_UNPROVEN", "RELEASE_REPLAY",
          "MIXED_RECEIPTS", "RELEASE_EXPECTED",
-         "RELEASE_ORIGIN")      # r0681 (SPEC 4.3): only a verifier that pins `signing_origins` ever returns it
+         "RELEASE_ORIGIN",      # r0681 (SPEC 4.3): only a verifier that pins `signing_origins` ever returns it
+         "RELEASE_NONCE")       # r0706 (SPEC 5): only a caller that names `expected.nonce` ever gets it
 PARTIAL = "PARTIAL"             # a result, not a failure and not "valid": every file given is an approved one, others were not checked
 APPROVAL_DEADLINE_MET, APPROVAL_TIMELINESS_UNPROVEN, RELEASE_TIME_UNPROVEN = \
     "APPROVAL_DEADLINE_MET", "APPROVAL_TIMELINESS_UNPROVEN", "RELEASE_TIME_UNPROVEN"
@@ -277,7 +279,8 @@ def _expected(e):
         out = {"repo": {"name": r["name"], "id": r["id"], "owner_id": r["owner_id"]}, "ref": e["ref"], "sha": _hex(e["sha"], 20, 32),
                "version": e["version"], "dest": {"registry": d["registry"], "name": d["name"]}, "now": e["now"],
                "seen_rids": e.get("seen_rids", []), "artifacts": {}, "subset": e.get("subset", False),
-               "tsa_accuracy": e.get("tsa_accuracy"), "require_release_time": e.get("require_release_time", False)}
+               "tsa_accuracy": e.get("tsa_accuracy"), "require_release_time": e.get("require_release_time", False),
+               "nonce": _hex(e["nonce"], 16) if "nonce" in e else None}     # r0706: named = 16 bytes of lowercase hex, else refused
         if not (out["tsa_accuracy"] is None or (_uint(out["tsa_accuracy"]) and out["tsa_accuracy"] <= MAX_ACCURACY)) \
                 or not isinstance(out["require_release_time"], bool):
             return None
@@ -589,6 +592,10 @@ def verify(envelope: bytes, registries, trust_head: bytes, expected: dict, tst=N
     # 8 one use
     if p["rid"] in e["seen_rids"]:
         return "RELEASE_REPLAY"
+    # r0706 (duel step 0): the request this approval was made for. The CI step chose the nonce and sent it with its request; a
+    # caller that names it is not handed an approval of the identical release made for another request (SPEC 7 item 15)
+    if e["nonce"] is not None and p["nonce"] != e["nonce"]:
+        return "RELEASE_NONCE"
     return PARTIAL if e["subset"] else None
 
 

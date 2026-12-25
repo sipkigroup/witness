@@ -1,4 +1,4 @@
-"""r0430: the output of a FOREIGN read goes to the witness (server r0429 rule ESCALATE_FOREIGN_ARG: a send whose link / address / account number
+"""The output of a FOREIGN read goes to the witness (server rule ESCALATE_FOREIGN_ARG: a send whose link / address / account number
 came from data the agent read, not from the person, is a question). Without this report the rule has nothing to match: it stays silent.
 
   PreToolUse, a witnessed call (allow, or no decision after the witness allowed) -> remember(): <key dir>/outrep/<sha256(session,

@@ -298,7 +298,7 @@ def render(r: dict) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall")
+SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall", "review", "ask-next-time")
 USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plugin, account, sandbox, first question\n"
          "       deus-witness audit [--json] [--project DIR]\n"
          "       deus-witness audit start | stop [--delete] | status | report [--days N] [--json] [--share FILE]\n"
@@ -335,7 +335,7 @@ Setup: {quickstart}"""
 
 
 def epilog(url=None) -> str:
-    """r0274: the links name the witness this machine is set up for (a self-hosted one), not ours."""
+    """The links name the witness this machine is set up for (a self-hosted one), not ours."""
     return EPILOG_TEMPLATE.replace("{site}", links.site(url)).replace("{quickstart}", links.quickstart(url))
 
 
@@ -345,10 +345,12 @@ EPILOG = epilog()                              # the default service's text (kep
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="deus-witness", formatter_class=argparse.RawDescriptionHelpFormatter, usage=USAGE, epilog=epilog(links.configured_url()))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    # r0649: the other subcommands are served by cli() before this parser runs; they are registered here only so that --help lists them all
+    # the other subcommands are served by cli() before this parser runs; they are registered here only so that --help lists them all
     for name, hlp in (("start", "NEW HERE? one command: plugin, trial account, sandbox, first question (start here)"),
                       ("try", "make a trial account in one command (agent key saved locally, passkey touches in the browser)"),
                       ("run", "run Claude Code in CI / cron and fail when the Witness hook did not run in it"),
+                      ("review", "what did my agent do WITHOUT asking? reads Claude Code's history here, shows the 3 most important"),
+                      ("ask-next-time", "ask before this kind of call from now on: deus-witness ask-next-time 'Bash(npm publish:*)'"),
                       ("audit", "how open is your Claude Code: grade A-F, no account, no network (also: audit start|stop|status|report)"),
                       ("lock", "pin the Witness hook with Claude Code managed settings (--print, --plan, --check)"),
                       ("jail", "run the agent under its own OS account (--plan, --check, run -- <agent>)"),
@@ -369,22 +371,28 @@ def cli() -> None:
     if argv[:1] == ["run"]:                   # 0.2.41: deus_witness/run.py (before the `--` proxy form: `run -- claude ...`)
         from .run import run as run_run
         sys.exit(run_run(argv[1:]))
-    if argv[:1] == ["audit"] and argv[1:2] and argv[1] in ("start", "stop", "status", "report"):   # r0373: audit-only recording
+    if argv[:1] == ["audit"] and argv[1:2] and argv[1] in ("start", "stop", "status", "report"):   # audit-only recording
         from .auditlog import main as auditlog_main
         sys.exit(auditlog_main(argv[1:]))
     if argv[:1] == ["audit"]:                 # 0.2.64: deus_witness/audit.py (read only, no network, rc 0 always)
         from .audit import main as audit_main
         sys.exit(audit_main(argv[1:]))
-    if argv[:1] == ["lock"]:                  # r0315: deus_witness/lock.py (prints; never runs sudo, never writes system folders)
+    if argv[:1] == ["review"]:                # deus_witness/review.py (local, no network)
+        from .review import main as review_main
+        _compat.print_and_exit(review_main, argv[1:])
+    if argv[:1] == ["ask-next-time"]:         # one narrow permissions.ask rule in the project's .claude/settings.local.json
+        from .review import ask_main
+        _compat.print_and_exit(ask_main, argv[1:])
+    if argv[:1] == ["lock"]:                  # deus_witness/lock.py (prints; never runs sudo, never writes system folders)
         from .lock import main as lock_main
         sys.exit(lock_main(argv[1:]))
-    if argv[:1] == ["jail"]:                  # r0369: deus_witness/jail.py (--plan prints; run needs root, drops to the agent account)
+    if argv[:1] == ["jail"]:                  # deus_witness/jail.py (--plan prints; run needs root, drops to the agent account)
         from .jail import main as jail_main
         sys.exit(jail_main(argv[1:]))
-    if argv[:1] == ["start"]:                 # r0650 (PUT-NOVICHKA-SPEKA-1512 No. 1, 12): deus_witness/start.py
+    if argv[:1] == ["start"]:                 # (No. 1, 12): deus_witness/start.py
         from .start import run as start_run
         sys.exit(start_run(argv[1:]))
-    if argv[:1] == ["uninstall"]:             # r0656 (OBHOD-L2-1512, screen 25): deus_witness/uninstall.py
+    if argv[:1] == ["uninstall"]:             # (screen 25): deus_witness/uninstall.py
         from .uninstall import run as uninstall_run
         sys.exit(uninstall_run(argv[1:]))
     if argv[:1] == ["try"]:                   # 0.2.28: deus_witness/trial.py

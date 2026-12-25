@@ -10,15 +10,15 @@ Keys read (code.claude.com/docs/en/sandboxing, settings-reference):
   sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands, sandbox.excludedCommands, sandbox.ignoreViolations,
   sandbox.enableWeakerNestedSandbox, sandbox.enableWeakerNetworkIsolation, sandbox.allowAppleEvents,
   sandbox.filesystem.{denyRead, allowRead, disabled}, sandbox.credentials.files[{path, mode}],
-  sandbox.credentials.envVars[{name, mode}] (12.11, r0263: the names hidden from sandboxed commands -> env_hidden, env_tokens),
+  sandbox.credentials.envVars[{name, mode}] (the names hidden from sandboxed commands -> env_hidden, env_tokens),
   sandbox.network.{allowedDomains, allowUnixSockets, allowAllUnixSockets, allowMachLookup, allowLocalBinding},
-  sandbox.network.{httpProxyPort, socksProxyPort} (r0400v: names only -> proxy_ports; a proxy of the person replaces the domain list),
+  sandbox.network.{httpProxyPort, socksProxyPort} (names only -> proxy_ports; a proxy of the person replaces the domain list),
   permissions.deny "Read(...)" (merged into denyRead by Claude Code), permissions.allow "WebFetch(domain:...)" (merged into allowedDomains),
   sandbox.network.strictAllowlist (0.2.57: ONLY from the managed or the user layer -- "Setting it in a repository's .claude/settings.json or
     .claude/settings.local.json has no effect"; from --settings it works for Claude Code but is invisible to the hook -> reported absent),
   sandbox.network.allowManagedDomainsOnly (0.2.57: managed layer only),
   env CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (0.2.57: ONLY the hook's own process environment; a settings `env` block does not count -- L2
-    OTCHET-V3-L2 b2: the variable in the project's `env` did not switch the scrub on, the hook and the command still saw the secrets),
+    b2: the variable in the project's `env` did not switch the scrub on, the hook and the command still saw the secrets),
   tool_input.dangerouslyDisableSandbox (this call asks to run outside the sandbox),
   the event's permission_mode (0.2.57; the witness accepts only the modes checked at L2).
 A layer that exists but is not a JSON object is reported "bad": Claude Code skips it, the merged view is then not what Claude Code uses,
@@ -49,11 +49,11 @@ from collections.abc import Mapping
 from . import failsafe
 
 MAX_LIST = 64
-MAX_DENY = 200                                   # r0528: deny_read only (server sandbox.well_formed: <= 256)
+MAX_DENY = 200                                   # deny_read only (server sandbox.well_formed: <= 256)
 MAX_STR = 1024
 MDM_PLISTS = ("/Library/Managed Preferences/com.anthropic.claudecode.plist",)
 WEAKER = ("enableWeakerNestedSandbox", "enableWeakerNetworkIsolation", "allowAppleEvents")
-PROXY_KEYS = ("httpProxyPort", "socksProxyPort")    # r0400v: a proxy of the person filters instead of Claude Code
+PROXY_KEYS = ("httpProxyPort", "socksProxyPort")    # a proxy of the person filters instead of Claude Code
 
 
 def _load(path):
@@ -129,7 +129,7 @@ ANCESTRY_OVERRIDE = None      # TESTS ONLY: [command line, ...] of the hook's an
 
 
 _ANC = []                     # 0.2.61: one `ps` per hook process (the fact and the settings view both need the chain)
-_TAB = []                     # r0621: the `ps` table behind it ({pid: (ppid, args)}), for claude_proc
+_TAB = []                     # the `ps` table behind it ({pid: (ppid, args)}), for claude_proc
 CLAUDE_PROC_OVERRIDE = None   # TESTS ONLY: the identity claude_proc returns ("" = unknown)
 
 
@@ -145,7 +145,7 @@ def _ancestry():
 
 
 def _start_time(pid):
-    """r0621: the start time of a process (macOS: proc_bsdinfo pbi_start_tvsec at byte 120; Linux: /proc/<pid>/stat field 22), or None."""
+    """The start time of a process (macOS: proc_bsdinfo pbi_start_tvsec at byte 120; Linux: /proc/<pid>/stat field 22), or None."""
     try:
         if sys.platform == "darwin":
             import ctypes
@@ -163,7 +163,7 @@ def _start_time(pid):
 
 
 def claude_proc():
-    """r0621 (AGENT-L3-1312-FABLE p.4, p.6): "<pid>:<start>" of the nearest Claude Code process above the hook, or None. It names the
+    """"<pid>:<start>" of the nearest Claude Code process above the hook, or None. It names the
     running Claude Code (a /clear keeps it, a new start does not), which holds the subagent / skill / hook definitions it read at start."""
     if CLAUDE_PROC_OVERRIDE is not None:
         return CLAUDE_PROC_OVERRIDE or None
@@ -184,7 +184,7 @@ def claude_proc():
 
 
 def proc_started_before(start, t) -> bool:
-    """r0622 (R0621-ATAKA X3): True when a process whose claude_proc start field is `start` started at or before the epoch second `t`
+    """True when a process whose claude_proc start field is `start` started at or before the epoch second `t`
     (macOS: the field is epoch seconds; Linux: clock ticks after boot, /proc/stat btime). Unknown = True (fail-closed)."""
     try:
         v = int(start)
@@ -201,7 +201,7 @@ ARGV_OVERRIDE = None          # TESTS ONLY: the argv list of the Claude Code pro
 
 
 def _argv_of(pid):
-    """r0623 (R0622-ATAKA Y5): the real argv of a process, not the `ps` line that joins it with spaces (macOS: sysctl KERN_PROCARGS2;
+    """The real argv of a process, not the `ps` line that joins it with spaces (macOS: sysctl KERN_PROCARGS2;
     Linux: /proc/<pid>/cmdline). None when unreadable."""
     try:
         if sys.platform == "darwin":
@@ -230,7 +230,7 @@ def _argv_of(pid):
 
 
 def claude_argv():
-    """r0623: the argv list of the nearest Claude Code process above the hook, or None."""
+    """The argv list of the nearest Claude Code process above the hook, or None."""
     if ARGV_OVERRIDE is not None:
         return list(ARGV_OVERRIDE)
     if ANCESTRY_OVERRIDE is not None:
@@ -266,9 +266,9 @@ def _flag_values(argv, flag):
 
 
 def cli_agents(chain):
-    """r0622 (X1) / r0623: -> (session_agents, [plugin dirs]) from the nearest Claude Code process. session_agents is the value of
+    """-> (session_agents, [plugin dirs]) from the nearest Claude Code process. session_agents is the value of
     --agents (a JSON string; "" when its value is unreadable) or None without the flag; the plugin dirs are the --plugin-dir values.
-    r0623 (Y5): read from the process's real argv (a path with a space stays one value; the word `--agents` inside a prompt is one
+    read from the process's real argv (a path with a space stays one value; the word `--agents` inside a prompt is one
     argument, not a flag). Only when argv cannot be read, the `ps` line is split (the old way, with runs of words tried as one path)."""
     argv = claude_argv()
     if argv:
@@ -297,7 +297,7 @@ def cli_agents(chain):
 
 
 def _ppid_chain(start):
-    """r0432: the pids from `start` up the parent links, read without a program (macOS: libproc proc_pidinfo PROC_PIDTBSDINFO, whose
+    """The pids from `start` up the parent links, read without a program (macOS: libproc proc_pidinfo PROC_PIDTBSDINFO, whose
     pbi_ppid is at byte 16; Linux: /proc/<pid>/stat), at most 64; the last one may be a process whose parent could not be read (another
     user's, e.g. root's `login`). None where neither works. Only chooses WHICH processes `ps` is asked about: see _ancestry_ps."""
     pids, pid = [], start
@@ -356,9 +356,9 @@ def _ancestry_ps():
     if os.name != "posix":
         return None
     ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
-    # r0432 (speed: `ps -A` cost 24 ms of a 130 ms hook call on a machine with 900 processes; `ps -p` of the chain 6 ms): the same `ps`
+    # (speed: `ps -A` cost 24 ms of a 130 ms hook call on a machine with 900 processes; `ps -p` of the chain 6 ms): the same `ps`
     # columns, asked only for the hook's ancestors; a pid the chain missed is asked again (a parent another user owns), and a walk that
-    # still stops at a process `ps` did not list falls back to the full table, the code before r0432 -- so the lines are those of `ps -A`
+    # still stops at a process `ps` did not list falls back to the full table, the code before -- so the lines are those of `ps -A`
     chain = _ppid_chain(os.getppid())
     if chain:
         tab = {}
@@ -389,7 +389,7 @@ def _claude_like(args) -> bool:
                                                                       and "claude" in w[1].lower()) or "@anthropic-ai/claude-code" in w[0])
 
 
-# 0.2.61 (r0263, L3 12.11 item 8): Claude Code started with `--settings FILE` and `--setting-sources LIST` was never strict for the witness
+# 0.2.61: Claude Code started with `--settings FILE` and `--setting-sources LIST` was never strict for the witness
 # ("doubt"), even when that file IS the strict sandbox. A person rarely starts it so (`claude` alone is the documented way, and quiet mode
 # writes the user settings), but scripts, CI and wrappers do. The hook now READS those two flags of the Claude Code process: --settings as
 # its own layer "cli" (above local / project / user, below managed: code.claude.com/docs/en/settings "Command line arguments"; a JSON
@@ -446,7 +446,7 @@ def cli_doubts(chain):
         cc = _claude_like(args)
         for t in args.split():
             k = t.split("=", 1)[0]
-            # 0.2.61 (r0263): --settings / --setting-sources of the Claude Code process itself are READ (cli_settings); on any other
+            # 0.2.61: --settings / --setting-sources of the Claude Code process itself are READ (cli_settings); on any other
             # process of the chain, and --add-dir anywhere, they stay a doubt
             if k in CLI_FLAGS and k not in found and not (cc and k in ("--settings", "--setting-sources")):
                 found.append(k)
@@ -472,7 +472,7 @@ def _session_start(transcript):
 
 
 def _linux_birth(p):
-    """r0279 (Linux CI 13.11): Python's os.stat has no st_birthtime on Linux, so every Linux session was "session start unknown" and the
+    """(Linux CI 13.11): Python's os.stat has no st_birthtime on Linux, so every Linux session was "session start unknown" and the
     strict sandbox never counted there (quiet mode impossible on Linux). GNU stat reads the birth time through statx (%W: whole seconds,
     0 when the file system does not keep it -> None, fail closed). Whole seconds round DOWN: a settings file changed in the same second
     as the session started counts as changed after it (not strict) -- the safe side."""
@@ -537,7 +537,7 @@ def layers(project, env, home, transcript=None, paths=None, cli=None):
         if failsafe.MANAGED_DIR_OVERRIDE is None and os.path.exists(p):
             out.append(("managed-mdm", "unread", None))
     cli = cli if isinstance(cli, dict) else {}
-    if cli.get("settings") is not None:                # 0.2.61 (r0263): the --settings layer, above local / project / user
+    if cli.get("settings") is not None:                # 0.2.61: the --settings layer, above local / project / user
         st, d, cp = _cli_layer(cli["settings"], home)
         if cp:
             paths.append(("cli", cp))
@@ -566,7 +566,7 @@ def layers(project, env, home, transcript=None, paths=None, cli=None):
     return out
 
 
-# 10.11 (r0260, decision Р-1011-сеть-в-строгой): the NAMES (never the values) of the variables in the hook's environment that let a program
+# 10.11 (decision): the NAMES (never the values) of the variables in the hook's environment that let a program
 # publish or act as the user on a service: with a non-empty allowedDomains the witness keeps the strict fact only when there is none
 # (code in the sandbox -- a test, `npm run release` -- could otherwise publish to a listed registry with it, and the line would not show
 # it). The hook runs with the same scrubbed environment as the Bash tool (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB covers hooks too).
@@ -581,7 +581,7 @@ TOKEN_NOT_PREFIX = ("CLAUDE_", "DEUS_WITNESS_")       # Claude Code's own sessio
 #                                                       not a credential of a registry / forge a listed domain could take
 
 
-# 12.11 (r0263): forge / registry hosts whose credentials have a KNOWN name (TOKEN_NAMES) or a KNOWN value shape (FORGE_SHAPE). While every
+# 12.11: forge / registry hosts whose credentials have a KNOWN name (TOKEN_NAMES) or a KNOWN value shape (FORGE_SHAPE). While every
 # listed host is one of them, a variable counts only by that name or shape: OPENAI_API_KEY, DB_PASSWORD, ANTHROPIC_API_KEY open nothing on
 # github.com / npm / PyPI, so they no longer make the person's quiet mode loud (with the scrub gone, the hook sees them, L2+ 12.11). A host
 # outside this family listed: any credential-like NAME counts, as before (its credential may be called anything).
@@ -600,7 +600,7 @@ _OLD_SHAPE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 
 
 def _env_map(env) -> dict:
-    """r0400v (L3 27.11 r0400push P4 / P5): the environment as a plain dict. The hook hands down `os.environ` (os._Environ, a Mapping and
+    """(seen live): the environment as a plain dict. The hook hands down `os.environ` (os._Environ, a Mapping and
     NOT a dict); `isinstance(env, dict)` read it as EMPTY, so env_tokens / env_hidden / env_masked / cred_files saw no variable at all in
     the live hook (a publishing token in the session's environment and $GIT_CONFIG_GLOBAL with a token were judged strict, the push
     reached the server). Any Mapping is copied; anything else is empty (as before)."""
@@ -615,9 +615,9 @@ def _env_map(env) -> dict:
 
 
 def env_denied(L, modes=("deny", "mask")) -> list:
-    """12.11 (r0263): the variable names `sandbox.credentials.envVars` hides from sandboxed commands, from every readable layer ("a deny
+    """12.11: the variable names `sandbox.credentials.envVars` hides from sandboxed commands, from every readable layer ("a deny
     entry only ever narrows access, so any scope can add one"); `mask` also keeps the value out (the command sees a sentinel).
-    r0398: `modes` -- ("mask",) for the masked names alone (env_masked)."""
+    `modes` -- ("mask",) for the masked names alone (env_masked)."""
     out = []
     for _, st, d in L:
         if st != "ok":
@@ -628,7 +628,7 @@ def env_denied(L, modes=("deny", "mask")) -> list:
     return out[:MAX_LIST * 4]
 
 
-# r0398 (L3 26.11, L3-PESOCHNICA-CC-2611 "Критика"): a MASKED variable hides the token's VALUE, not its POWER -- with
+# a MASKED variable hides the token's VALUE, not its POWER -- with
 # network.tlsTerminate the sandbox proxy puts the real value into every request to the hosts the mask lists (injectHosts, which must be
 # in allowedDomains). Code in the sandbox (a test, the agent's script) then acts with the token on that host: a gist, a push, a delete.
 # A masked name is therefore NOT hidden for env_tokens (it still counts as a token the code can use) and is reported by name as
@@ -640,7 +640,7 @@ def env_masked(env, L) -> list:
     return sorted(n for n in env_denied(L, ("mask",)) if isinstance(e.get(n), str) and e[n].strip())[:64]
 
 
-# r0398 (L3 26.11: `mktemp -d` fails in the strict sandbox -- macOS mktemp takes the per-user temp folder /var/folders/<x>/<y>/T, not
+# (seen live: `mktemp -d` fails in the strict sandbox -- macOS mktemp takes the per-user temp folder /var/folders/<x>/<y>/T, not
 # $TMPDIR=/tmp/claude-<uid>): quiet mode lets sandboxed code write exactly that folder (sandbox.filesystem.allowWrite, written by
 # --setup-strict from `getconf DARWIN_USER_TEMP_DIR`). It is a temp folder of this user (the witness's server already counts a write
 # there as temp); an allowWrite naming ONLY it (any spelling that resolves to it) is no doubt of the strict fact -- any other entry is.
@@ -662,7 +662,7 @@ def darwin_temp(run=None):
 
 
 def only_darwin_temp(v, run=None) -> bool:
-    """r0398: the allowWrite value `v` of one layer is absent, empty, or a list naming only this user's macOS temp folder."""
+    """The allowWrite value `v` of one layer is absent, empty, or a list naming only this user's macOS temp folder."""
     if v in (None, []):
         return True
     if not isinstance(v, list) or not all(isinstance(x, str) and x.startswith("/") for x in v):
@@ -673,7 +673,7 @@ def only_darwin_temp(v, run=None) -> bool:
 
 def env_tokens(env, domains=None, denied=()) -> list:
     """The NAMES of the variables sandboxed code sees (not hidden by sandbox.credentials.envVars) that could act as the person on a listed
-    host. domains None (a caller before r0263): every credential-like name, as before."""
+    host. domains None (a caller): every credential-like name, as before."""
     e = _env_map(env)
     dn = set(denied or ())
     forge_only = isinstance(domains, list) and bool(domains) and all(isinstance(d, str) and d.strip().lower().rstrip(".") in FORGE_HOSTS for d in domains)
@@ -689,12 +689,12 @@ def env_tokens(env, domains=None, denied=()) -> list:
     return sorted(out)[:64]
 
 
-# 12.11 (r0263): the variables that carry the witness's own agent key into Claude Code (DEUS_WITNESS_KEY; the plugin option agent_key).
+# 12.11: the variables that carry the witness's own agent key into Claude Code (DEUS_WITNESS_KEY; the plugin option agent_key).
 WITNESS_KEY_VARS = ("DEUS_WITNESS_KEY", "CLAUDE_PLUGIN_OPTION_AGENT_KEY")
 
 
 def env_hidden(env, denied) -> bool:
-    """12.11 (r0263): the agent key is not in the environment sandboxed commands get: absent, or hidden by sandbox.credentials.envVars
+    """12.11: the agent key is not in the environment sandboxed commands get: absent, or hidden by sandbox.credentials.envVars
     (L2+ 12.11, Claude Code 2.1.322, real Seatbelt, scripted model: `env` in a sandboxed Bash call did not show DEUS_WITNESS_KEY /
     GITHUB_TOKEN listed as deny, and showed OPENAI_API_KEY / DB_PASSWORD not listed; `ps -E` of the parent: "Operation not permitted")."""
     e = _env_map(env)
@@ -702,7 +702,7 @@ def env_hidden(env, denied) -> bool:
     return all(not (isinstance(e.get(k), str) and e[k].strip()) or k in dn for k in WITNESS_KEY_VARS)
 
 
-# ---- 11.11 (r0260): credentials in config files the sandbox must keep READABLE (git, npm and yarn read them on every run) ---------------
+# ---- 11.11: credentials in config files the sandbox must keep READABLE (git, npm and yarn read them on every run) ---------------
 # Reported by NAME (never a value): a git config with a URL that carries a credential (`https://<token>@github.com`, insteadOf, a remote
 # url), an http.extraHeader (actions/checkout leaves one in .git/config), a credential helper other than the keychain / the default
 # store / the cache (a `!shell` helper, `store --file x`, GCM with a store outside its default); an auth token in the project's .npmrc /
@@ -798,20 +798,20 @@ def _git_common_config(root):
     return os.path.join(gd, "config")
 
 
-# r0400v (L3 27.11 r0400push P2): "every credential of the person is closed" was a claim about KNOWN places (SECRETS, CRED_SOURCES, the
+# (seen live): "every credential of the person is closed" was a claim about KNOWN places (SECRETS, CRED_SOURCES, the
 # configs above). Live, a token in the remote URL of ANOTHER checkout in the home (~/ops-checkout/.git/config: readable from the sandbox,
 # in no list) was used by the project's `bash deploy.sh` to push to github.com, and the line ran silently. The commonest such place is
 # found instead of listed: the git checkouts of the home (a folder with `.git`, up to HOME_SCAN_DEPTH below the home, not in a hidden
 # folder, not under Library / node_modules, not under a denyRead entry: the sandbox cannot read those), each one's git config and the
 # registry files of its root (.npmrc / .yarnrc.yml / .pypirc: the same tests as the project's) and its .env files (a FORGE-shaped value
-# only: a token a listed forge / registry takes). Cost (L1 27.11, this Mac, 2835 folders, 193 checkouts): 0.15-0.3 s; run only while a
+# only: a token a listed forge / registry takes). Cost (measured on a Mac, 2835 folders, 193 checkouts): 0.15-0.3 s; run only while a
 # write host is listed (the only case cred_closed decides). Past HOME_SCAN_BUDGET folders: "not known" (fail closed: not closed).
 # Not covered (said in the report): a token in any other readable file (notes, shell history, a checkout deeper or in a hidden folder,
-# r0447: a checkout in the macOS-protected ~/Desktop, ~/Documents, ~/Downloads -- never opened, see below).
+# a checkout in the macOS-protected ~/Desktop, ~/Documents, ~/Downloads -- never opened, see below).
 HOME_SCAN_DEPTH = 4
 HOME_SCAN_BUDGET = 8000
 HOME_SCAN_SKIP = frozenset({"Library", "node_modules", "__pycache__", "site-packages", "Applications", "Movies", "Music", "Pictures"})
-# r0447 (L1 02.12, this Mac: the strict setup hung 10-20+ min at 0 % CPU in __opendir2 -> __open_nocancel on ~/Documents; a hook that
+# (measured on a Mac: the strict setup hung 10-20+ min at 0 % CPU in __opendir2 -> __open_nocancel on ~/Documents; a hook that
 # scans while a write host is listed would hang every tool call the same way). macOS: opening a folder TCC protects (Desktop, Documents,
 # Downloads of the home) asks the person (a consent prompt the hook's process cannot show) or waits for iCloud's File Provider
 # ("Desktop & Documents in iCloud"); a network / FUSE / cloud folder can block open() the same way. So: (1) on macOS the home's three
@@ -826,7 +826,7 @@ HOME_SCAN_SECONDS = 4.0
 def home_checkouts(home, skip=(), deny=(), depth=None, budget=None, info=None):
     """-> (roots, complete): the folders below `home` that hold a `.git` (a folder or a worktree's file), breadth first; not descended
     into; `skip` = roots already scanned (the project). complete False = the budget of folders ran out, or a folder did not open in
-    time / the scan ran out of time (r0447: never hangs); `info` (a dict) gets "why" and "stuck" (the folder) then."""
+    time / the scan ran out of time (never hangs); `info` (a dict) gets "why" and "stuck" (the folder) then."""
     import threading
     import time
     depth = HOME_SCAN_DEPTH if depth is None else depth
@@ -928,7 +928,7 @@ def _home_creds(project, home, deny, out):
                 out.append("%s/%s: a forge token" % (lab_, n))
 
 
-# r0400v: git's own configuration from the environment (git-config(1) "ENVIRONMENT"): GIT_CONFIG_SYSTEM replaces /etc/gitconfig,
+# git's own configuration from the environment (git-config(1) "ENVIRONMENT"): GIT_CONFIG_SYSTEM replaces /etc/gitconfig,
 # GIT_CONFIG_COUNT + GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> (and git -c's GIT_CONFIG_PARAMETERS) add entries. Places of git
 # configuration, not names of credentials: an entry there with a URL credential / an extraHeader / a helper is read like a file's.
 def _git_env_config(e, out, home):
@@ -956,7 +956,7 @@ def _git_env_config(e, out, home):
                 out.append("%s: credential.helper" % lab_)
 
 
-# r0606 (sovet/12-stena-env-paketov-1212.md; L3 MIR-CLAUDE-R3-1212.md:64 -- in the wall the agent read b-sales-report/.env): the project's
+# (64 -- in the wall the agent read b-sales-report/.env): the project's
 # .env files were the ROOT's only (os.listdir), and strict.project_env_files cut them to 16 silently. A monorepo's packages/*/.env,
 # apps/*/.env.local were neither in denyRead nor in the fact, so the fact said "strict" while the sandbox let code read them. Now the
 # whole project is walked (breadth first, symlinked folders not followed: Seatbelt / bwrap resolve a path, the real file is closed where
@@ -1073,7 +1073,7 @@ def cred_files(project, home, env=None, deny=None, scan_home=False) -> list:
 
 
 def cred_line(f, ru=False) -> str | None:
-    """r0406: why quiet mode stays off although it is set: a credential the sandbox's code could use (cred_files, names only) while a
+    """Why quiet mode stays off although it is set: a credential the sandbox's code could use (cred_files, names only) while a
     host it could publish to is listed (the only case the witness's cred_closed decides). -> one short clause naming the place(s), or
     None. Never a value: cred_files holds `<place>: <what>` only."""
     try:
@@ -1086,7 +1086,7 @@ def cred_line(f, ru=False) -> str | None:
             return ("не удалось проверить все учётные данные этого компьютера (%s)" if ru else
                     "the credentials of this machine could not all be checked (%s)") % what[:120]
         more = len(cf) - 1
-        if ru:      # r0545: the account's language, whole
+        if ru:      # the account's language, whole
             return ("в %s найдены учётные данные (%s), которыми могут воспользоваться команды агента%s; уберите их оттуда (или не пускайте в песочницу "
                     "через sandbox.filesystem.denyRead), затем начните новую сессию" % (place[:120], what[:60] or "?",
                                                                                    " (ещё %d: deus-witness-hook --doctor)" % more if more > 0 else ""))
@@ -1097,9 +1097,9 @@ def cred_line(f, ru=False) -> str | None:
         return None
 
 
-# ---- 13.11 (r0268): Linux and WSL2 -- Claude Code's sandbox there is bubblewrap (namespaces) + socat (the network bridge) + a seccomp
+# ---- 13.11: Linux and WSL2 -- Claude Code's sandbox there is bubblewrap (namespaces) + socat (the network bridge) + a seccomp
 # filter Claude Code ships for x86_64 and arm64 that refuses socket(AF_UNIX) (the way to docker.sock, ssh-agent, the D-Bus keyring).
-# L3 13.11 (ACI, Claude Code 2.1.323, x86_64, sandbox on): in a sandboxed command /proc/self/status said "Seccomp: 2", Python's
+# seen live (ACI, Claude Code 2.1.323, x86_64, sandbox on): in a sandboxed command /proc/self/status said "Seccomp: 2", Python's
 # socket(AF_UNIX) got EPERM (creating it, before any connect), /tmp was read-only except /tmp/claude-<uid>, ~ outside the project
 # read-only. The hook cannot see the filter itself; it reports what the filter and the sandbox depend on, and the witness decides
 # (server hookjudge/sandbox.linux_why): bwrap and socat on PATH, the machine's architecture, and on WSL2 whether Windows programs can be
@@ -1112,7 +1112,7 @@ WSL_CONF = "/etc/wsl.conf"
 WSL_RUN = "/run/WSL"
 WIN_MNT = "/mnt"
 WIN_SKIP = {"public", "default", "default user", "all users", "defaultapppool", "wdagutilityaccount"}
-# 13.11 (r0268): where a Linux desktop keeps what CRED_SOURCES (macOS) names -- browsers' cookie stores (Chrome / Chromium cookies are
+# 13.11: where a Linux desktop keeps what CRED_SOURCES (macOS) names -- browsers' cookie stores (Chrome / Chromium cookies are
 # encrypted with a key from the keyring when one runs, in PLAIN "peanuts" mode when none does: a server, WSL), Firefox (plain), the
 # GNOME keyring files (~/.local/share/keyrings; the keyring daemon itself is reached over D-Bus = a Unix socket, closed by seccomp),
 # KDE wallet files, pass, keyrings.alt's plaintext file, editors' token stores, snap / flatpak copies of the same, and the CLI files
@@ -1122,14 +1122,14 @@ CRED_SOURCES_LINUX = (".config/google-chrome", ".config/chromium", ".config/Brav
                       ".local/share/kwalletd", ".password-store", ".local/share/python_keyring", ".config/Code/User/globalStorage",
                       ".config/Cursor/User/globalStorage", ".config/hub", ".config/glab-cli", ".config/git/credentials", ".gcm",
                       ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".config/pypoetry/auth.toml")
-# 13.11 (r0268): in a Windows home seen from WSL2 (/mnt/c/Users/<name>): AppData (browsers, Credential Manager files, editors) and the
+# 13.11: in a Windows home seen from WSL2 (/mnt/c/Users/<name>): AppData (browsers, Credential Manager files, editors) and the
 # same CLI key places as in ~ (a person who uses git / ssh / aws on Windows has them there).
 WIN_SECRETS = ("AppData", ".ssh", ".aws", ".azure", ".kube", ".docker", ".config/gh", ".git-credentials", ".netrc", ".npmrc", ".pypirc",
                ".gnupg", ".config/gcloud")
 
 
 def linux_kind(text) -> str:
-    """/proc/version -> linux | wsl2 | wsl1. The same rule Claude Code applies (L3 13.11: an ACI kernel "-microsoft-standard" without
+    """/proc/version -> linux | wsl2 | wsl1. The same rule Claude Code applies (seen live: an ACI kernel "-microsoft-standard" without
     "WSL2" was refused as "WSL1 is not supported"): a Microsoft kernel is WSL2 only when it says WSL2."""
     t = (text or "").lower()
     if "microsoft" not in t:
@@ -1173,7 +1173,7 @@ def wsl_conf_interop(path=None):
 
 
 def wsl_session_interop(env=None, run=None) -> bool:
-    """r0663f: does THIS boot of the distribution serve interop? WSL gives each session with interop on its own socket (/run/WSL/<pid>_interop,
+    """does THIS boot of the distribution serve interop? WSL gives each session with interop on its own socket (/run/WSL/<pid>_interop,
     named in WSL_INTEROP). Live 16.12 (WSL 3.0.5): interop off -> WSL_INTEROP unset and only 1_interop / 2_interop in /run/WSL; on, and also
     with wsl.conf edited to false WITHOUT `wsl --shutdown` -> WSL_INTEROP set and a <pid>_interop socket. True also when /run/WSL is unreadable."""
     e = os.environ if env is None else env
@@ -1191,7 +1191,7 @@ def wsl_session_interop(env=None, run=None) -> bool:
 def wsl_interop(base=None, conf=None, env=None, run=None):
     """True: Windows programs can be started from Linux; False: they cannot; None: cannot tell -> the witness fails closed.
     binfmt (WSLInterop / WSLInterop-late): registered disabled, or not registered while binfmt_misc is readable -> False; unreadable -> None.
-    r0663f (live WSL 3.0.5, 16.12): with /etc/wsl.conf [interop] enabled=false the binfmt entry still says "enabled" and cmd.exe fails
+    (live WSL 3.0.5, 16.12): with /etc/wsl.conf [interop] enabled=false the binfmt entry still says "enabled" and cmd.exe fails
     (rc=1, UtilAcceptVsock timeout after 10 s). So an enabled entry is False only when BOTH say off: wsl.conf has an explicit enabled=false
     (root-owned) AND this boot serves no interop session (wsl_session_interop: the hook's own WSL_INTEROP unset and no per-session socket) --
     wsl.conf edited to false without `wsl --shutdown` keeps .exe working (live: rc=0) and stays True. A cheap check: it runs on every call."""
@@ -1233,7 +1233,7 @@ def win_homes(mnt=None) -> list:
 
 
 def linux_probe(kind, which=None, machine=None, binfmt=None, mnt=None) -> dict:
-    """13.11 (r0268): what Claude Code's Linux sandbox and its seccomp filter depend on, for the witness. Never raises."""
+    """13.11: what Claude Code's Linux sandbox and its seccomp filter depend on, for the witness. Never raises."""
     w = which or _which
     try:
         import platform as _pl
@@ -1248,7 +1248,7 @@ def linux_probe(kind, which=None, machine=None, binfmt=None, mnt=None) -> dict:
 
 
 def fact(tool_input, project, env=None, home=None, platform=None, transcript=None, permission_mode=None, cli=None) -> dict:
-    env = _env_map(os.environ if env is None else env)    # r0400v: os.environ is not a dict (see _env_map)
+    env = _env_map(os.environ if env is None else env)    # os.environ is not a dict (see _env_map)
     home = home or os.path.expanduser("~")
     L, fresh = settings_view(project, env, home, transcript, cli=cli)
     ok = [d for _, st, d in L if st == "ok"]
@@ -1269,7 +1269,7 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
         return out[:MAX_LIST * 4]
 
     # 0.2.56: a relative sandbox path ("./x" or "x") resolves "to the project root for project settings, or to ~/.claude for user
-    # settings" (settings-reference, "Sandbox path prefixes"). The prototype resolved every one against the project, so a user-level
+    # settings" (settings-reference, "Sandbox path prefixes"). The first version resolved every one against the project, so a user-level
     # `"allowRead": ["."]` (really ~/.claude, which re-opens ~/.claude/.credentials.json) looked harmless. Each layer now resolves its own;
     # a relative path in managed settings has no documented base -> reported "unread" (the witness asks).
     cfg = env.get("CLAUDE_CONFIG_DIR")
@@ -1306,7 +1306,7 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
     # 0.2.57 (L2 b2/b3): the scrub is on only when Claude Code was STARTED with it; then the variable reaches the hook's own environment
     # (b3). A settings `env` block naming it does not switch it on (b2), so it is not read from the layers any more.
     scrub = env.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")
-    denv = env_denied(L)                              # 12.11 (r0263): sandbox.credentials.envVars deny / mask
+    denv = env_denied(L)                              # 12.11: sandbox.credentials.envVars deny / mask
     # 0.2.57 (L2 a1/a2): in bypassPermissions mode the sandbox proxy lets a host outside allowedDomains through unless strictAllowlist or
     # allowManagedDomainsOnly is on (sandboxing.md, "Hosts outside your allowed domains"); a2: with strictAllowlist curl got HTTP=000
     # "host is not on the allow list". The key counts from the managed and the user layer only (project/local: no effect; --settings:
@@ -1320,7 +1320,7 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
                 return v
         return None
     strict_allow = lock_scalar("sandbox", "network", "strictAllowlist")
-    # 10.11 (r0260, Р-1011-сеть-в-строгой): the hosts the PERSON listed -- the user and managed layers only. A project / local layer is
+    # 10.11: the hosts the PERSON listed -- the user and managed layers only. A project / local layer is
     # the repository's file (a cloned repository can ship .claude/settings.json): a host it adds is not the person's consent.
     domains_user = []
     for d in lock_layers:
@@ -1332,7 +1332,7 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
     plat = os_kind(platform)
     envf, env_done = [], True
     if project:
-        envf, env_done = project_env_files(project)    # r0606: the whole project (was: the root's only), a bound reached -> a doubt
+        envf, env_done = project_env_files(project)    # the whole project (was: the root's only), a bound reached -> a doubt
     ti = tool_input if isinstance(tool_input, dict) else {}
     # 0.2.56 client: what the hook cannot see or what breaks the "no write outside the project" premise -> doubt (never strict)
     doubt = cli_doubts(_ancestry()) if cli is None else []
@@ -1352,10 +1352,10 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
         "excluded": union("sandbox", "excludedCommands")[:MAX_LIST],
         "ignore_violations": bool(scalar("sandbox", "ignoreViolations")),
         "fs_disabled": scalar("sandbox", "filesystem", "disabled"),
-        # 06.11 (r0260): Claude Code's sandbox refuses writes to .git/config unless this is true (runtime: "Enables git remote URL
+        # 06.11: Claude Code's sandbox refuses writes to .git/config unless this is true (runtime: "Enables git remote URL
         # updates while keeping .git/hooks protected"); true = core.hooksPath / filters writable from the sandbox -> the witness: not strict
         "allow_git_config": _bool_or_none(scalar("sandbox", "filesystem", "allowGitConfig")),
-        # r0528: denyRead has 64 entries of quiet mode alone (strict.deny_list on macOS); with the project's .env files (strict.project_env_files)
+        # denyRead has 64 entries of quiet mode alone (strict.deny_list on macOS); with the project's .env files (strict.project_env_files)
         # or the person's own entries the 64 cap cut the last secrets off and the fact was "not strict"; the witness accepts 256
         "deny_read": [x for x in deny if x][:MAX_DENY],
         "allow_read": [x for x in allow if x][:MAX_LIST],
@@ -1365,17 +1365,17 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
         "all_unix_sockets": scalar("sandbox", "network", "allowAllUnixSockets"),
         "mach_lookup": union("sandbox", "network", "allowMachLookup")[:MAX_LIST],
         "local_binding": scalar("sandbox", "network", "allowLocalBinding"),
-        # r0400v (L3 27.11 r0400push, finding 3): "Your proxy takes over filtering, and Claude Code stops applying its domain lists"
+        # (seen live): "Your proxy takes over filtering, and Claude Code stops applying its domain lists"
         # (settings-reference, sandbox.network.httpProxyPort / socksProxyPort): the key NAMES set in any readable layer (any value)
         "proxy_ports": [k for k in PROXY_KEYS if any(_get(d, "sandbox", "network", k) is not None for d in ok)],
         "weaker": [k for k in WEAKER if scalar("sandbox", k) is True],
         "env_scrub": str(scrub).strip().lower() in ("1", "true", "yes"),
-        "env_hidden": env_hidden(env, denv),             # 12.11 (r0263): the agent key out of sandboxed commands without the scrub
+        "env_hidden": env_hidden(env, denv),             # 12.11: the agent key out of sandboxed commands without the scrub
         "disable_flag": ti.get("dangerouslyDisableSandbox") not in (None, False),   # any other value: fail closed
         "env_files": envf,
-        "env_tokens": env_tokens(env, domains[:MAX_LIST], env_denied(L, ("deny",))),    # r0398: a masked token still acts (env_masked)
+        "env_tokens": env_tokens(env, domains[:MAX_LIST], env_denied(L, ("deny",))),    # a masked token still acts (env_masked)
         "env_masked": env_masked(env, L),
-        # 11.11 (r0260): names only; r0400v: + the other checkouts of the home while a write host is listed
+        # 11.11: names only; + the other checkouts of the home while a write host is listed
         "cred_files": cred_files(project, home, env, deny=[x for x in deny if x], scan_home=bool(write_hosts(domains[:MAX_LIST]))),
         "strict_allowlist": strict_allow if isinstance(strict_allow, bool) else None,
         "managed_domains_only": managed_only,
@@ -1384,14 +1384,14 @@ def fact(tool_input, project, env=None, home=None, platform=None, transcript=Non
     } | ({"linux": linux_probe(plat)} if plat in LINUX_KINDS else {})
 
 
-# ---- 0.2.58b (L3 04.11): `--doctor` says whether the sandbox is strict for a folder -------------------------------------------------
+# ---- 0.2.58b (seen live): `--doctor` says whether the sandbox is strict for a folder -------------------------------------------------
 # The witness (server/app/hookjudge/sandbox.py:evaluate) decides "strict" from this very fact; the client has no copy of the server, so this
 # is a SHORT mirror of its conditions, for the doctor's one line only. It never allows anything: the hook still sends the fact and the
 # witness decides. Where the mirror and the server could differ, the line says NOT strict (fail closed in the words).
 SECRETS = (".ssh", ".aws", ".config/gh", ".netrc", ".docker", ".kube", ".gnupg", ".npmrc", ".pypirc", ".git-credentials",
            ".config/gcloud", ".azure", ".config/deus-witness", ".claude.json", ".claude/.credentials.json")
-# 11.11 (r0260) = server hookjudge/sandbox.CRED_SOURCES (the reasons are there): where code would find a credential to act in the person's
-# name -- the login keychain (L2 10.11: denied -> `security` finds nothing), the browsers' cookie stores, the editors' token stores, CLI
+# 11.11 = server hookjudge/sandbox.CRED_SOURCES (the reasons are there): where code would find a credential to act in the person's
+# name -- the login keychain (seen live: denied -> `security` finds nothing), the browsers' cookie stores, the editors' token stores, CLI
 # files. --setup-strict writes them into denyRead; the witness lets a write host of allowedDomains keep the strict fact for code only
 # when every one is denied and cred_files (below) is empty.
 CRED_SOURCES = ("Library/Keychains", "Library/Cookies", "Library/HTTPStorages", "Library/Safari", "Library/Containers/com.apple.Safari",
@@ -1405,7 +1405,7 @@ CRED_SOURCES = ("Library/Keychains", "Library/Cookies", "Library/HTTPStorages", 
 
 
 def cred_sources(platform) -> tuple:
-    """13.11 (r0268): the credential places of ~ for this system (Linux / WSL2: CRED_SOURCES_LINUX)."""
+    """13.11: the credential places of ~ for this system (Linux / WSL2: CRED_SOURCES_LINUX)."""
     return CRED_SOURCES_LINUX if platform in LINUX_KINDS else CRED_SOURCES
 
 
@@ -1425,8 +1425,8 @@ def domain_narrow(d) -> bool:
     return labels[-1] not in LOCAL_TLDS and len([x for x in labels if x != "*"]) >= 2
 
 
-# 10.11 (r0260) = server hookjudge/sandbox.READ_ONLY_HOSTS: hosts known to take no write in the person's name. Any other listed host is a
-# WRITE host: the login keychain is readable from the sandbox (L2 10.11), so code there could push / publish with git's or gh's credential;
+# 10.11 = server hookjudge/sandbox.READ_ONLY_HOSTS: hosts known to take no write in the person's name. Any other listed host is a
+# WRITE host: the login keychain is readable from the sandbox (seen live), so code there could push / publish with git's or gh's credential;
 # the witness then asks about lines that run code (the server decides; this is the doctor's words).
 READ_ONLY_HOSTS = frozenset({"codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com", "files.pythonhosted.org",
                              "pypi.org", "proxy.golang.org", "sum.golang.org", "index.crates.io", "static.crates.io"})
@@ -1442,7 +1442,7 @@ def write_hosts(domains) -> list:
 
 
 def linux_reasons(f) -> list:
-    """13.11 (r0268) = server hookjudge/sandbox.linux_why, the doctor's words: what the Linux / WSL2 fact lacks."""
+    """13.11 = server hookjudge/sandbox.linux_why, the doctor's words: what the Linux / WSL2 fact lacks."""
     lx = f.get("linux") if isinstance(f, dict) else None
     if not isinstance(lx, dict):
         return ["Linux sandbox facts not reported (update deus-witness)"]
@@ -1472,7 +1472,7 @@ def linux_reasons(f) -> list:
     return why
 
 
-# r0659 (Деус 16.12, итог 56): = server hookjudge/sandbox.NET_LOCKED_MODES
+# = server hookjudge/sandbox.NET_LOCKED_MODES
 NET_LOCKED_MODES = ("auto", "default", "acceptEdits", "plan")
 
 
@@ -1482,7 +1482,7 @@ def strict_reasons(f, home) -> list:
     if not isinstance(f, dict):
         return ["no sandbox fact"]
     if f.get("platform") in ("linux", "wsl2"):
-        why += linux_reasons(f)                       # 13.11 (r0268): Claude Code's Linux sandbox (bubblewrap) counts too
+        why += linux_reasons(f)                       # 13.11: Claude Code's Linux sandbox (bubblewrap) counts too
     elif f.get("platform") != "darwin":
         why.append("platform %s: quiet mode needs macOS, Linux or WSL2" % f.get("platform"))
     bad = sorted(k for k, v in (f.get("sources") or {}).items() if v not in ("ok", "absent"))
@@ -1507,7 +1507,7 @@ def strict_reasons(f, home) -> list:
     if f.get("excluded"):
         why.append("sandbox.excludedCommands is not empty")
     if f.get("domains"):
-        # 10.11 (r0260, Р-1011-сеть-в-строгой): a narrow list keeps the sandbox strict (the server's hookjudge/sandbox.evaluate decides)
+        # 10.11: a narrow list keeps the sandbox strict (the server's hookjudge/sandbox.evaluate decides)
         if not all(domain_narrow(x) for x in f["domains"]):
             why.append("network: allowedDomains has a wide entry")
         if not isinstance(f.get("domains_user"), list) or not set(f["domains"]) <= set(f["domains_user"]):
@@ -1515,7 +1515,7 @@ def strict_reasons(f, home) -> list:
         if f.get("env_tokens") != []:
             why.append("network: allowedDomains listed while the environment carries a publishing token")
         if f.get("env_masked"):
-            why.append("network: a masked token is put into requests to a listed host (r0398)")
+            why.append("network: a masked token is put into requests to a listed host")
     if f.get("proxy_ports"):
         why.append("network: %s is set (your proxy filters the hosts, not Claude Code)" % "/".join(f["proxy_ports"][:2]))
     if f.get("unix_sockets") or f.get("all_unix_sockets") is True:
@@ -1526,9 +1526,9 @@ def strict_reasons(f, home) -> list:
         why.append("network: allowMachLookup")
     if f.get("strict_allowlist") is not True and f.get("managed_domains_only") is not True and f.get("permission_mode") is not None \
             and f.get("permission_mode") not in NET_LOCKED_MODES:
-        # r0659 (Деус 16.12, итог 56): default / acceptEdits / plan are quiet too -- Claude Code asks the person in the terminal about a
+        # default / acceptEdits / plan are quiet too -- Claude Code asks the person in the terminal about a
         # host off the list, it does not let it out silently (= server sandbox.NET_LOCKED_MODES). Not quiet: bypassPermissions, unknown.
-        # r0657 (Р-1512-strict-set (а)+(г)): quiet mode no longer sets strictAllowlist. In auto mode the proxy refuses a host the command
+        # (): quiet mode no longer sets strictAllowlist. In auto mode the proxy refuses a host the command
         # does not name and the witness asks about one it names (allowed_domains); in any other mode it is not quiet (bypassPermissions
         # lets any host through, default / acceptEdits prompt in the terminal). No mode known (the doctor, SessionStart): the witness
         # decides per call by the event's mode (server sandbox.net_locked).
@@ -1576,19 +1576,19 @@ def strict_line(project, env=None, home=None, platform=None) -> str:
     return "sandbox: NOT strict (%s)" % "; ".join(why[:6])
 
 
-# ---- r0400: a hint to the AGENT after a command the sandbox broke in a known way (PostToolUse / PostToolUseFailure of Bash) ----
-# r0400: a hint to the AGENT after a command Claude Code's sandbox broke in a known way (PostToolUseFailure / PostToolUse of Bash).
+# --: a hint to the AGENT after a command the sandbox broke in a known way (PostToolUse / PostToolUseFailure of Bash) ----
+# a hint to the AGENT after a command Claude Code's sandbox broke in a known way (PostToolUseFailure / PostToolUse of Bash).
 #
-# Why (L3 26.11, l3-cc-2611/r0400/h08-B-itog.txt, CC 2.1.332, macOS Seatbelt, the profile of --setup-strict): the sandbox refuses a write to
+# Why (seen live, l3-cc-2611.txt, CC 2.1.332, macOS Seatbelt, the profile of --setup-strict): the sandbox refuses a write to
 # EVERY `.git/config` (and `config.lock`) and `.git/hooks/` under the project, not only the project's own (the docs say "in your working
 # directory only"; the kernel denies `vendor/x/.git/config` too). `git clone URL vendor/x` / `git init vendor/x` then fail with
 # "could not lock config file .../.git/config: Operation not permitted" whatever the settings: an allowWrite entry cannot lift a protected
 # path (docs, "Protected paths"). Witness cannot open it and must not. What still works inside the sandbox (same L3 run):
 #   `git clone --separate-git-dir=vendor/x.git URL vendor/x`   (V5: the git folder is not named .git; `git -C vendor/x log` works)
 #   `git clone URL "$TMPDIR/x"`                                  (V6/E4: the clone stays in the temp folder)
-# An agent that sees only "Operation not permitted" gives up or asks the person to run it; the hint names the form that works (L3 26.11,
+# An agent that sees only "Operation not permitted" gives up or asks the person to run it; the hint names the form that works (seen live,
 # real Haiku agent, task "clone into vendor/hello": without the hint 1/2 done, with it 2/2, both by --separate-git-dir). The witness judges
-# that form silently in quiet mode (stend 0.2.176, l3-cc-2611/r0400); "clone into $TMPDIR, then mv into the project" also lands but is
+# that form silently in quiet mode (stend 0.2.176, l3-cc-2611); "clone into $TMPDIR, then mv into the project" also lands but is
 # asked (a question of the owner), so the hint does not name it.
 #
 # What it is NOT: no decision (the call already ran and failed), no change of any command (no updatedInput), nothing told to the witness.
@@ -1618,9 +1618,9 @@ def _hint_texts(v, out, depth=0):
             _hint_texts(x, out, depth + 1)
 
 
-# r0657 (Р-1512-strict-set (г); L2 15.12 экран 20): the sandbox's proxy refused a host. Without a word the agent told the person to run
+# the sandbox's proxy refused a host. Without a word the agent told the person to run
 # `! curl ...` -- a command typed after `!` runs outside the sandbox and outside every hook: no question, no record. The words of the
-# refusal, as Claude Code 2.1.348 prints them (L2 15.12 E1 / X1):
+# refusal, as Claude Code 2.1.348 prints them (seen live E1 / X1):
 #   strictAllowlist on:   "... host is not on the allow list"; a retry with allowed_domains: "allowed_domains cannot widen network access"
 #   auto mode, no lock:   "<sandbox_violations> deny network-outbound HOST:443 (not in this command's allowed_domains ..."
 NET_REFUSED = re.compile(r"deny network-outbound|not in this command's allowed_domains|host is not on the allow ?list|"
@@ -1636,7 +1636,7 @@ HINT_NET_LOCKED = ("Deus Witness note: this computer's sandbox refuses every hos
                    "running `deus-witness-hook --setup-strict` again (then a new session) lets Witness ask them about new hosts instead.")
 
 
-# r0657b (R0657-ATAKA 3): the words of the proxy's refusal are looked for ONLY where Claude Code itself writes them -- the trailing
+# the words of the proxy's refusal are looked for ONLY where Claude Code itself writes them -- the trailing
 # <sandbox_violations> block of the error text, the stderr of the tool's answer (and any field of it but stdout), Claude Code's own
 # "allowed_domains cannot widen" refusal at the start of the error. A file printed by `cat` (stdout: data) that quotes the words is no
 # refusal. Honest limit: a failing command whose OWN output ends with a forged block still gets the hint; the hint changes no decision
@@ -1662,8 +1662,8 @@ def _net_texts(ev):
 
 
 def after_hint(ev) -> dict | None:
-    """-> the hook output with the hint for the agent, or None. Only Bash; the git refusal on a .git/config path (r0400), or the sandbox
-    proxy's refusal of a host (r0657)."""
+    """-> the hook output with the hint for the agent, or None. Only Bash; the git refusal on a .git/config path, or the sandbox
+    proxy's refusal of a host."""
     try:
         if not isinstance(ev, dict) or ev.get("hook_event_name") not in HINT_AFTER or ev.get("tool_name") != "Bash":
             return None

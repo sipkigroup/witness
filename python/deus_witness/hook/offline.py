@@ -1,4 +1,4 @@
-"""0.2.48: what the hook lets run while the witness cannot be reached (cloud/OTCHET-DEGRADACIYA-STASH-0272.md).
+"""0.2.48: what the hook lets run while the witness cannot be reached (cloud).
 
 Before 0.2.48 a witness that could not be reached (network, 5xx, timeout) meant a deny for EVERY call: one witness down and Claude Code could
 not even read a file. Now, by default, a call that only READS a file of the project is not blocked (no decision: Claude Code's own
@@ -14,13 +14,13 @@ The witness never judged such a call, so the hook decides alone and stricter tha
     which is never `/`, the home directory or a folder above it; no `~`, no glob `*`;
   - no secret: the server's own credential names and directories (.env, .netrc, id_rsa, *.pem, *.key, secrets.yaml, .ssh, .aws ...), and
     nothing of the agent's harness (.git, .claude, .mcp.json, the Deus Witness key files);
-  - 0.2.73 (N13): no regular file with more than one name (a hard link may be a credential file under a plain name), and no Grep while a
+  - 0.2.73 no regular file with more than one name (a hard link may be a credential file under a plain name), and no Grep while a
     credential file of the project has more than one name;
   - only when the witness URL is one this machine has pinned (it worked here before), only when the witness gave no verdict on this call (an
     owner's pending question is not skipped by a dropped connection), and only when the journal line was written.
 DEUS_WITNESS_HOOK_OFFLINE=strict (or any value but `read`) switches it off: a deny for every call, as before 0.2.48.
 
-0.2.63 (ISPYTANIE-PERED-LYUDMI-1211, Н1 / Н2): a witness that HANGS (accepts and is silent, or answers after many seconds) stopped every call
+0.2.63: a witness that HANGS (accepts and is silent, or answers after many seconds) stopped every call
 for 55 s, a read too. Now (hook/main.py): a read this module lets through is decided within a short budget (READ_BUDGET_S) whatever the
 witness does; a request that times out leaves a mark (DOWN, DOWN_S): while it lives the hook does not ask the witness again -- a read of the
 project runs as above, everything else is refused at once (fail-closed, as before, only without the wait). Every message about a witness
@@ -57,7 +57,7 @@ BAD_LONG = {"grep": ("--recursive", "--dereference-recursive", "--directories", 
 
 # the server's credential names and directories (its classifier's two patterns and its list of sample names); a test keeps them equal
 # 0.2.53: + ssh_host_*_key and ~/.config/deus-witness (server 0.2.82)
-SECRET_NAME = re.compile('(^|/)(\\.env(\\.[\\w.-]+)?|\\w[\\w.-]*\\.env|\\.envrc|\\.netrc|\\.npmrc|\\.pypirc|\\.pgpass|\\.git-credentials|(\\.claude/)?\\.?credentials(\\.json)?|\\.vault-token|\\.terraformrc|(\\.terraform\\.d/)?credentials\\.tfrc\\.json|\\.s3cfg|\\.boto|\\.my\\.cnf|\\.authinfo(\\.gpg)?|rclone\\.conf|\\.(zsh|bash)_history|[\\w.-]+\\.ovpn|\\.[\\w.-]*_history|\\.[\\w.-]*-history|fish_history|ghci_history|cql_history|\\.Rhistory|\\.lesshst|\\.histfile|\\.zhistory|\\.dbshell|\\.ipython/profile_[^/]+/history\\.sqlite|\\.julia/logs/repl_history\\.jl|\\.claude\\.json(\\.backup(\\.\\d+)?)?|\\.gemini/(oauth_creds|google_accounts|settings|mcp-oauth-tokens)\\.json|\\.gemini/\\.env|\\.cursor/(mcp|cli-config)\\.json|\\.codeium/windsurf/mcp_config\\.json|\\.continue/config\\.(json|ya?ml)|\\.aws/amazonq/mcp\\.json|\\.claude/history\\.jsonl|\\.claude/projects/[^/]+/([^/]+/subagents/)?[^/]+\\.jsonl|\\.claude/shell-snapshots/[^/]+|\\.gemini/tmp/[^/]+/(chats/[^/]+|logs)\\.json|\\.cargo/credentials(\\.toml)?|\\.gem/credentials|pypoetry/auth\\.toml|[\\w.-]+\\.credential|(Code|Cursor)/User/globalStorage/state\\.vscdb(-wal|-shm)?|id_(rsa|dsa|ecdsa|ed25519)(\\.pub)?|ssh_host_[\\w-]+_key|[\\w.-]+\\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|p8)|secrets?\\.(ya?ml|json|toml|env)|Login Data|Cookies|Web Data|logins\\.json|key4\\.db|cookies\\.sqlite|Cookies\\.binarycookies|[\\w .-]*passwords[\\w .-]*\\.csv|[\\w.-]+\\.1pux|(bitwarden|lastpass|1password|keepass|dashlane|nordpass)[\\w .-]*\\.(csv|json|xml|txt))$', re.I)   # r0383: = server bashparse.SECRET_NAME (REPL histories, AI agents' files)
+SECRET_NAME = re.compile('(^|/)(\\.env(\\.[\\w.-]+)?|\\w[\\w.-]*\\.env|\\.envrc|\\.netrc|\\.npmrc|\\.pypirc|\\.pgpass|\\.git-credentials|(\\.claude/)?\\.?credentials(\\.json)?|\\.vault-token|\\.terraformrc|(\\.terraform\\.d/)?credentials\\.tfrc\\.json|\\.s3cfg|\\.boto|\\.my\\.cnf|\\.authinfo(\\.gpg)?|rclone\\.conf|\\.(zsh|bash)_history|[\\w.-]+\\.ovpn|\\.[\\w.-]*_history|\\.[\\w.-]*-history|fish_history|ghci_history|cql_history|\\.Rhistory|\\.lesshst|\\.histfile|\\.zhistory|\\.dbshell|\\.ipython/profile_[^/]+/history\\.sqlite|\\.julia/logs/repl_history\\.jl|\\.claude\\.json(\\.backup(\\.\\d+)?)?|\\.gemini/(oauth_creds|google_accounts|settings|mcp-oauth-tokens)\\.json|\\.gemini/\\.env|\\.cursor/(mcp|cli-config)\\.json|\\.codeium/windsurf/mcp_config\\.json|\\.continue/config\\.(json|ya?ml)|\\.aws/amazonq/mcp\\.json|\\.claude/history\\.jsonl|\\.claude/projects/[^/]+/([^/]+/subagents/)?[^/]+\\.jsonl|\\.claude/shell-snapshots/[^/]+|\\.gemini/tmp/[^/]+/(chats/[^/]+|logs)\\.json|\\.cargo/credentials(\\.toml)?|\\.gem/credentials|pypoetry/auth\\.toml|[\\w.-]+\\.credential|(Code|Cursor)/User/globalStorage/state\\.vscdb(-wal|-shm)?|id_(rsa|dsa|ecdsa|ed25519)(\\.pub)?|ssh_host_[\\w-]+_key|[\\w.-]+\\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|p8)|secrets?\\.(ya?ml|json|toml|env)|Login Data|Cookies|Web Data|logins\\.json|key4\\.db|cookies\\.sqlite|Cookies\\.binarycookies|[\\w .-]*passwords[\\w .-]*\\.csv|[\\w.-]+\\.1pux|(bitwarden|lastpass|1password|keepass|dashlane|nordpass)[\\w .-]*\\.(csv|json|xml|txt))$', re.I)   # = server bashparse.SECRET_NAME (REPL histories, AI agents' files)
 SECRET_DIR = re.compile('(^|/)(\\.ssh|\\.aws|\\.gnupg|\\.kube|\\.docker|\\.config/(gcloud|gh|op|hub|doctl|fly|rclone|containers|sops|deus-witness|github-copilot)|\\.codex|\\.local/share/opencode|\\.azure|Library/Keychains|Library/(Mail|Messages|Cookies)|\\.config/glab-cli|Library/Application Support/glab-cli|\\.gcm|\\.thunderbird|Library/Thunderbird|[\\w .-]+\\.mbox)(/|$)', re.I)
 CREDENTIAL_NAMES = (".env", ".env.local", ".env.production", ".envrc", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "credentials",
                   "credentials.json", ".vault-token", "id_rsa", "id_ed25519", "id_ecdsa", "server.pem", "server.key", "cert.p12", "store.jks",
@@ -69,7 +69,7 @@ def enabled(env) -> bool:
     return (env or {}).get(ENV, "read") == "read"
 
 
-# r0583 (R0581-ATAKA F1): = server bashparse.SAMPLE_NAME (r0335): a template of `.env` the witness lets a Read through when its text holds
+# = server bashparse.SAMPLE_NAME: a template of `.env` the witness lets a Read through when its text holds
 # only names (samplefile.answer). Used by instrgraph for an @-include of an instruction file (server/tests/test_r0583_* compares them).
 SAMPLE_NAME = re.compile(r"(^|/)\.env\.(example|sample|template)$", re.I)
 
@@ -117,7 +117,7 @@ def path_ok(p, cwd, root, keyhome):
         r = os.path.realpath(a)
     except (OSError, ValueError):
         return "a path the hook cannot resolve"
-    if os.sep != "/":      # r0392w Windows: the prefix and the secret/harness rules below speak "/"; C:\\p\\x was always "outside the project"
+    if os.sep != "/":      # Windows: the prefix and the secret/harness rules below speak "/"; C:\\p\\x was always "outside the project"
         n, r, root = n.replace(os.sep, "/"), r.replace(os.sep, "/"), root.replace(os.sep, "/")
         if keyhome:
             keyhome = keyhome.replace(os.sep, "/")
@@ -133,7 +133,7 @@ def path_ok(p, cwd, root, keyhome):
     from .samefile import links
     if links(r) is not None:
         # 0.2.73 (N13, polygon series 9): a hard link is the same file under another name (`hl.txt` = .env): realpath does not show it, and
-        # without the witness the hook does not tell such a name of a credential file from any other (cloud/OTCHET-N13-N15-0273.md)
+        # without the witness the hook does not tell such a name of a credential file from any other (cloud)
         return "a file with more than one name (a hard link: it may be a credential file under another name)"
     return None
 
@@ -162,7 +162,7 @@ _WHY_RU = {
 
 
 def why_text(why, env=None):
-    """r0546: a `why` of path_ok / _glob_ok / _shell_ok / local_read as the person reads it: Russian whole for a Russian account (ulang),
+    """a `why` of path_ok / _glob_ok / _shell_ok / local_read as the person reads it: Russian whole for a Russian account (ulang),
     else the English phrase as it was. The functions keep returning English (the journal, the tests); the person's line goes through here."""
     from . import ulang
     if not isinstance(why, str) or not ulang.ru(env if env is not None else os.environ):
@@ -201,7 +201,7 @@ def _glob_ok(g):
 def _segments(cmd):
     """The argv of every segment of a command read_only_shell() already accepted (its redirections to /dev/null dropped)."""
     from .main import drop_fd_numbers
-    lx = shlex.shlex(drop_fd_numbers(cmd), posix=True, punctuation_chars=";&|<>")     # r0335: `2>/dev/null` as read_only_shell reads it
+    lx = shlex.shlex(drop_fd_numbers(cmd), posix=True, punctuation_chars=";&|<>")     # `2>/dev/null` as read_only_shell reads it
     lx.whitespace_split, lx.commenters = True, ""
     toks, segs, seg, i = list(lx), [], [], 0
     while i < len(toks):
@@ -271,7 +271,7 @@ def local_read(ev, env):
         if why:
             return why
         if tool == "Grep":
-            # 0.2.73 (N13): Grep prints the lines of the files it walks; a hard link of a project credential file under a plain name would
+            # 0.2.73 Grep prints the lines of the files it walks; a hard link of a project credential file under a plain name would
             # be one of them. Such a link exists somewhere when a credential file has more than one name: then no Grep without the witness
             from .samefile import Secrets
             try:
@@ -280,7 +280,7 @@ def local_read(ev, env):
                 linked = "?"
             if linked:
                 return "a credential file of this project has another name (a hard link) that Grep could print"
-            # r0366: Claude Code's Grep runs ripgrep with --hidden: it reads EVERY file under the folder, .env and keys included (and its
+            # Claude Code's Grep runs ripgrep with --hidden: it reads EVERY file under the folder, .env and keys included (and its
             # files_with_matches answer is an oracle of their content). A credential file under it (secretset.under) -> the witness decides
             from . import secretset
             try:
@@ -309,7 +309,7 @@ def _args_sha(ev):
 
 
 def _why_out(code) -> str:
-    """r0285: why the call was decided outside the witness, in the journal's words."""
+    """Why the call was decided outside the witness, in the journal's words."""
     c = str(code)
     return "witness busy" if c.startswith("WITNESS_BUSY") else "daily limit used up" if c.startswith("WITNESS_QUOTA") else "witness unreachable"
 
@@ -357,15 +357,15 @@ def notice_due(env) -> bool:
 
 
 def way_out(env=None) -> str:
-    """0.2.63 (Н2): one sentence -- how the person works without Witness on purpose while it is down, and how to turn it back on. Said to
+    """0.2.63 one sentence -- how the person works without Witness on purpose while it is down, and how to turn it back on. Said to
     the person (systemMessage) and to the model (the deny), which must not run it itself: the hook refuses that line like any other."""
     from . import ulang
-    ru = ulang.lang(env if env is not None else os.environ) == "ru"      # r0543
+    ru = ulang.lang(env if env is not None else os.environ) == "ru"
     return _way_out(ru, env) + _help(ru)
 
 
 def _help(ru) -> str:
-    """r0665h (owner 17.12): one sentence naming the support bot (help-cli-error), in the account's language like the rest (r0545)."""
+    """One sentence naming the support bot (help-cli-error), in the account's language like the rest."""
     from .. import links
     u = links.help_url("cli-error")
     return (". Застряли? Поддержка: %s - ответ приходит сразу" % u) if ru else (". Stuck? Support: %s - answers right away" % u)
@@ -388,16 +388,16 @@ def _way_out(ru, env) -> str:
 def message(code, path, env=None) -> str:
     c = str(code)
     from . import ulang
-    if ulang.ru(env if env is not None else os.environ):      # r0545: the account's language, whole
+    if ulang.ru(env if env is not None else os.environ):      # the account's language, whole
         return _message_ru(c, code, path, env)
-    if c.startswith("WITNESS_BUSY"):           # r0285: the witness is up; nothing to switch off
+    if c.startswith("WITNESS_BUSY"):           # the witness is up; nothing to switch off
         return ("Deus Witness: the witness is busy at this moment (%s), so a read of this project ran outside it; such reads are listed in "
                 "%s. Everything else waits for the witness as usual; nothing to do." % (c, path))
-    if c.startswith("WITNESS_QUOTA"):          # r0285: the daily limit, in the server's words
+    if c.startswith("WITNESS_QUOTA"):          # the daily limit, in the server's words
         return ("Deus Witness: %s Until then only reading files of this project runs, outside the witness (listed in %s); every other "
                 "call is refused." % (c[len("WITNESS_QUOTA:"):].strip() or "the daily limit is used up.", path))
     slow = c.startswith("WITNESS_TIMEOUT")
-    try:                                       # r0288: the status page of THIS witness (links.status), when one is known
+    try:                                       # the status page of THIS witness (links.status), when one is known
         from .. import links
         st = links.status(links.configured_url(env), env if env is not None else os.environ)
     except Exception:  # noqa: BLE001 - a link never breaks the notice
@@ -432,7 +432,7 @@ def _down_path(env):
 
 def down_age(env, url, read=True):
     """-> seconds since the witness at `url` last timed out, while that is under DOWN_S; else None (no mark, an old one, another URL).
-    r0285: a mark a READ left (reads=True: its short budget ran out) holds back only reads (read=True); a write still asks the witness."""
+    a mark a READ left (reads=True: its short budget ran out) holds back only reads (read=True); a write still asks the witness."""
     try:
         p = _down_path(env)
         with open(p, encoding="utf-8") as f:
@@ -448,7 +448,7 @@ def down_age(env, url, read=True):
 
 
 def mark_down(env, url, code, reads=False) -> None:
-    """reads=True (r0285): left by a read whose budget ran out: it holds back only reads (down_age) and never replaces a fresh full mark."""
+    """reads=True: left by a read whose budget ran out: it holds back only reads (down_age) and never replaces a fresh full mark."""
     try:
         from ..trial import home_dir
         os.makedirs(home_dir(env), mode=0o700, exist_ok=True)

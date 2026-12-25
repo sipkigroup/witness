@@ -29,14 +29,14 @@ Flags: --tee-expect=<expect.json>, --tee-intel-root=<pem>, --tee-collateral=<dir
 one is `ledger: invalid VERDICT_NOT_REPRODUCIBLE`); `decisions: NOT_REPLAYABLE ...` for `command` actions (their fields come from the server's
 shell parser). views/<rid>.json (views/allowance-<id>.json): the shown object; `VIEW_MISMATCH` / `VIEW_NOT_SIGNED` are INVALID; a signed
 presentation hash without its object is `warning VIEW_UNVERIFIABLE` (INVALID with --require-views).
-0.2.54 (R5): every signed record is walked (APPROVAL, ALLOWANCE, signed release advisory/<rid>.json): a withheld release object is
+0.2.54 every signed record is walked (APPROVAL, ALLOWANCE, signed release advisory/<rid>.json): a withheld release object is
 VIEW_UNVERIFIABLE, a release page that signed no hash VIEW_NOT_SIGNED (warning; INVALID with --require-views); a repeated member name in
 a view file is MALFORMED (I-JSON); files under views/ that are not read are `warning VIEW_EXTRA_FILE`.
 0.2.55: runs/<id>.cose, the CI run context the witness signed (server 0.2.85+; run_context.py, the same bytes as the server's checker):
 signature, ledger position, linked RECEIPT entries (RUN_CONTEXT_SIG / _MALFORMED / _CHAIN / _LINK are INVALID); prints whether the values
 were VERIFIED by the witness from a GitHub OIDC token or DECLARED by the CI job, the repository, commit, run, workflow_ref, actor and how
 many decisions are linked. A member from a later server is `warning RUN_CONTEXT_UNKNOWN_FIELD`, not INVALID.
-r0286 (POSTKVANT-1311): --pq-cutoff=YYYY-MM-DD, the long-term (post-quantum) mode: `pq anchor <batch>: PROVEN before <date> (bitcoin
+--pq-cutoff=YYYY-MM-DD, the long-term (post-quantum) mode: `pq anchor <batch>: PROVEN before <date> (bitcoin
 block H, <time>; ...)` | `pq anchor <batch>: NOT PROVEN (<why>)`; `pq: N of M receipt entries under a Bitcoin anchor dated before <date>`;
 RESULT: VALID only if all are; else RESULT: NOT PROVEN (exit 3); a forgery is INVALID as always. A `pending` OpenTimestamps proof is a
 calendar's promise, not a Bitcoin anchor (said so in the normal mode too). Block date: --pq-headers=<json {"<height>": "<80-byte header
@@ -58,7 +58,7 @@ _FLAGS_VAL = ["--pq-cutoff", "--pq-headers", "--pq-min-work-bits", "--witness-ki
               "--node2-amd-ark", "--node2-expect", "--node2-genesis", "--node2-pin"]
 
 
-# r0286 (crypto agility, POSTKVANT-1311): witness key algorithms this checker verifies, by the name manifest.json gives (COSE alg id).
+# (crypto agility): witness key algorithms this checker verifies, by the name manifest.json gives (COSE alg id).
 # Another name (e.g. a future ML-DSA-65 = -49) is "CANNOT CHECK" + RESULT: NOT PROVEN (exit 3): never VALID, never a crash.
 WITNESS_ALGS = {"EdDSA": -8}
 
@@ -105,7 +105,7 @@ def _main(argv):
         if a.startswith("--") and not (" " not in a and ((name in _FLAGS_BOOL and not eq) or (name in _FLAGS_VAL and eq))):
             print("verify_pack: unknown or malformed argument: %s (one flag per argument; value flags are --name=value)" % repr(a))
             return 2
-    pq = _pq_opts(argv)                      # r0286: --pq-cutoff=YYYY-MM-DD, long-term (post-quantum) mode; None = off
+    pq = _pq_opts(argv)                      # --pq-cutoff=YYYY-MM-DD, long-term (post-quantum) mode; None = off
     if isinstance(pq, str):
         print("verify_pack: " + pq)
         return 2
@@ -179,7 +179,7 @@ def _main(argv):
     print("manifest: %s (%d files)" % ("ok" if not bad else "%d problems" % bad, len(man["files"])))
     ok &= not bad
 
-    walg = man["witness"].get("alg", "EdDSA")     # r0286 (crypto agility): absent = EdDSA (packs before 0.2.x named none)
+    walg = man["witness"].get("alg", "EdDSA")     # (crypto agility): absent = EdDSA (packs before 0.2.x named none)
     if walg not in WITNESS_ALGS:
         print("witness: CANNOT CHECK (key algorithm %r is not one this checker verifies: %s; a newer checker may)"
               % (walg, ", ".join(sorted(WITNESS_ALGS))))
@@ -329,7 +329,7 @@ def _main(argv):
         dl, dw = MC.decide_lines(entries)
         for line in dl:
             print(line)
-        ml, mbad = MC.machine_lines(entries) if hasattr(MC, "machine_lines") else ([], False)    # r0370: machine protection member
+        ml, mbad = MC.machine_lines(entries) if hasattr(MC, "machine_lines") else ([], False)    # machine protection member
         for line in ml:
             print(line)
         if mbad:
@@ -465,7 +465,7 @@ def _main(argv):
     leaves_of_cps = {hashlib.sha256(c).hexdigest() for c in cps.values()}
     unmet = []                               # 0.2.5 (R4-01): anchor records that disclose a batch that was NOT stamped ("failed", or "off": anchoring was switched off)
     good_anchors = {}
-    pq_seen = []                             # r0286: (batch, leaf, what the .ots proved) for --pq-cutoff
+    pq_seen = []                             # (batch, leaf, what the .ots proved) for --pq-cutoff
     confirmed_leaves = set()                 # 0.2.30: leaves whose batch has a Bitcoin attestation that was read (not a bare pending / not-checked proof)
     anchored_leaves = set()                  # 0.2.4: leaves of checkpoints under a batch that was stamped (OpenTimestamps `pending` or confirmed): the anchored CHECKPOINT entries of promises
     for jp in sorted(glob.glob(os.path.join(root, "anchors", "*.json"))):
@@ -565,7 +565,7 @@ def _main(argv):
     if want_wk is None:      # 0.2.40 (HN rehearsal 6, K3/K9): right above RESULT, which stays the exact last line
         print("note: RESULT below means internally consistent (witness key taken from the pack; pass --witness-kid=<kid from "
               "/v1/witness> to pin it)")
-    if ok and not pq_full:                   # r0286: consistent, but not provable after the cutoff (exit 3, as an UNPROVEN bundle)
+    if ok and not pq_full:                   # consistent, but not provable after the cutoff (exit 3, as an UNPROVEN bundle)
         print("RESULT: NOT PROVEN")
         return 3
     print("RESULT: VALID" if ok else "RESULT: INVALID")
@@ -1004,7 +1004,7 @@ def _second_pass(wq, org, entries, principal, entry):
             if e["type"] == "MANDATE":
                 pm = b["mandate"]
                 mandates[pm.get("id")] = pm
-                typ, pay = wa.TYP_MANDATE, cde.dumps(pm)          # r0435 (D-2): 6.1 CDE
+                typ, pay = wa.TYP_MANDATE, cde.dumps(pm)          # (D-2): 6.1 CDE
             elif e["type"] == "CEILING":
                 typ, pay = wa.TYP_CEILING, ceiling_payload(principal, b["id"], b["amount"], b["currency"], b["window_s"])
             elif e["type"] == "REVOCATION":
@@ -1350,7 +1350,7 @@ def _tsa_lines(root, tsa_ca):
 
 
 _last = ""
-_last_btc = {}          # r0286: what the last _ots call read: {"height", "msg"(bytes), "times": {explorer: unix t}} | {"pending": True} | {}
+_last_btc = {}          # what the last _ots call read: {"height", "msg"(bytes), "times": {explorer: unix t}} | {"pending": True} | {}
 
 
 def _ots(path, root_hex, off):
@@ -1381,7 +1381,7 @@ def _ots(path, root_hex, off):
     walk(d.timestamp)
     btc = [(m, a.height) for m, a in atts if isinstance(a, BitcoinBlockHeaderAttestation)]
     if not btc:
-        # r0286: a pending attestation is only a calendar server's promise to put the digest into Bitcoin later -- not a Bitcoin anchor
+        # a pending attestation is only a calendar server's promise to put the digest into Bitcoin later -- not a Bitcoin anchor
         _last_btc = {"pending": any(isinstance(a, PendingAttestation) for _, a in atts)}
         _last = "pending (promised by an OpenTimestamps calendar, not confirmed in Bitcoin)"
         return _last
@@ -1407,7 +1407,7 @@ def _ots(path, root_hex, off):
     return _last
 
 
-# ---------------------------------------------------------------- r0286: long-term (post-quantum) mode, --pq-cutoff=YYYY-MM-DD
+# --------------------------------------------------------------: long-term (post-quantum) mode, --pq-cutoff=YYYY-MM-DD
 # Ed25519 / ES256 / RSA can be forged once a large quantum computer exists. What survives it is the hash chain: a ledger entry under a
 # checkpoint whose batch root is in a Bitcoin block mined BEFORE that day cannot be changed or back-dated later (SHA-256 + proof of work,
 # no signature in the path). In this mode only that counts: a calendar's `pending` promise, RFC 3161 tokens, TEE quotes and CI tokens do

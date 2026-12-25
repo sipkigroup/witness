@@ -24,7 +24,7 @@ from .. import _compat, links
 MIN_CC = (2, 1, 295)                       # first Claude Code with "onFailure": "block" for command hooks
 MARGIN_S = 5.0                             # our own decision must be printed this long before Claude Code cancels the hook
 DEFAULT_CC_TIMEOUT_S = 600.0               # Claude Code's timeout for a command hook without "timeout"
-BUILTIN = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "WebFetch", "Monitor", "Agent")   # r0409: Monitor runs a shell line; r0491: Agent carries the task text (isolation remote: off this computer)
+BUILTIN = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "WebFetch", "Monitor", "Agent")   # Monitor runs a shell line; Agent carries the task text (isolation remote: off this computer)
 # 0.2.12 (R7-06): built-in tools that read files or send data out. Outside the matcher they bypass the witness: `Grep` with pattern "." on .env
 # prints the secret that Read / `cat` would ask about, `WebSearch` sends its query out. Missing ones are a problem, not a note.
 READERS = ("Grep", "Glob", "WebSearch")
@@ -32,7 +32,7 @@ OPTIONAL = ("PowerShell", "NotebookRead", "LS", "ReadMcpResourceTool", "ListMcpR
 MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*"
 
 
-# 29.10 (ReDoS, OTCHET-REDOS-AUDIT-2910 #3): `(\d+)\.` was retried from every digit of a long run ('0' x 32 000: 3 s, quadratic). A number
+# 29.10 (ReDoS, #3): `(\d+)\.` was retried from every digit of a long run ('0' x 32 000: 3 s, quadratic). A number
 # is now tried only from its first digit (the lookbehind): the same leftmost match as before, linear.
 VERSION_RE = re.compile(r"(?<!\d)(\d+)\.(\d+)\.(\d+)")
 
@@ -43,12 +43,12 @@ def parse_version(text: str | None):
 
 
 def claude_version(env=None, runner=subprocess.run, env_fallback=True):
-    """-> (version tuple or None, how it was found). Never raises. r0496 (R0495-ATAKA7 A1): env_fallback=False = only a binary that
+    """-> (version tuple or None, how it was found). Never raises. env_fallback=False = only a binary that
     answered counts (CLAUDE_CODE_VERSION can come from a project's "env": Claude Code itself sets it only for policyHelper, not for hooks)."""
     # The binary that runs us first: CLAUDE_CODE_VERSION can disagree with it (seen 19.10.2026: env 2.1.42, binary 2.1.303).
     e = os.environ if env is None else env
     from . import ulang
-    R = ulang.ru(e)                                  # r0545: the "how" is shown to the person by the doctor
+    R = ulang.ru(e)                                  # the "how" is shown to the person by the doctor
     tried = []
     for exe in [e.get("CLAUDE_CODE_EXECPATH"), "claude"]:
         if not exe:
@@ -182,7 +182,7 @@ def settings_files(project_dir: str | None, env=None):
     return out
 
 
-PRESKILL_MATCHER = "Bash|PowerShell"        # r0495: docs hooks, matcher of PreSkillShellCommand: "tool that runs the command | Bash, PowerShell"
+PRESKILL_MATCHER = "Bash|PowerShell"        # docs hooks, matcher of PreSkillShellCommand: "tool that runs the command | Bash, PowerShell"
 _JUDGING_CMD = re.compile(r"deus-witness-hook|deus[-_]witness[/\\]hook\.(?:sh|cmd|ps1)\b")
 _NOT_JUDGING = ("--session-start", "--session-end", "--post-tool-use", "--prompt-expansion", "--prompt-submit", "--doctor")
 # names a project "env" could use to point this check at a hooks file of its own (Claude Code sets CLAUDE_PLUGIN_ROOT for plugin hooks)
@@ -203,7 +203,7 @@ def _covers(matcher, tool) -> bool:
 
 
 def _argv0(c: str, exec_form: bool = False):
-    """r0496 (R0495-ATAKA7 A4): the program a hook command runs, or None. exec_form (an "args" list beside "command"): Claude Code runs
+    """The program a hook command runs, or None. exec_form (an "args" list beside "command"): Claude Code runs
     "command" itself, no shell, so the whole string is the program; else its first shell word."""
     if exec_form:
         return c
@@ -216,7 +216,7 @@ def _argv0(c: str, exec_form: bool = False):
 
 
 def _ours(exe, root=None) -> bool:
-    """r0496 (A4): argv[0] is OUR hook: named deus-witness-hook(.exe|.cmd) or deus_witness|deus-witness/hook.(sh|cmd|ps1), and when it is a
+    """argv[0] is OUR hook: named deus-witness-hook(.exe|.cmd) or deus_witness|deus-witness/hook.(sh|cmd|ps1), and when it is a
     path (absolute, or ${CLAUDE_PLUGIN_ROOT}/... of the plugin) the file is there. A no-op that only MENTIONS the hook (`true #
     deus-witness-hook`, `echo deus-witness-hook`) is not registration."""
     if not isinstance(exe, str) or not exe:
@@ -240,7 +240,7 @@ def _judges(h, root=None) -> bool:
     c = h.get("command")
     if not isinstance(c, str) or not _JUDGING_CMD.search(c) or any(f in c for f in _NOT_JUDGING):
         return False
-    if not _ours(_argv0(c, isinstance(h.get("args"), list)), root):    # r0496 (A4): by argv[0], not by a substring anywhere in the line
+    if not _ours(_argv0(c, isinstance(h.get("args"), list)), root):    # by argv[0], not by a substring anywhere in the line
         return False
     a = h.get("args")
     return a is None or (isinstance(a, list) and not any(isinstance(x, str) and x in _NOT_JUDGING for x in a))
@@ -269,7 +269,7 @@ def _project_env_names(project_dir) -> set:
 
 
 def preskill_registered(project_dir, env=None) -> bool:
-    """r0495 (R0494-ATAKA6 p.1): is OUR PreSkillShellCommand hook registered where Claude Code runs it for this project? Docs hooks
+    """is OUR PreSkillShellCommand hook registered where Claude Code runs it for this project? Docs hooks
     (PreSkillShellCommand): defined "in a settings file ... or in a plugin"; earlier versions (and installs without the event) run injected
     commands without calling it. Counted: managed settings, the user's settings, the Deus Witness plugin (CLAUDE_PLUGIN_ROOT of this hook
     run, or the plugin registry with the plugin enabled). NOT counted: the project's own settings (the folder being judged can write them),
@@ -332,7 +332,7 @@ def _exe_key(e):
 
 
 def claude_version_cached(env=None, runner=subprocess.run):
-    """r0495 (R0494-ATAKA6 замер): the Claude Code version, read ONCE per hook process and kept per binary (path, mtime, size): `claude
+    """the Claude Code version, read ONCE per hook process and kept per binary (path, mtime, size): `claude
     --version` (up to 2 x 5 s) no longer runs on every tool call. The key is the binary itself, so an updated Claude Code is read again.
     -> version tuple or None."""
     e = os.environ if env is None else env
@@ -351,7 +351,7 @@ def claude_version_cached(env=None, runner=subprocess.run):
                 return tuple(v)
         except Exception:      # noqa: BLE001
             f = None
-    v = claude_version(e, runner, env_fallback=False)[0]      # r0496 (A1): no answer from a binary = unknown (the finding stays)
+    v = claude_version(e, runner, env_fallback=False)[0]      # no answer from a binary = unknown (the finding stays)
     if k != "?":
         _VER_CACHE[k] = v
         if f and v is not None:
@@ -435,7 +435,7 @@ def find_state(project_dir, env=None):
     skipped = []
     active = []
     from . import ulang
-    R = ulang.ru(env if env is not None else os.environ)      # r0545
+    R = ulang.ru(env if env is not None else os.environ)
     for ent in found:
         m = ent[0] in managed
         if flags["managed_disable"]:
@@ -457,7 +457,7 @@ def check(project_dir=None, env=None, runner=subprocess.run):
     e = dict(os.environ if env is None else env)
     problems, notes = [], []
     from . import ulang
-    R = ulang.ru(e)                                  # r0545: the problems and notes in the account's language, whole
+    R = ulang.ru(e)                                  # the problems and notes in the account's language, whole
     def T(en, ruv):
         return ruv if R else en
     ver, how = claude_version(e, runner)
@@ -593,8 +593,8 @@ UNSURE_BANNER_RU = "DEUS WITNESS: ОТСЮДА НЕ ВИДНО, закрывае
 TRY_CMD = "uvx --from deus-witness deus-witness try"     # 0.2.40: a uv user has no `deus-witness` on PATH
 
 
-QUICKSTART_HOOK = links.quickstart(None, "#hook")     # the default service's (r0274: next_steps names the configured witness's)
-SETTINGS_EXAMPLE = links.settings_unattended(None)     # r0487: served by the witness (was GitHub); next_steps names the configured one's
+QUICKSTART_HOOK = links.quickstart(None, "#hook")     # the default service's (next_steps names the configured witness's)
+SETTINGS_EXAMPLE = links.settings_unattended(None)     # served by the witness (was GitHub); next_steps names the configured one's
 
 
 def next_steps(env=None, r=None):
@@ -602,12 +602,12 @@ def next_steps(env=None, r=None):
     0.2.40: the key counts when it is in the key file `try` saved too (the hook reads it there), as check() found it (r)."""
     e = os.environ if env is None else env
     from . import ulang
-    R = (r.get("ru") is True) if isinstance(r, dict) and "ru" in r else ulang.ru(e)      # r0545
+    R = (r.get("ru") is True) if isinstance(r, dict) and "ru" in r else ulang.ru(e)
     out = [""]
-    url = links.configured_url(e)                    # r0274: a self-hosted witness's pages, not ours
+    url = links.configured_url(e)                    # a self-hosted witness's pages, not ours
     ks = r.get("key_source") if r is not None and "key_source" in r else agent_key_source(e)
     if ks is None:
-        # r0487 (N01 08.12: a person read "DEUS_WITNESS_KEY not set -> sign up ... <link>" as one long line and tapped the link text in
+        # (N01 08.12: a person read "DEUS_WITNESS_KEY not set -> sign up ... <link>" as one long line and tapped the link text in
         # vain): the one-command way first, the link alone on its own short line (doctor_open() opens it in the browser for a person)
         out.append(("  Ключа агента пока нет. Проще всего (два касания ключом доступа, без формы; откроется браузер): %s" if R else
                     "  No agent key yet. Easiest (two passkey touches, no form; it opens your browser): %s") % TRY_CMD)
@@ -624,7 +624,7 @@ def next_steps(env=None, r=None):
 
 
 def doctor_open(r, env=None, isatty=None, opener=None):
-    """r0487 (N01 08.12): `--doctor` run by a person at a terminal with no key anywhere opens the sign-up page in the browser itself
+    """(N01 08.12): `--doctor` run by a person at a terminal with no key anywhere opens the sign-up page in the browser itself
     (the hook opens the approval page the same way), so nobody has to copy a link out of the terminal. Only when stdout is a terminal
     (an agent that runs --doctor captures stdout: nothing opens) and never with DEUS_WITNESS_OPEN_BROWSER=0. The page asks for
     nothing by itself: a sign-up needs the person's passkey. -> the URL opened, or None."""
@@ -645,7 +645,7 @@ def doctor_open(r, env=None, isatty=None, opener=None):
 
 
 def report_text(r) -> str:
-    R = r.get("ru") is True                      # r0545: said in the account's language (check() decided)
+    R = r.get("ru") is True                      # said in the account's language (check() decided)
     lines = [("Claude Code: %s (%s)" % (r["version"] or "неизвестно", r["version_source"])) if R else
              ("Claude Code: %s (%s)" % (r["version"] or "unknown", r["version_source"]))]
     if r["problems"]:

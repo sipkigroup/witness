@@ -21,7 +21,7 @@ asks the witness how many of each it saw (GET /v1/hook/run/<nonce>) and counts t
 transcript (<config dir>/projects/<project>/<session>.jsonl, lines written during the run):
 
   witness judged >= 1 call                                  pass (a transcript with more covered calls than judged ones: a warning)
-  session start seen, 0 judged, transcript shows tool calls  FAIL: the PreToolUse hook did not run (F2)
+  session start seen, 0 judged, transcript shows tool calls  FAIL: the PreToolUse hook did not run
   session start seen, 0 judged, no transcript found          pass, or FAIL with --expect-tools
   nothing seen, the transcript shows no tool call           pass with a warning: nothing ran unwitnessed, but the hook was not shown
                                                             to be on (a PreToolUse-only hook is silent when no tool runs; F3)
@@ -53,7 +53,7 @@ ENV_BARE_FROM = "DEUS_WITNESS_BARE_DEFAULT_FROM"
 ENV_NONCE = "DEUS_WITNESS_RUN_NONCE"          # RT-0.2.41: the witness' one-time nonce of this run (server 0.2.63+)
 NONCE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 # the tools the plugin's PreToolUse matcher covers (release/out/open-repo/plugins/deus-witness/hooks/hooks.json): only these are expected
-# to be judged; TodoWrite, TaskCreate and the like run without the hook by design (r0491: Agent and its old name Task are covered,
+# to be judged; TodoWrite, TaskCreate and the like run without the hook by design (Agent and its old name Task are covered,
 # anchored: an unanchored "Task" would also match TaskCreate / TaskUpdate / TaskOutput, Claude Code tests the matcher as a regex search)
 COVERED = re.compile(r"(Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Read|Grep|Glob|LS|WebFetch|WebSearch|Monitor|^Agent$|^Task$|^Skill$|"
                      r"ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*)")
@@ -158,14 +158,14 @@ def decide(starts: int, judged: int, tools, expect_tools: bool = False, source: 
 
 
 def counts(marks: dict):
-    """local marks -> (starts, judged)."""
+    """Local marks -> (starts, judged)."""
     starts = sum(v for k, v in marks.items() if k in ("client-session-start", "plugin-session-start-on"))
     judged = sum(v for k, v in marks.items() if k in ("client-pretool", "plugin-pretool-on"))
     return starts, judged
 
 
 def verdict(marks: dict, tools=None, expect_tools=False):
-    """local marks -> (witnessed, message). 0.2.41 kept for callers; RT-0.2.41: a session-start mark alone with tool calls is a failure."""
+    """Local marks -> (witnessed, message). 0.2.41 kept for callers; RT-0.2.41: a session-start mark alone with tool calls is a failure."""
     st, msg = decide(*counts(marks), tools, expect_tools, "local", _plugin_failure(marks))
     return st != "fail", msg
 

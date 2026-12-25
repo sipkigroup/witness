@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 class _LazyAsyncio:
-    """r0432: asyncio (12 ms to import) is needed only by the MCP proxy's stdin reader below; the hook imports this module on every call.
+    """asyncio (12 ms to import) is needed only by the MCP proxy's stdin reader below; the hook imports this module on every call.
     The first attribute asked for imports it and puts the real module in its place."""
 
     def __getattr__(self, name):
@@ -33,7 +33,7 @@ def home(env=None) -> str:
 
 
 def locked_root(env=None, allowed_uids=(0,)):
-    """r0368: the root folder of `deus-witness lock` when this process was started by its root hook copy (which sets
+    """The root folder of `deus-witness lock` when this process was started by its root hook copy (which sets
     DEUS_WITNESS_LOCKED_ROOT) and that folder is owned by root all the way up, writable by nobody else; else None. Then the agent key
     and the witness pin are read ONLY from that folder (an agent could write its own key / pin / URL into its home). A variable that
     names a folder the agent owns gives None: the ordinary places, as without the lock."""
@@ -80,6 +80,41 @@ def write_private_text(path: str, text: str) -> None:
     fd = os.open(path, private_open_flags(), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+
+
+def print_and_exit(fn, argv) -> None:
+    """End a command that only prints (`review`, `ask-next-time`) the way a shell tool ends. A terminal
+    without UTF-8 gets \\uXXXX for what it cannot show, instead of an error and no text; a reader that went away (`| head`, `q` in less)
+    is quiet, 128 + SIGPIPE; any other failure to write (a full disk) is one line and 1."""
+    for st in (sys.stdout, sys.stderr):
+        try:
+            st.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+    try:
+        try:
+            rc = fn(argv)
+        except SystemExit as x:                        # argparse: --help, a wrong option
+            rc = x.code
+        except KeyboardInterrupt:                      # Ctrl-C while a long history is read: a word, not a page of traceback
+            print("\nStopped.", file=sys.stderr)
+            rc = 130
+        if sys.stdout is not None:
+            sys.stdout.flush()
+        sys.exit(rc)
+    except BrokenPipeError:
+        rc = 141
+    except OSError as x:
+        rc = 1
+        try:
+            print("deus-witness: the text could not be written: %s" % (x.strerror or type(x).__name__), file=sys.stderr)
+        except OSError:
+            pass
+    try:                                               # what is still in the buffer goes nowhere, so the interpreter's own flush is quiet
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        pass
+    sys.exit(rc)
 
 
 READER_THREAD_STARTED = False      # a reader thread may still sit in a blocking read: the process must end with exit_now(), not by interpreter shutdown

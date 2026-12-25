@@ -9,7 +9,7 @@ yours; --force makes a new one anyway). The previous trial is erased only AFTER 
 
 What it does, in this order:
   1. asks the witness for a trial account: an agent key + the recommended mandate for THIS project as a draft (nothing is signed);
-  2. prints what the hook will send to the witness (and links to the privacy summary and the coverage table) - only once it exists (N4);
+  2. prints what the hook will send to the witness (and links to the privacy summary and the coverage table) - only once it exists ;
   3. saves the agent key to <DEUS_WITNESS_HOME or ~/.config/deus-witness>/agent-key.json (mode 600); the hook and the Claude Code plugin
      read it when DEUS_WITNESS_KEY is not set;
   4. opens the witness page in your browser. When Claude Code first needs you, that page asks for two passkey touches (Touch ID / Windows Hello /
@@ -21,10 +21,10 @@ server) and is never printed, logged or saved by this command - an agent that re
 No browser here (SSH, a container)? The link is written to your terminal (/dev/tty) only, never to stdout or stderr; with no terminal either
 (0.2.34), nothing is saved, the trial account is withdrawn (POST /v1/trial/retire) and the exit code is 3: run `deus-witness try` yourself in
 a terminal (`uvx --from deus-witness deus-witness try`), not through the agent.
-A quick start account nobody claims with a passkey and whose hook never calls is erased after 7 days; an account in use is kept (server r0288:
+A quick start account nobody claims with a passkey and whose hook never calls is erased after 7 days; an account in use is kept (server:
 erased only after 90 days with no hook call and no sign-in, with a push 14 days before). Free for individuals and teams up to 10; if this ever changes, existing
 accounts stay free on the limits in force at that time, announced at least 30 days in advance. Before the account is made it prints one
-line: using the witness means agreeing to its Terms and Privacy summary (r0289)."""
+line: using the witness means agreeing to its Terms and Privacy summary."""
 from __future__ import annotations
 
 import argparse
@@ -41,18 +41,18 @@ from . import __version__, _compat, links
 DEFAULT_URL = "https://witness.sipkigroup.com"
 KEY_FILE = "agent-key.json"
 TRY_CMD = "uvx --from deus-witness deus-witness try"      # 0.2.40: what a person types; a uv user has no `deus-witness` on PATH
-# r0303 (PRAVDA-TEKSTOV-1411): the short form of docs/data.md, the one full list (a test keeps that page in step with the code).
+# the short form of docs/data.md, the one full list (a test keeps that page in step with the code).
 SENT = ("the tool name and the full input of every call the hook sees (shell commands, file paths, URLs, the text of a Write/Edit)",
         "the working, project, home and temp directory paths (so your user name) and the Claude Code session id",
         "answers to the witness' questions about paths of that call, SHA-256 hashes of project files a command runs, and masked values "
         "of git settings that start programs",
         "for shell commands: a summary of your Claude Code sandbox settings, your permission mode, and the NAMES (never the values) of "
         ".env files and token-like environment variables",
-        "the full list: {data}")          # r0487: links.data(url) (docs/data.md as a page on the witness), was a GitHub link
+        "the full list: {data}")          # links.data(url) (docs/data.md as a page on the witness), was a GitHub link
 
 
 def key_dirs(env=None) -> list:
-    """0.2.50 (sandbox «живой человек», N22): where the agent key may live, in this order: DEUS_WITNESS_HOME (when set: only there), else
+    """0.2.50 (found by a run that behaves like a person): where the agent key may live, in this order: DEUS_WITNESS_HOME (when set: only there), else
     $XDG_CONFIG_HOME/deus-witness, ~/.config/deus-witness, ~/Library/Application Support/deus-witness (macOS), ~/.deus-witness.
     A ~/.config that is not yours (root-owned after `sudo npm` / `sudo brew`) used to stop `try` with a Traceback after the page had opened;
     now the key goes to the next place, and `try` says where. The plugin's launcher and the hook look in the same places, in the same order."""
@@ -98,20 +98,20 @@ def home_dir(env=None) -> str:
 def key_path(env=None) -> str:
     e = os.environ if env is None else env
     lr = _compat.locked_root(e)
-    if lr:                                         # r0368: locked: the root-owned copy only
+    if lr:                                         # locked: the root-owned copy only
         return os.path.join(lr, KEY_FILE)
     return e.get("DEUS_WITNESS_KEY_FILE") or _found(e) or os.path.join(key_dirs(e)[0], KEY_FILE)
 
 
 def try_mark(env=None) -> str:
-    """0.2.50 (N22): `try` leaves this mark when it starts and removes it once a key is saved (or one is already there). A mark with no key
+    """0.2.50 `try` leaves this mark when it starts and removes it once a key is saved (or one is already there). A mark with no key
     = a `try` that did not finish: the plugin's launcher and the hook then REFUSE calls with a loud message instead of letting them run
     unwitnessed. In the temp directory: the one place that is writable when no config place is."""
     import re
     import tempfile
     e = os.environ if env is None else env
     base = e.get("TMPDIR") or tempfile.gettempdir()
-    # 0.2.61 (r0263, L3 12.11 З2): one mark per place of the KEY, not per home: with DEUS_WITNESS_HOME set (a test, a second setup, the
+    # 0.2.61: one mark per place of the KEY, not per home: with DEUS_WITNESS_HOME set (a test, a second setup, the
     # L3 stand) the mark of an interrupted `try` elsewhere (a test run at 03:47 with the same HOME) blocked every call of this one. The
     # plugin's launcher builds the same name.
     who = re.sub(r"[^A-Za-z0-9]", "_", e.get("DEUS_WITNESS_HOME") or _compat.home(e))
@@ -119,7 +119,7 @@ def try_mark(env=None) -> str:
 
 
 def hook_seen_mark(env=None) -> str:
-    """0.2.62 (r0264): written by the hook when it sees the try line itself (hook.main._seen_try): the hook runs in this Claude Code session."""
+    """0.2.62: written by the hook when it sees the try line itself (hook.main._seen_try): the hook runs in this Claude Code session."""
     return try_mark(env) + ".hook"
 
 
@@ -139,17 +139,17 @@ def hook_seen(project, env, now=None, fresh_s=300):
         return None
 
 
-# 0.2.61 (r0263, L3 З2): the lines that SET UP the witness (what /deus-witness:try runs). A broken `try` (a mark, no key) refuses every
+# 0.2.61: the lines that SET UP the witness (what /deus-witness:try runs). A broken `try` (a mark, no key) refuses every
 # call, and refused the way out with it: `/deus-witness:try` inside Claude Code was "permission denied". These exact lines run.
 _TRY_LINE = re.compile(r"(?:uvx(?: --quiet)? --from (?:\"deus-witness==[0-9][0-9.]*\"|'deus-witness==[0-9][0-9.]*'|deus-witness==[0-9][0-9.]*|deus-witness) )?"
                        r"deus-witness try")
 
 
-# r0552 (rehearsal 09.12, step 1: 2 of 2 interactive, 1 of 7 `-p`): the model writes `deus-witness try 2>&1 || echo "__RC=$?"` or
+# (rehearsal 09.12, step 1: 2 of 2 interactive, 1 of 7 `-p`): the model writes `deus-witness try 2>&1 || echo "__RC=$?"` or
 # `command -v deus-witness && deus-witness try` and got "every tool call is BLOCKED" with advice to run the same thing again -- a circle.
 # Harmless words around the line by a closed grammar (no other program, no variable but $?, no command substitution, no file written):
 # a `command -v deus-witness` check before it; redirections to /dev/null or between stdout/stderr after it; one `echo` of plain words
-# after `||` / `;` / `&&`. r0571: separators are [ \t] only and any line with \n / \r is not a try line. The grammar is the plugin's DW_TRY_RX (scripts/deus-witness-hook.sh) too; tests hold them equal.
+# after `||` / `;` / `&&`. separators are [ \t] only and any line with \n / \r is not a try line. The grammar is the plugin's DW_TRY_RX (scripts/deus-witness-hook.sh) too; tests hold them equal.
 _RDR = r"(?:[ \t]+(?:2>&1|1>&2|>/dev/null|1>/dev/null|2>/dev/null|&>/dev/null))*"
 _WORD = r"(?:'[^']*'|\"(?:[^\"\\`$]|\$\?)*\"|[A-Za-z0-9_=:.,/@%+-]+)"
 TRY_RX = (r"(?:command -v deus-witness" + _RDR + r"[ \t]*&&[ \t]*)?" + _TRY_LINE.pattern + _RDR
@@ -159,11 +159,11 @@ _TRY_LINE_X = re.compile(TRY_RX)
 
 def is_try_line(cmd) -> bool:
     """True for `deus-witness try` or `uvx [--quiet] --from deus-witness[==X] deus-witness try` (no other words of `try`: no --force,
-    --url), alone or with the harmless words of TRY_RX around it (r0552)."""
+    --url), alone or with the harmless words of TRY_RX around it."""
     if not isinstance(cmd, str):
         return False
     c = cmd.strip()
-    if "\n" in c or "\r" in c:       # r0571: a second line is a second command (r0552 regression)
+    if "\n" in c or "\r" in c:       # a second line is a second command (regression)
         return False
     return _TRY_LINE_X.fullmatch(c) is not None
 
@@ -300,7 +300,7 @@ def _retire(old, url, transport, force, path, out, retired=None):
     """-> None to go on making the new trial, or the exit code. POST /v1/trial/retire with the previous trial key (server 0.2.39+).
     27.10 (polygon series 2, N3): the replacement is printed by run() only once the new account exists; `retired` (a list) gets True."""
     base = old.get("url") if isinstance(old.get("url"), str) and old.get("url") else url
-    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
+    import httpx  # imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=base.rstrip("/"), timeout=15.0, transport=transport) as h:
             r = h.post("/v1/trial/retire", json={}, headers={"Authorization": "Bearer " + old["key"]})
@@ -321,7 +321,7 @@ def _retire(old, url, transport, force, path, out, retired=None):
 
 
 CLAIMED_ON = "Deus Witness is on for this agent. Next: give your agent its task; Witness asks you only when a call needs your answer."
-#            r0466 (bots N01 pozhiloy-122/123: after the setup card was approved this output ran, but said only "nothing changed" -- the
+#            (bots N01 pozhiloy-122/123: after the setup card was approved this output ran, but said only "nothing changed" -- the
 #            person kept looking for something still to approve and never gave the agent a task). The fact first, in one line.
 
 
@@ -335,7 +335,7 @@ def _say_claimed(path, base, out, env=None):
 
 QUIET_LATER = ("QUIET MODE: later. Fewer questions later: quiet mode (Claude Code's strict sandbox, macOS). After your first session, "
                "see what it changes and turn it on: /deus-witness:quiet (or in your terminal: deus-witness-hook --setup-strict).")
-# 0.2.61 (r0263): r0262 kept the offer out of `try` ("the person has not seen a question yet"). Measured 12.11 against that: L3 (real
+# 0.2.61: kept the offer out of `try` ("the person has not seen a question yet"). Measured 12.11 against that: L3 (real
 # Claude Code, real model, prod): without quiet mode the FIRST call (`python -m pytest | tail`) was already a question, 4 questions in ~10
 # calls, `pip install` / a venv / `npm install` "High risk"; the friction stand with the trial account's own mandate (TR_TRIAL=1), dev
 # corpus, 2 days, "from now on" for everything harmless: 43 questions on day 1 and ~60 a day after WITHOUT quiet mode against 0-1 a day
@@ -356,9 +356,9 @@ def _tty(out):
 
 
 def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
-    """0.2.61 (r0263): the end of `try` offers quiet mode (see QUIET_NOW above for why). ask: None = only in a terminal; a callable =
+    """0.2.61: the end of `try` offers quiet mode (see QUIET_NOW above for why). ask: None = only in a terminal; a callable =
     the input function (tests); True / False = force. -> strict.state() after it ("on" when the person said yes and it was written), or
-    None. Never raises. r0268: Linux / WSL2 too; where Claude Code's sandbox cannot start yet ("not-ready") or another system: nothing."""
+    None. Never raises. Linux / WSL2 too; where Claude Code's sandbox cannot start yet ("not-ready") or another system: nothing."""
     out = out or sys.stdout
     try:
         from .hook import strict
@@ -395,7 +395,7 @@ def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = strict.setup(env, platform=platform, show=False)
         if rc == 0:
-            strict.unrefuse(env)                      # r0656: the person typed yes: an earlier undo is over
+            strict.unrefuse(env)                      # the person typed yes: an earlier undo is over
         print(buf.getvalue().rstrip(), file=out)
         return strict.state(env, platform) if rc == 0 else st
     except Exception:      # noqa: BLE001  an offer only
@@ -403,7 +403,7 @@ def quiet_offer(env=None, out=None, platform=None, ask=None) -> str | None:
 
 
 def passkey_how(platform=None) -> str:
-    """r0669b (clean Ubuntu 24.04, 17.12): how THIS machine's person confirms a passkey, in the words they see. macOS: Touch ID; WSL2: the
+    """(clean Ubuntu 24.04, 17.12): how THIS machine's person confirms a passkey, in the words they see. macOS: Touch ID; WSL2: the
     browser is Windows' own, so Windows Hello; Linux: no Touch ID there, the browser offers the phone or a security key."""
     try:
         from .hook import strict
@@ -415,7 +415,7 @@ def passkey_how(platform=None) -> str:
 
 
 def claim_link(url, platform=None) -> str:
-    """r0663d: the claim link with the platform of the machine that runs `try`/`start` (darwin | linux | wsl2 | wsl1 | win32 ...) as
+    """The claim link with the platform of the machine that runs `try`/`start` (darwin | linux | wsl2 | wsl1 | win32 ...) as
     ?os=..., before the #c= part (the secret stays after the #, never sent). The page shows the quiet-mode line by it (web/js/trial.js)."""
     try:
         from .hook import strict
@@ -429,14 +429,14 @@ def claim_link(url, platform=None) -> str:
 
 
 def rules_url(base, folder) -> str:
-    """r0637: the rules page with this folder already in it (mandate.html?folder=...; the page's sign-in keeps it: login.js `next` allows
+    """The rules page with this folder already in it (mandate.html?folder=...; the page's sign-in keeps it: login.js `next` allows
     only [A-Za-z0-9_=&%.-], so every other character, "~" too, is percent-encoded)."""
     from urllib.parse import quote
     return "%s/mandate.html?folder=%s" % (base.rstrip("/"), quote(folder, safe="").replace("~", "%7E"))
 
 
 def rules_problem(m, folder) -> str | None:
-    """r0637 (owner's L3 14.12): the one line that says why this folder is not covered, from GET /v1/trial/status "mandate", or None (no
+    """The one line that says why this folder is not covered, from GET /v1/trial/status "mandate", or None (no
     problem, or a witness that does not say)."""
     if not isinstance(m, dict) or not isinstance(m.get("active"), bool):
         return None
@@ -455,7 +455,7 @@ def rules_problem(m, folder) -> str | None:
 
 
 def _say_rules(why, base, folder, out, opener=None, no_browser=False) -> None:
-    """r0637: instead of "it is yours, nothing changed": what is wrong (one line) and what to do (one line), with the rules page open."""
+    """Instead of "it is yours, nothing changed": what is wrong (one line) and what to do (one line), with the rules page open."""
     link = rules_url(base, folder)
     opened = False if no_browser else _open_browser(link, opener)
     print(why, file=out)
@@ -470,7 +470,7 @@ def _status(old, url, transport, project=None, info=None):
     -> "claimed" (it has a passkey, or was kept), "unclaimed", "gone" (401: expired or withdrawn already), or None: a witness without this
     endpoint (older than 2710u: 404) or no answer -> the old order (retire first)."""
     base = old.get("url") if isinstance(old.get("url"), str) and old.get("url") else url
-    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
+    import httpx  # imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=base.rstrip("/"), timeout=15.0, transport=transport) as h:
             r = h.get("/v1/trial/status", headers={"Authorization": "Bearer " + old["key"]}, params={"project": project} if project else None)
@@ -484,18 +484,18 @@ def _status(old, url, transport, project=None, info=None):
         return None
     if r.status_code == 200 and isinstance(j, dict) and isinstance(j.get("claimed"), bool):
         if isinstance(info, dict) and isinstance(j.get("mandate"), dict):
-            info["mandate"] = j["mandate"]             # r0637: the term of the signed rules and whether they cover `project`
+            info["mandate"] = j["mandate"]             # the term of the signed rules and whether they cover `project`
         return "claimed" if j["claimed"] else "unclaimed"
     return None
 
 
 def _long_past(exp, now=None) -> bool:
-    """r0445: the key file's expires_at (the end of an UNCLAIMED trial) passed more than an hour ago."""
+    """The key file's expires_at (the end of an UNCLAIMED trial) passed more than an hour ago."""
     return isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < (time.time() if now is None else now) - 3600
 
 
 def _backup(path):
-    """r0445: a copy of the key file of a trial account that no longer exists, next to it (<name>.<time>.bak, mode 600). -> its path or None."""
+    """a copy of the key file of a trial account that no longer exists, next to it (<name>.<time>.bak, mode 600). -> its path or None."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -510,7 +510,7 @@ def _backup(path):
 
 def _withdraw(key, url, transport) -> bool:
     """0.2.34: POST /v1/trial/retire for a trial account nobody can claim. -> True when the witness erased it."""
-    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
+    import httpx  # imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=url.rstrip("/"), timeout=15.0, transport=transport) as h:
             return h.post("/v1/trial/retire", json={}, headers={"Authorization": "Bearer " + key}).status_code == 200
@@ -519,11 +519,12 @@ def _withdraw(key, url, transport) -> bool:
 
 
 COHORT_RX = re.compile(r"[A-Za-z0-9_-]{1,64}")
+FROM_PLACES = ("review",)                   # `--from`: where the person came from (`deus-witness review` prints `start --from review`)
 TERMS_TEXT = "By continuing you agree to the Terms (%s/terms.html) and Privacy (%s/privacy.html)."
 
 
 def install_how(url=None) -> str:
-    """r0274: the quickstart link is on the witness this key is for (a self-hosted one serves the same page), not on ours."""
+    """The quickstart link is on the witness this key is for (a self-hosted one serves the same page), not on ours."""
     return ("in Claude Code: /plugin marketplace add sipkigroup/witness, then /plugin install deus-witness@sipkigroup; or add the hook "
             "to settings.json - " + links.quickstart(url, "#hook"))
 
@@ -574,7 +575,7 @@ def hook_places(project, env) -> dict:
 def run(argv=None, env=None, transport=None, opener=None, out=None, platform=None) -> int:
     e = dict(os.environ if env is None else env)
     out = out or sys.stdout
-    if links.native_windows(platform):                # r0663f (live Windows 16.12): no trial account for a platform the witness cannot judge
+    if links.native_windows(platform):                # (live Windows 16.12): no trial account for a platform the witness cannot judge
         print("deus-witness try: " + links.WINDOWS_TEXT + " Nothing changed.", file=out)
         return 2
     ap = argparse.ArgumentParser(prog="deus-witness try", description=__doc__.split("\n\n")[0])
@@ -585,29 +586,33 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
                     "trial account that already has your passkey (default: refuse and change nothing)")
     ap.add_argument("--internal", action="store_true", help=argparse.SUPPRESS)       # our own test runs: never counted by the witness
     ap.add_argument("--profile", choices=("default", "auto"), default="default",
-                    help="auto: ask only what cannot be undone (with Claude Code's auto mode); the trial page shows it ticked")   # r0296
-    # r0650: the pilot's cohort (server r0650m: "invite" -> pilot-<code>, "cohort" tga_<ad>_<channel>); a label only, checked here and there
+                    help="auto: ask only what cannot be undone (with Claude Code's auto mode); the trial page shows it ticked")
+    # where the person came from ("invite", "cohort"): a label only, checked here and there
     ap.add_argument("--invite", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--cohort", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--from", dest="came_from", default=None, help=argparse.SUPPRESS)    # FROM_PLACES, a label only
     o = ap.parse_args(argv)
     for k in ("invite", "cohort"):
         v = getattr(o, k)
         if v is not None and not COHORT_RX.fullmatch(v):
             print("deus-witness try: --%s takes letters, digits, _ and - (up to 64); nothing changed." % k, file=out)
             return 2
+    if o.came_from is not None and o.came_from not in FROM_PLACES:
+        print("deus-witness try: --from takes one of: %s; nothing changed." % ", ".join(FROM_PLACES), file=out)
+        return 2
     from .hook.form import default_form, refuse_reason
-    why = refuse_reason(o.project, e.get("HOME"))    # 29.10 (RT-BASHRC-2910): before anything is made or retired
+    why = refuse_reason(o.project, e.get("HOME"))    # 29.10: before anything is made or retired
     if why:
         print("deus-witness try: %s Run it inside the project's folder or pass --project /path/to/project; nothing changed." % why, file=out)
         return 2
-    _mark_try(e, o.project)                    # 0.2.50 (N22): removed once a key is saved (or one is already there)
+    _mark_try(e, o.project)                    # 0.2.50 removed once a key is saved (or one is already there)
     path = key_path(e)
     old = load_key(e)
     if old is not None and not old.get("trial") and not o.force:
         _unmark_try(e)
         print("deus-witness try: %s already holds an agent key of a full account; nothing changed (use --force to replace it)." % path, file=out)
         return 2
-    # 0.2.50 (N22): where the key will be saved is found BEFORE anything is made at the witness and before the page opens
+    # 0.2.50 where the key will be saved is found BEFORE anything is made at the witness and before the page opens
     try:
         place, skipped = writable_place(e, prefer=path if old is not None else None)
     except KeyNotSaved as x:
@@ -620,7 +625,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
     url = o.url.rstrip("/")
     retired = []
     later = False                              # 2710u: retire the previous trial only once the new one exists and its link was shown
-    gone = False                               # r0445: the previous trial account no longer exists (the witness refused its key)
+    gone = False                               # the previous trial account no longer exists (the witness refused its key)
     if old is not None and old.get("trial"):
         # 0.2.39: the same person runs `try` again: the previous trial account goes if it has no passkey yet (else an older page could
         # claim an account the hook no longer uses: the hook would wait for nobody). 2710u: a refusal must not cost the working one, so
@@ -630,17 +635,17 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
         if st == "claimed" and not o.force:
             _unmark_try(e)
             why = rules_problem(info.get("mandate"), os.path.realpath(o.project))
-            if why:                            # r0637: expired rules / another folder: the rules page for THIS folder, one touch
+            if why:                            # expired rules / another folder: the rules page for THIS folder, one touch
                 _say_rules(why, old.get("url") or url, os.path.realpath(o.project), out, opener, o.no_browser)
                 return 0
             _say_claimed(key_path(e), old.get("url") or url, out, e)
             return 2
         if st in ("claimed", "unclaimed"):
             later = True
-        elif st == "gone":                     # r0445: erased or withdrawn (401): a new one is made, no --force (its key is backed up)
+        elif st == "gone":                     # erased or withdrawn (401): a new one is made, no --force (its key is backed up)
             gone = True
         elif st is None and _long_past(old.get("expires_at")):
-            gone = True                        # r0445: the witness cannot say, and the date of an unclaimed trial is long past
+            gone = True                        # the witness cannot say, and the date of an unclaimed trial is long past
         elif st is None:                       # an older witness: the old order (retire first), with the honest text on a refusal
             rc = _retire(old, url, transport, o.force, old_path, out, retired)
             if rc is not None:
@@ -652,9 +657,11 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
     for k in ("invite", "cohort"):
         if getattr(o, k):
             body[k] = getattr(o, k)
-    # r0289 (TERMS-REVIEW #1): the notice of the terms comes BEFORE the account is made, in one line, with the links of this witness
+    if o.came_from:
+        body["from"] = o.came_from                  # one fixed word (FROM_PLACES); the server counts the step, nothing else
+    # (TERMS-REVIEW #1): the notice of the terms comes BEFORE the account is made, in one line, with the links of this witness
     print(TERMS_TEXT % (url, url), file=out)
-    import httpx  # r0432: imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
+    import httpx  # imported where used (the hook imports this module for key paths; httpx cost it ~14 ms)
     try:
         with httpx.Client(base_url=url, timeout=30.0, transport=transport) as h:
             r = h.post("/v1/trial", json=body)
@@ -691,7 +698,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
     for s in SENT:
         print("  - " + s.replace("{data}", links.data(url)), file=out)
     print("  Privacy: %s/privacy.html   What is checked: %s/dl/docs/coverage.html" % (url, url), file=out)
-    link = claim_link(j["claim_url"], platform)   # r0663d: + ?os=<platform of THIS machine>: the page offers the sandbox line by the client, not the browser
+    link = claim_link(j["claim_url"], platform)   # + ?os=<platform of THIS machine>: the page offers the sandbox line by the client, not the browser
     opened = shown = False if o.no_browser else _open_browser(link, opener)
     if not shown:
         shown = _to_tty("\nOpen this link in YOUR browser (do not paste it into the agent; it is shown once):\n  %s\n\n" % link)
@@ -719,11 +726,11 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
             _withdraw(j["api_key"], url, transport)
             print("The page that just opened belongs to a new trial account that was withdrawn again: close it.", file=out)
             return rc
-    bak = _backup(old_path) if gone else None   # r0445: the old key is not lost, even though its account is (the person may ask)
+    bak = _backup(old_path) if gone else None   # the old key is not lost, even though its account is (the person may ask)
     try:
         _save(path, {"key": j["api_key"], "url": url, "agent_id": j.get("agent_id"), "trial": True, "expires_at": j.get("expires_at"),
                      "project": os.path.realpath(o.project), "created_at": int(time.time())})
-    except OSError as x:                       # 0.2.50 (N22): the place changed after the check: say it, withdraw, no Traceback
+    except OSError as x:                       # 0.2.50 the place changed after the check: say it, withdraw, no Traceback
         _withdraw(j["api_key"], url, transport)
         print("deus-witness try: could not save the agent key to %s (%s); the trial account was withdrawn, and the page that opened "
               "no longer works (close it)." % (_tilde(path, e), _why(x)), file=out)
@@ -739,7 +746,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
               (" Its old key file is kept as %s." % _tilde(bak, e) if bak else ""), file=out)
     print("Trial account ready (expires %s; %d calls a day)." % (time.strftime("%Y-%m-%d", time.gmtime(j.get("expires_at") or 0)), j.get("quota_per_day") or 0), file=out)
     print("Agent key saved to %s (mode 600). The Claude Code plugin and deus-witness-hook use it when DEUS_WITNESS_KEY is not set." % path, file=out)
-    if skipped:                                # 0.2.50 (N22): said, never silent: where it could not go, and where it went
+    if skipped:                                # 0.2.50 said, never silent: where it could not go, and where it went
         print("Note: could not save it to %s, so it is in %s instead. The Claude Code plugin and deus-witness-hook (0.2.50 or newer) look "
               "there too; an older plugin does NOT (update it: /plugin update deus-witness)." % ("; ".join("%s (%s)" % (_tilde(d, e), w) for d, w in skipped),
                                                                                                  _tilde(os.path.dirname(path), e)), file=out)
@@ -757,7 +764,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
         print("Once the hook is there, the first call that needs you waits; " + touches, file=out)
         return 0
     seen = hook_seen(o.project, e) if hooked is False else None
-    if seen is not None:                       # 0.2.62 (r0264): the hook ran for this very command (claude --plugin-dir: not registered)
+    if seen is not None:                       # 0.2.62: the hook ran for this very command (claude --plugin-dir: not registered)
         pr = seen.get("plugin_root") if isinstance(seen.get("plugin_root"), str) else None
         print("The Witness hook is active in this Claude Code session: it saw this very command%s. It is not registered as an installed "
               "plugin (for example Claude Code was started with --plugin-dir), so a Claude Code started without that checks nothing; to have "
@@ -772,7 +779,7 @@ def run(argv=None, env=None, transport=None, opener=None, out=None, platform=Non
     if hooked is None:
         print("Could not tell whether the Witness hook is installed: run `uvx --from deus-witness deus-witness-hook --doctor` to check.", file=out)
     print("Next: use Claude Code as usual. The first call that needs you waits; " + touches, file=out)
-    quiet_offer(e, out)                        # 0.2.61 (r0263): offered here (a terminal asks once)
+    quiet_offer(e, out)                        # 0.2.61: offered here (a terminal asks once)
     return 0
 
 

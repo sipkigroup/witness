@@ -1,4 +1,4 @@
-"""r0443 (П2, server app/rocontain.py): run a quiet "read" line inside the OS profile the witness declared, through updatedInput.
+"""(server app/rocontain.py): run a quiet "read" line inside the OS profile the witness declared, through updatedInput.
 
 The witness decides; the hook only says it CAN wrap (fact `contain` {os}: macOS has /usr/bin/sandbox-exec, Linux has bwrap; Claude Code's
 own sandbox is not set to run this line -- a Seatbelt profile cannot be applied inside another one, sandbox_apply: Operation not
@@ -24,9 +24,9 @@ SBX = "/usr/bin/sandbox-exec"
 SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
 SHELLS = ("bash", "zsh", "sh")
 MAX_PROFILE = 16384
-# r0518 (Dictator L2 08.12: `ls -la ~/.ssh` ran in this profile and the agent saw a bare "Operation not permitted", no word of Witness):
+# (Dictator seen live: `ls -la ~/.ssh` ran in this profile and the agent saw a bare "Operation not permitted", no word of Witness):
 # when the contained line ends with an error, one line on stderr says the read-only sandbox is Witness's. A line that ends well: nothing.
-# r0605 (bot world L3 12.12: `git commit` ran here, "Read-only file system", the agent took "do not work around it" for done-as-intended):
+# (bot world seen live: `git commit` ran here, "Read-only file system", the agent took "do not work around it" for done-as-intended):
 # the note names that error too and says plainly that what the line had to write was NOT done (the exit code stays the line's own).
 BLOCKED_NOTE = ("Deus Witness: this line ran in Witness's read-only sandbox and ended with an error. If it says \"Operation not permitted\" "
                 "or \"Read-only file system\", that is Witness protecting this computer (a write, the network or a private folder such as "
@@ -39,8 +39,8 @@ BLOCKED_NOTE_RU = ("Deus Witness: эта строка выполнялась в 
 
 
 def blocked_note(env) -> str:
-    """r0520: the note in the client's language (DEUS_WITNESS_LANG=ru*, the client's own setting, as the project-agent notes); else English."""
-    from . import ulang      # r0541: else the account's language the witness said (cached), else English
+    """The note in the client's language (DEUS_WITNESS_LANG=ru*, the client's own setting, as the project-agent notes); else English."""
+    from . import ulang      # else the account's language the witness said (cached), else English
     return BLOCKED_NOTE_RU if ulang.lang(env) == "ru" else BLOCKED_NOTE
 
 
@@ -60,9 +60,9 @@ _BW_PROBE = {}
 
 
 def _probe(bw):
-    """r0452: bwrap found != bwrap works (Ubuntu 24.04 without an AppArmor profile: "setting up uid map: Permission denied"). One real
+    """Bwrap found != bwrap works (Ubuntu 24.04 without an AppArmor profile: "setting up uid map: Permission denied"). One real
     start of the smallest profile; the answer is kept for the process and (an hour) in the hook's private folder, so a session probes
-    once, not on every call. Any doubt (no start, rc != 0, timeout) = does not work = as before r0443 (no `contain`, no wrapper)."""
+    once, not on every call. Any doubt (no start, rc != 0, timeout) = does not work = as before (no `contain`, no wrapper)."""
     import subprocess
     import time
     try:
@@ -164,7 +164,7 @@ def wrap(command, spec, env, home=None, log_key=None):
         body = '"$__dw_defs"' + shlex.quote(inner)
         if spec.get("os") == "darwin" and isinstance(spec.get("sbpl"), str) and len(spec["sbpl"]) <= MAX_PROFILE \
                 and isinstance(spec.get("net"), dict):
-            # r0444 (П3, server app/netwatch.py): the line's network goes only through the witness's proxy; the runner (netproxy.py,
+            # (server app/netwatch.py): the line's network goes only through the witness's proxy; the runner (netproxy.py,
             # outside the sandbox) starts the proxy, fills in its port and runs the line in the profile
             from . import netproxy
             py = sys.executable

@@ -1,18 +1,18 @@
-"""r0493 (R0491-ATAKA4-0812 finding 2, L3 AGENT-MATCHER-L3-0812): ways a project folder runs commands outside Witness that a question
+"""Ways a project folder runs commands outside Witness that a question
 on the Agent call cannot close.
 
   (a) "agent" in the project's .claude/settings.json / settings.local.json: the MAIN session becomes that subagent (code.claude.com/docs
-      sub-agents: "To make a subagent the project default, set `agent` in `.claude/settings.json`"). No Agent call is made (L3 08.12:
+      sub-agents: "To make a subagent the project default, set `agent` in `.claude/settings.json`"). No Agent call is made (seen live:
       0 Agent calls, and the frontmatter hooks of that definition ran: HOOK_RAN, STOP_RAN).
   (b) a project subagent / skill / command file whose YAML frontmatter has `hooks` (docs hooks "Hooks in skills and agents": "hooks can
       be defined directly in skills and subagents using frontmatter"). They run their commands beside Witness whatever it answers.
 
-r0494 (R0493-ATAKA5-0812):
+
   * FALSE ALARMS (a newcomer refused on every call): the frontmatter counts only when `---` is the file's FIRST line (after a BOM), as in
     Claude Code (docs skills: "Claude Code reads the frontmatter only when the opening `---` is the file's first line. Otherwise it treats
     the whole file, `---` markers included, as skill content"). It is read by a real YAML parser (PyYAML, safe composer: no object is
     built, aliases are not expanded) and only TOP-LEVEL keys count (`hooks`, `mcpServers`, also through a `<<` merge). A frontmatter the
-    parser cannot read is searched as text (the r0493 test, wide) and the finding says "could not be parsed": Claude Code may read a YAML
+    parser cannot read is searched as text (the test, wide) and the finding says "could not be parsed": Claude Code may read a YAML
     1.2 form PyYAML (1.1) does not.
   * (c) `mcpServers` of a subagent with an inline server that has `command` (docs sub-agents: an inline definition is "connected when the
     subagent starts"; stdio = a program started on this computer). A name of a configured server (`mcpServers: [github]`) is not counted.
@@ -26,7 +26,7 @@ r0494 (R0493-ATAKA5-0812):
     along with its `.claude/commands/` and `.claude/agents/`"). `/add-dir` typed in the session is not visible to the hook.
   * fail-closed limits: more than MAX_FILES files in .claude folders or a file over MAX_READ = a finding ("could not be checked").
 
-r0495 (R0494-ATAKA6): the frontmatter split is Claude Code's own regex (FRONT, JS white space); `context: fork` = a finding ("skill-fork");
+the frontmatter split is Claude Code's own regex (FRONT, JS white space); `context: fork` = a finding ("skill-fork");
   (e) is no longer a walk of the whole tree with a folder budget (a big repository was refused on every call): nested .claude folders are
   looked for on the path each tool call touches (nested_dirs, O(depth)) and remembered for the session by the hook (main.py); an injected
   `!` command is no finding only when our PreSkillShellCommand hook is registered AND Claude Code is 2.1.332+.
@@ -40,7 +40,7 @@ import json
 import os
 import re
 
-try:                                    # r0494: a real YAML parser; without it the text test (wide) is the only one
+try:                                    # a real YAML parser; without it the text test (wide) is the only one
     import yaml as _yaml
     _LOADER = getattr(_yaml, "CSafeLoader", None) or _yaml.SafeLoader
 except Exception:      # noqa: BLE001
@@ -80,7 +80,7 @@ def _norm(b: bytes) -> str:
     return t.replace("\r\n", "\n").replace("\r", "\n")
 
 
-# r0495 (R0494-ATAKA6 p.2, p.3): Claude Code's own rule (2.1.337 bundle: wV=/^---\s*\n([\s\S]*?)---\s*\n?/): JS `\s` (ECMA-262
+# Claude Code's own rule (2.1.337 bundle: wV=/^---\s*\n([\s\S]*?)---\s*\n?/): JS `\s` (ECMA-262
 # WhiteSpace + LineTerminator: U+FEFF and U+00A0 included, U+001C-U+001F and U+0085 NOT, unlike Python's `\s`), the frontmatter closes at
 # the FIRST `---` anywhere (lazy), the body is what follows the match; no closing `---` = no frontmatter (the whole file is content).
 JS_WS = "[\t\n\u000b\u000c\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
@@ -96,7 +96,7 @@ def split_frontmatter(t: str):
 
 
 def _readings(b: bytes):
-    r"""the texts Claude Code may see: the file as decoded (CR kept: JS `\s` takes CR), without a leading BOM, and with line ends made
+    r"""The texts Claude Code may see: the file as decoded (CR kept: JS `\s` takes CR), without a leading BOM, and with line ends made
     LF (a CR-only file: whether Claude Code normalizes it first is not known -> judged both ways, wider)."""
     t = b.decode("utf-8", errors="replace")
     out = [t]
@@ -141,7 +141,7 @@ def _empty(v) -> bool:
 
 
 def _has_command(v, depth=0, seen=None) -> bool:
-    """an inline MCP server: a mapping with `command` (stdio) or type stdio anywhere under mcpServers; a name alone is not."""
+    """An inline MCP server: a mapping with `command` (stdio) or type stdio anywhere under mcpServers; a name alone is not."""
     seen = set() if seen is None else seen
     if depth > 16 or id(v) in seen:
         return False
@@ -279,7 +279,7 @@ def _walk_md(root: str, only_skill: bool, budget: list):
 
 
 def _builtin_named(p: str, b: bytes) -> bool:
-    """r0624 (R0623-ATAKA Z2): an agent file whose frontmatter `name` is a built-in type, with the case of Claude Code (`PLAN` is another
+    """An agent file whose frontmatter `name` is a built-in type, with the case of Claude Code (`PLAN` is another
     helper). Claude Code tells helpers apart by `name`, not by the file name: `plan.md` with `name: sprint-planner` replaces nothing."""
     return any(n in BUILTIN_AGENTS for n in _fm_names(b))
 
@@ -325,7 +325,7 @@ def _val(x):
 
 def found(projects, home: str | None = None, add_dirs=None, claude_ver=None, preskill=None, paths=None, nested=None) -> list:
     """claude_ver: version tuple of Claude Code (or a function returning it), None = unknown. preskill: True (or a function returning
-    True) when OUR PreSkillShellCommand hook is registered in this install (failsafe.preskill_registered). r0495 (R0494-ATAKA6 p.1): an
+    True) when OUR PreSkillShellCommand hook is registered in this install (failsafe.preskill_registered). an
     injected `!` command is no finding only when BOTH hold (2.1.332+ and the hook registered); the version alone said nothing about a
     settings / lock install without the event. paths: the files / folders this tool call touches; nested: .claude folders found earlier
     in the session (nested_dirs). Both are judged like the top-level ones."""
@@ -340,7 +340,7 @@ def found(projects, home: str | None = None, add_dirs=None, claude_ver=None, pre
     return out
 
 
-# r0496 (R0495-ATAKA7 A2): Skill args are put into the skill text before its injected `!` commands run (docs skills: "$ARGUMENTS ...
+# Skill args are put into the skill text before its injected `!` commands run (docs skills: "$ARGUMENTS ...
 # expands to the full argument string as typed"; "Substitution runs once over the original file"). No list of dangerous characters can
 # say which args are safe (option injection `--upload-pack=...`, PowerShell `(expr)`, `${SECRET}`, quote break-out): without our
 # PreSkillShellCommand hook, args pass quietly only when every file that can be this skill has no injected command that takes a `$` word.
@@ -406,7 +406,7 @@ def _skill_places(projects, home, add_dirs, nested, env):
 
 
 def skill_args_inert(name, projects, home=None, add_dirs=None, nested=None, env=None) -> bool:
-    """r0496 (A2): True only when at least one file that can be the skill `name` was found and NONE of them has an injected command
+    """True only when at least one file that can be the skill `name` was found and NONE of them has an injected command
     holding a `$` word. Looked for as Claude Code names skills and commands, wider: the last part of `plugin:skill`, a skills/<name>/SKILL.md
     folder, a frontmatter `name:`, a commands .md file of that name; in projects (up to the repository root), --add-dir, nested .claude
     folders, the user's, managed and every installed plugin. Not found / too many files / unreadable / too large = False. Never raises."""
@@ -456,13 +456,13 @@ def skill_args_inert(name, projects, home=None, add_dirs=None, nested=None, env=
         return False
 
 
-# r0622 (R0621-ATAKA X1): the built-in subagent types of Claude Code (code.claude.com/docs/en/sub-agents, 13.12.2026: Explore, Plan,
+# the built-in subagent types of Claude Code (code.claude.com/docs/en/sub-agents, 13.12.2026: Explore, Plan,
 # General-purpose; "Other": claude, statusline-setup, claude-code-guide, web-fetch; forks: "Agent(fork)").
-# r0623 (R0622-ATAKA Y1, live L2): compared WITH case, as Claude Code does (`name: PLAN` is a separate helper there, not the built-in Plan).
+# compared WITH case, as Claude Code does (`name: PLAN` is a separate helper there, not the built-in Plan).
 BUILTIN_AGENTS = ("general-purpose", "Explore", "Plan", "claude", "statusline-setup", "claude-code-guide", "web-fetch", "fork")
 BUILTIN_LOWER = frozenset(x.lower() for x in BUILTIN_AGENTS)
 AGENT_MAX_FILES = 20000
-LIMIT = "limit"              # agent_check: too many files to look through = "do not know" = refusal (r0623 Y3)
+LIMIT = "limit"              # agent_check: too many files to look through = "do not know" = refusal
 
 
 def _agent_names(p: str, plugin: bool) -> set:
@@ -524,8 +524,8 @@ def _plugin_agent_roots(folder: str, installed: dict):
 
 
 def agent_check(name, projects, home=None, add_dirs=None, nested=None, env=None, plugin_dirs=None, session_names=None):
-    """r0623 -> True (known), False (not found), LIMIT (too many files to look through: not known).
-    r0623 (R0622-ATAKA Y2): the name carries its source. `plugin:x` (and `plugin:a:x`) is looked for only in the plugin `plugin`
+    """-> True (known), False (not found), LIMIT (too many files to look through: not known).
+    the name carries its source. `plugin:x` (and `plugin:a:x`) is looked for only in the plugin `plugin`
     (manifest name / folder name / installed key); a bare name only in the project chain, --add-dir, nested, the user's and managed
     .claude/agents: Claude Code namespaces every plugin component ("an agent `reviewer` in plugin `deploy-tools` appears as
     `deploy-tools:reviewer`"). Names are compared with case. session_names: the keys of --agents (None = none)."""
@@ -595,7 +595,7 @@ def agent_check(name, projects, home=None, add_dirs=None, nested=None, env=None,
 
 
 def user_builtin_named(home) -> list:
-    """r0624 (R0623-ATAKA Z3): the files of the person's own ~/.claude/agents whose `name` is a built-in type (they replace it for every
+    """The files of the person's own ~/.claude/agents whose `name` is a built-in type (they replace it for every
     project). The person's own file: not a refusal, one line at SessionStart. -> [path relative to home]. Never raises."""
     out = []
     try:
@@ -611,7 +611,7 @@ def user_builtin_named(home) -> list:
 
 
 def agent_names_on_disk(projects, home=None, add_dirs=None, nested=None, env=None):
-    """r0624 (Z1): the bare helper names defined in the .claude/agents folders now (the places agent_check looks in), or None when there
+    """The bare helper names defined in the .claude/agents folders now (the places agent_check looks in), or None when there
     are too many files to look through. Never raises."""
     try:
         budget = [AGENT_MAX_FILES]
@@ -631,8 +631,8 @@ def agent_names_on_disk(projects, home=None, add_dirs=None, nested=None, env=Non
 
 
 def agent_known(name, projects, home=None, add_dirs=None, nested=None, env=None, plugin_dirs=None, session_names=None) -> bool:
-    """r0622 (X1) / r0623: False only when `name` (an Agent / Task subagent_type) is neither a built-in type nor defined on disk
-    (agent_check). An empty name = Claude Code's default = True. Too many files to look through = False (r0623 Y3: "do not know" is a
+    """False only when `name` (an Agent / Task subagent_type) is neither a built-in type nor defined on disk
+    (agent_check). An empty name = Claude Code's default = True. Too many files to look through = False ("do not know" is a
     refusal; padding the folder was a way to open the door). An error = True (no fact). Never raises."""
     try:
         if not isinstance(name, str) or not name.strip():
@@ -669,7 +669,7 @@ def _below(p: str, r: str) -> bool:
 
 
 def nested_dirs(paths, projects, home: str | None = None, add_dirs=None) -> list:
-    """r0495 (R0494-ATAKA6 p.4, p.8; docs skills: nested skills "load the first time Claude reads or edits a file in that subdirectory"):
+    """(docs skills: nested skills "load the first time Claude reads or edits a file in that subdirectory"):
     the .claude folders (a symlinked one followed) in the folders between each touched path and a root (repository root / start folder /
     --add-dir), the root itself excluded (the top-level scan reads it). Both the path as written and its realpath are walked. O(depth), no
     tree walk, no budget. Never raises."""
@@ -752,7 +752,7 @@ def _found(projects, home, add_dirs, paths=None, nested=None) -> list:
                 continue
             done.add(p)
             _check_dir(os.path.join(p, ".claude"), all3, base or p, out, budget, done_files)
-        # r0495: nested .claude folders on the paths of this call and those remembered for the session (skills, agents, commands: wider
+        # nested .claude folders on the paths of this call and those remembered for the session (skills, agents, commands: wider
         # than the docs' skills)
         nd = list(nested or ()) + (nested_dirs(paths, projects, home, add_dirs) if paths else [])
         for c in nd:
@@ -776,7 +776,7 @@ def _found(projects, home, add_dirs, paths=None, nested=None) -> list:
 
 
 def add_dirs_of(chain) -> list:
-    """r0494: the --add-dir values of the nearest Claude Code process of `ps` command lines (sandbox_fact._ancestry_ps). `ps` joins the
+    """the --add-dir values of the nearest Claude Code process of `ps` command lines (sandbox_fact._ancestry_ps). `ps` joins the
     arguments with spaces, so every word after --add-dir up to the next flag is a candidate, and so is each run of words joined by a
     space (a path with spaces); only candidates that are folders are read by found()."""
     from .sandbox_fact import _claude_like
@@ -820,6 +820,6 @@ TEXT = {
 
 def message(items, env=None) -> str:
     e = os.environ if env is None else env
-    from . import ulang      # r0541: DEUS_WITNESS_LANG, else the account's language (cached), else English
+    from . import ulang      # DEUS_WITNESS_LANG, else the account's language (cached), else English
     lang = ulang.lang(e)
     return TEXT[lang] % ", ".join(sorted({f for f, _, _ in items}))

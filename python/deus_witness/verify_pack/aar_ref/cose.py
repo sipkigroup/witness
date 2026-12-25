@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 ALG_EDDSA, ALG_ES256 = -8, -7
 H_ALG, H_CWT, H_KID, H_TYP = 1, 15, 4, 16
 H_CRIT = 2
-CRIT_KNOWN = (H_ALG, H_KID, H_CWT, H_TYP)        # r0386-b: the only labels this verifier understands (-06 6.2)
+CRIT_KNOWN = (H_ALG, H_KID, H_CWT, H_TYP)        # the only labels this verifier understands (-06 6.2)
 CWT_ISS, CWT_SUB, CWT_IAT = 1, 2, 6
 TYP_AAR = "application/aar-receipt+cbor"
 TYP_ENTRY = "application/aar-ledger-entry+cbor"
@@ -35,9 +35,9 @@ ED_P = 2 ** 255 - 19
 
 
 def ed25519_canonical(b: bytes) -> bool:
-    """r0277 (RFC 8032 5.1.3): a 32-byte point encoding is canonical: y < p, and x = 0 (y = 1 or y = p - 1) never carries the sign bit.
+    """(RFC 8032 5.1.3): a 32-byte point encoding is canonical: y < p, and x = 0 (y = 1 or y = p - 1) never carries the sign bit.
     RFC 8032 5.1.7 step 1: a failed decoding of A or R makes the signature invalid (draft-06 6.2: "Ed25519: 64 bytes per RFC 8032").
-    OpenSSL (pyca/cryptography) alone accepts such an A (ed25519-speccheck case 11); the core refuses it (r0438: the reference and
+    OpenSSL (pyca/cryptography) alone accepts such an A (ed25519-speccheck case 11); the core refuses it (the reference and
     the Rust verifier too, so all three answer alike)."""
     if len(b) != 32:
         return False
@@ -121,7 +121,7 @@ class Key:
         try:
             if self.alg == ALG_EDDSA:
                 if not (ed25519_canonical(bytes(self.pub)) and len(sig) == 64 and ed25519_canonical(bytes(sig[:32]))):
-                    return False                # r0277: a non-canonical A or R is refused before OpenSSL sees it
+                    return False                # a non-canonical A or R is refused before OpenSSL sees it
                 ed25519.Ed25519PublicKey.from_public_bytes(self.pub).verify(sig, data)
             else:
                 if len(sig) != 64 or int.from_bytes(sig[32:], "big") > P256_N // 2:   # high-S is rejected (-01)
@@ -177,14 +177,14 @@ def verify1(data: bytes, keys, typ: str = None):
     prot, un, payload, sig, pb = parse1(data)
     if not cde.is_cde(pb):                                      # protected header must itself be CDE (6.1: bytewise key order, no tags)
         raise CoseError("MALFORMED")
-    if un != {}:                                                # -06 6.2 (M05, r0435 D-1): the unprotected header MUST be the empty map,
+    if un != {}:                                                # -06 6.2: the unprotected header MUST be the empty map,
         raise CoseError("MALFORMED")                            # for receipts and checkpoints too: it is not signed, anyone could add to it
     alg, kid = prot.get(H_ALG), prot.get(H_KID)
     if alg is None or kid is None:                              # alg and kid MUST be protected (-01 Section 8.1)
         raise CoseError("MALFORMED")
-    if not isinstance(alg, int) or isinstance(alg, bool):      # -06 6.2 (M05, r0386-b): alg is an integer (-8.0 == -8 in Python)
+    if not isinstance(alg, int) or isinstance(alg, bool):      # -06 6.2: alg is an integer (-8.0 == -8 in Python)
         raise CoseError("MALFORMED")
-    if H_CRIT in prot:                                          # RFC 9052 3.1 (r0386-b): crit = non-empty array of labels present in the
+    if H_CRIT in prot:                                          # RFC 9052 3.1: crit = non-empty array of labels present in the
         crit = prot[H_CRIT]                                     # protected header; a label this verifier does not understand = reject
         if not (isinstance(crit, list) and crit and all(type(c) is int and c in CRIT_KNOWN and c in prot for c in crit)):
             raise CoseError("MALFORMED")
@@ -198,6 +198,6 @@ def verify1(data: bytes, keys, typ: str = None):
             raise CoseError("ALG_MISMATCH")
         if k.verify(sig, _sig_structure(pb, payload)):
             if not cde.is_cde(payload):                         # 6.1: payload MUST be CDE (bytewise key order, no duplicate keys,
-                raise CoseError("MALFORMED")                    # r0435: no tags or bignums (D-3), nesting <= cde.MAX_DEPTH (D-6))
+                raise CoseError("MALFORMED")                    # no tags or bignums (D-3), nesting <= cde.MAX_DEPTH (D-6))
             return payload, prot
     raise CoseError("SIGNATURE_INVALID")

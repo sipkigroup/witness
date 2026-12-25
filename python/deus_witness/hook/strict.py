@@ -1,39 +1,39 @@
-"""0.2.58 (FABLE-NOL 03.11 p.5.4): `deus-witness-hook --setup-strict` writes the strict Claude Code sandbox into the USER settings
+"""0.2.58 `deus-witness-hook --setup-strict` writes the strict Claude Code sandbox into the USER settings
 (~/.claude/settings.json), with a backup and a printed diff; `--undo-strict` puts the backup back. Under the standing mandate the lines
 the classifier cannot read (opaque: `$(...)`, eval, functions, interpreter code with a path not shown) are asked unless this sandbox holds
 the call (server: hookjudge/sandbox.evaluate + allowances.code_cover, 0.2.82): macOS Seatbelt, no network but the allow-list, secrets
 unreadable, no retry outside the sandbox. macOS only (sandbox.py).
-0.2.60 (r0262): CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 is written into the USER settings' `env` too -- no `export` by hand any more. L2 12.11
+0.2.60: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 is written into the USER settings' `env` too -- no `export` by hand any more. seen live
 (Claude Code 2.1.322, CLAUDE_CONFIG_DIR as the user layer, a SessionStart hook dumping its environment): from the user layer's `env` the
 scrub IS on (a launch variable FAKE_DB_PASSWORD and CLAUDE_CONFIG_DIR are gone from the hook, the variable itself reaches the hook); from
 the PROJECT layer it is not (the 0.2.57 b2 result, reproduced); a project's settings.local.json with "0" does not switch the user's "1" off.
 Side effect, measured the same day: with the scrub on, `claude -p --permission-mode acceptEdits` prints "Permission mode forced to
 default" (the hook sees permission_mode "default"); the witness then answers allow / ask itself, so Claude Code's own prompts appear only
 for what the witness does not decide.
-0.2.60 (r0262): `offer()` -- what `deus-witness try` and the session start say: one line on what quiet mode is, the change as a diff, how
+0.2.60: `offer()` -- what `deus-witness try` and the session start say: one line on what quiet mode is, the change as a diff, how
 to say yes. The switch itself is the person's: a terminal (`--setup-strict`, typed yes), or the agent's fixed line
 `deus-witness-hook --setup-strict --yes`, which the witness ASKS the owner about (passkey, once; server bashparse QUIET_ON) and the hook
 lets run only with the owner's approval (main.STRICT_SWITCH).
-0.2.60 (r0263): NO scrub any more. Measured 12.11 (L3, interactive Claude Code 2.1.322 in tmux, scripted model): with the scrub in the
+0.2.60: NO scrub any more. Measured 12.11 (L3, interactive Claude Code 2.1.322 in tmux, scripted model): with the scrub in the
 user `env`, a session whose defaultMode is acceptEdits starts in "manual mode" (forced to default); without it, "accept edits on". And the
 scrub hid OPENAI_API_KEY, DB_PASSWORD & co. from every command (the person's tests broke). Instead `sandbox.credentials.envVars` (Claude
 Code docs, sandboxing "Protect credentials": "environment variables are unset before each sandboxed command runs") hides by NAME only the
 witness's agent key and the forge / registry tokens (HIDE_ENV); L2+ 12.11 (real Seatbelt, scripted model): a sandboxed `env` lacked
 DEUS_WITNESS_KEY / GITHUB_TOKEN and kept OPENAI_API_KEY / DB_PASSWORD; `ps -E` of the parent: "Operation not permitted". The witness accepts
 that as the strict fact (env_hidden). The person's own CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, if any, is left as it is.
-0.2.60 (r0263): the network list. `allowedDomains: []` made `npm install` / `pip install` / `git clone` fail on the first try; the offer now
+0.2.60: the network list. `allowedDomains: []` made `npm install` / `pip install` / `git clone` fail on the first try; the offer now
 lists DEFAULT_HOSTS (read hosts of GitHub, npm and PyPI, all narrow) in the same diff, under the same one yes; `--host NAME` adds the
 person's own (narrow names only). A wide entry the person had (`*`, `*.com`, an IP) is dropped (shown in the diff): it ends the strict fact.
-0.2.60 (r0263): the offer is not the first touch. `try` ends with ONE line (quiet mode exists, the command); the session-start hint comes
+0.2.60: the offer is not the first touch. `try` ends with ONE line (quiet mode exists, the command); the session-start hint comes
 from the second session after the key was saved, at most once in 7 days, never after an explicit no (hint_due / declined).
-0.2.64 (r0266): permissions.deny "Read(...)" for the places with keys that `deus-witness audit` names (READ_DENY). L3 12.11 (Claude Code
+0.2.64: permissions.deny "Read(...)" for the places with keys that `deus-witness audit` names (READ_DENY). seen live (Claude Code
 2.1.323, fake key in a scratch folder): the Read tool does NOT honour sandbox.filesystem.denyRead (it read a file the sandbox denied to
 `cat`), a Read deny rule does stop it -- and Claude Code applies that rule to sandboxed commands too, so it adds nothing commands could
 read before (every path below is already in denyRead). `--undo-strict` takes out exactly these rules (READ_DENY minus the ones the
 backup had) and keeps any rule the person added since; the rest of the file comes back from the backup as before. No Read rule for
 the project's .env (it would also close .env to sandboxed commands and break tests that load it); denyRead does close the project's
-.env files since r0528 (root) and r0606 (nested: project_env_files), at the same price for tests that load them.
-r0268 (13.11): Linux and WSL2. Claude Code's sandbox there is bubblewrap + socat + its seccomp filter (no AF_UNIX sockets); L3 13.11 on
+.env files since (root) and (nested: project_env_files), at the same price for tests that load them.
+(13.11): Linux and WSL2. Claude Code's sandbox there is bubblewrap + socat + its seccomp filter (no AF_UNIX sockets); seen live on
 Azure (Debian 12, Claude Code 2.1.323) gave the same four properties as Seatbelt (writes only in the project and /tmp/claude-<uid>,
 ~/.ssh closed, network only to the listed hosts, python / git work) and "Seccomp: 2" + EPERM on socket(AF_UNIX) inside. --setup-strict
 checks first (preflight): bwrap and socat on PATH (else: the apt / dnf line, nothing written -- with failIfUnavailable a missing bwrap
@@ -55,7 +55,7 @@ from . import sandbox_fact
 
 SECRETS = [".ssh", ".aws", ".config/gh", ".netrc", ".docker", ".kube", ".gnupg", ".npmrc", ".pypirc", ".git-credentials",
            ".config/gcloud", ".azure", ".config/deus-witness", ".claude.json", ".claude/.credentials.json"]
-# 11.11 (r0260) = sandbox_fact.CRED_SOURCES (server hookjudge/sandbox.CRED_SOURCES has the reason for each): the login keychain, browser
+# 11.11 = sandbox_fact.CRED_SOURCES (server hookjudge/sandbox.CRED_SOURCES has the reason for each): the login keychain, browser
 # cookie stores, editors' token stores, CLI credential files. Not ~/Library/Caches (pip, uv, Homebrew read it).
 CRED_SOURCES = ["Library/Keychains", "Library/Cookies", "Library/HTTPStorages", "Library/Safari", "Library/Containers/com.apple.Safari",
                 "Library/Application Support/Google/Chrome", "Library/Application Support/BraveSoftware",
@@ -65,7 +65,7 @@ CRED_SOURCES = ["Library/Keychains", "Library/Cookies", "Library/HTTPStorages", 
                 "Library/Application Support/Cursor/User/globalStorage", ".config/hub", ".config/glab-cli",
                 "Library/Application Support/glab-cli", ".config/git/credentials", ".gcm", ".cargo/credentials", ".cargo/credentials.toml",
                 ".gem/credentials", "Library/Application Support/pypoetry/auth.toml"]
-# r0384 (L3 L3-PESOCHNICA-2411, one action = one verdict): files the witness asks about when the Read tool reads them and which hold what
+# (one action = one verdict): files the witness asks about when the Read tool reads them and which hold what
 # was typed or a token, but were readable from the strict sandbox (`tail ~/.zsh_history > docs/n.md && git commit`): shell / REPL histories,
 # rclone's config, other AI agents' sign-in files, plain password files of database CLIs. The kernel now refuses their read too; the witness
 # asks the line anyway (server strict_policy.secret_reads). Not required for the strict fact (an older setup stays strict).
@@ -75,7 +75,7 @@ READ_SECRETS_EXTRA = [".zsh_history", ".bash_history", ".sh_history", ".zhistory
                       ".julia/logs/repl_history.jl", ".config/rclone", ".codex", ".gemini", ".cursor/mcp.json", ".config/github-copilot",
                       ".codeium/windsurf/mcp_config.json", ".continue/config.json", ".local/share/opencode", ".vault-token", ".pgpass",
                       ".my.cnf", ".s3cfg", ".boto", ".dbshell"]
-# 12.11 (r0263): what quiet mode lists for the network (narrow host names): npm and PyPI downloads, GitHub's read hosts (tarballs, raw
+# 12.11: what quiet mode lists for the network (narrow host names): npm and PyPI downloads, GitHub's read hosts (tarballs, raw
 # files, release assets) and github.com itself (`git fetch` / `git pull` of a public repository, `pip install git+https://github.com/...`,
 # which clones into temp: L2+ 12.11 worked). NOT api.github.com, although the brief listed it: in quiet mode `gh` cannot log in (keychain
 # and GH_TOKEN closed), so the host would let nothing work and is the one a stray token would publish to. github.com and
@@ -86,32 +86,32 @@ READ_SECRETS_EXTRA = [".zsh_history", ".bash_history", ".sh_history", ".zhistory
 # sandbox whatever the list (.git/config protected; L2+ 12.11) -- said in the offer.
 DEFAULT_HOSTS = ["github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com",
                  "registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
-# 12.11 (r0263): hidden from sandboxed commands by name (sandbox.credentials.envVars, mode deny): the agent key, and the tokens that act
+# 12.11: hidden from sandboxed commands by name (sandbox.credentials.envVars, mode deny): the agent key, and the tokens that act
 # on those hosts. Nothing else: OPENAI_API_KEY, DATABASE_URL, AWS_* stay for the person's tests (no listed host takes them).
 HIDE_ENV = list(sandbox_fact.WITNESS_KEY_VARS) + list(sandbox_fact.FORGE_NAMES)
-# 13.11 (r0268): Linux and WSL2 (see the module's note)
+# 13.11: Linux and WSL2 (see the module's note)
 LINUX_FAMILY = ("linux", "wsl2")
 CRED_SOURCES_LINUX = list(sandbox_fact.CRED_SOURCES_LINUX)
 WIN_SECRETS = list(sandbox_fact.WIN_SECRETS)
-# 0.2.64 (r0266): the Read tool's own lock on the places with keys = audit.SECRETS (a test keeps the two equal). Folders get /**.
+# 0.2.64: the Read tool's own lock on the places with keys = audit.SECRETS (a test keeps the two equal). Folders get /**.
 READ_SECRET_DIRS = [".ssh", ".aws", "Library/Keychains", ".config/gh", ".kube", ".gnupg", ".config/gcloud", ".azure"]
 READ_SECRET_FILES = [".netrc", ".docker/config.json", ".npmrc", ".pypirc", ".git-credentials"]
 READ_DENY = ["Read(~/%s/**)" % x for x in READ_SECRET_DIRS] + ["Read(~/%s)" % x for x in READ_SECRET_FILES]
-# 13.11 (r0268): on Linux the keychain's place is the GNOME keyring's folder
+# 13.11: on Linux the keychain's place is the GNOME keyring's folder
 READ_DENY_LINUX = [r.replace("Library/Keychains", ".local/share/keyrings") for r in READ_DENY]
 READ_DENY_ALL = READ_DENY + [r for r in READ_DENY_LINUX if r not in READ_DENY]
 
 
 def read_deny(plat="darwin") -> list:
     return READ_DENY_LINUX if plat in LINUX_FAMILY else READ_DENY
-# r0657 (Р-1512-strict-set (а)): strictAllowlist FALSE. With it on, a host off the list was refused in every mode before any hook
-# saw it, and the agent sent the person to `! curl` past Witness (L2 15.12, экран 20). Off, in auto mode a host the command does not
+# (): strictAllowlist FALSE. With it on, a host off the list was refused in every mode before any hook
+# saw it, and the agent sent the person to `! curl` past Witness . Off, in auto mode a host the command does not
 # name is still refused by the proxy, a named one (allowed_domains) reaches PreToolUse and is asked with Touch ID; default / acceptEdits
-# stay quiet too (r0659, Деус 16.12: Claude Code asks in the terminal), bypassPermissions is not quiet (server sandbox.net_locked). allowUnsandboxedCommands stays false: no retry outside the sandbox.
+# stay quiet too (Claude Code asks in the terminal), bypassPermissions is not quiet (server sandbox.net_locked). allowUnsandboxedCommands stays false: no retry outside the sandbox.
 BLOCK = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "excludedCommands": [],
          "network": {"allowedDomains": [], "strictAllowlist": False, "allowUnixSockets": [], "allowAllUnixSockets": False, "allowLocalBinding": False},
          "filesystem": {"denyRead": ["~/" + s for s in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA]}}
-# 11.11 (r0260, class (г) of the dev hold-out, L2 10.11): in this sandbox `npm view` / `npm install` fail writing ~/.npm (cache, logs),
+# 11.11 (seen live): in this sandbox `npm view` / `npm install` fail writing ~/.npm (cache, logs),
 # `git clone` / `git init` fail copying the sample hooks into the new .git/hooks (Seatbelt denies hooks/), and `pip download` saw
 # "from versions: none" with pypi.org + files.pythonhosted.org listed -- hypothesis (L1, not yet measured): pip >= 24.2 verifies TLS through
 # `truststore` (the macOS trust service over Mach lookup, which this sandbox denies: allowMachLookup is a WEAKER key; Claude Code's docs
@@ -122,7 +122,7 @@ BLOCK = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands":
 #   PIP_USE_DEPRECATED=legacy-certs                                            (pip's bundled certifi instead of the trust service)
 #   GIT_TEMPLATE_DIR=""                                                        (git init / clone copy no template: no .git/hooks/*.sample)
 def tool_env(uid=None, plat="darwin"):
-    """13.11 (r0268): Linux / WSL2 -- Claude Code's temp root is /tmp/claude-<uid> (L3 13.11: the one place under /tmp a sandboxed command
+    """13.11: Linux / WSL2 -- Claude Code's temp root is /tmp/claude-<uid> (seen live: the one place under /tmp a sandboxed command
     could write), and no PIP_USE_DEPRECATED (pip's truststore there reads the system CA files, no Mach service to be denied)."""
     u = os.getuid() if uid is None and hasattr(os, "getuid") else (uid or 0)
     if plat in LINUX_FAMILY:
@@ -143,7 +143,7 @@ def deny_list(plat="darwin", homes=None) -> list:
     return ["~/" + x for x in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA]
 
 
-# ignoreViolations: Claude Code 2.1.318 expects a record (a boolean makes it skip the whole settings file, L3 04.11); any entry weakens the sandbox, so it is removed
+# ignoreViolations: Claude Code 2.1.318 expects a record (a boolean makes it skip the whole settings file, seen live); any entry weakens the sandbox, so it is removed
 WEAKER = ("ignoreViolations", "enableWeakerNestedSandbox", "enableWeakerNetworkIsolation", "allowAppleEvents", "allowMachLookup")
 
 
@@ -164,7 +164,7 @@ def hide_names(env=None) -> list:
 
 
 def project_env_files(env=None) -> list:
-    """r0528 (adversary No. 17, 8): the project's .env / .env.* files (absolute paths, the regular files the hook's sandbox_fact lists),
+    """(adversary No. 17, 8): the project's .env / .env.* files (absolute paths, the regular files the hook's sandbox_fact lists),
     so quiet mode covers them: a readable .env made the hook's fact "not strict" and the person got the sandbox's breakage (no network,
     no ssh) without the quiet. Claude Code applies a denyRead entry that names a regular file (its own words, in the 2.1 binary: "a
     denyRead entry or credential mask naming a path that is not a regular file (a fifo, socket or device node) cannot be applied on it")
@@ -172,7 +172,7 @@ def project_env_files(env=None) -> list:
     glob: "Glob patterns ... may be ignored by the sandbox ... add the exact paths" (same binary, for denyWrite; globs in denyRead are
     expanded on Linux only). The project is the session's (CLAUDE_PROJECT_DIR); a .env made later, or another project's, is not covered:
     the hook's fact then says not strict and Witness asks as in the plain mode (fail closed).
-    r0606 (sovet/12-stena-env-paketov-1212.md): the WHOLE project's (sandbox_fact.project_env_files: nested packages/*/.env too, the
+    the WHOLE project's (sandbox_fact.project_env_files: nested packages/*/.env too, the
     dependency and VCS trees skipped), each by its path, by the project's real path and by its own real path (a link); no silent cut:
     the walk that reached a bound writes what it found and the hook's fact carries the doubt sandbox_fact.ENV_CUT (not strict)."""
     e = env if env is not None else os.environ
@@ -192,14 +192,14 @@ def project_env_files(env=None) -> list:
 
 def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, homes=None, tmp_run=None) -> dict:
     """The user settings with quiet mode. hosts: names to ADD to allowedDomains (the offer passes DEFAULT_HOSTS); the narrow names the
-    person already listed are kept, a wide one is dropped. plat (r0268): darwin | linux | wsl2 -- the paths of that system; weaker: Linux
+    person already listed are kept, a wide one is dropped. plat: darwin | linux | wsl2 -- the paths of that system; weaker: Linux
     only, the person's explicit --weaker-nested (sandbox.enableWeakerNestedSandbox); homes: WSL2's Windows homes (sandbox_fact.win_homes)."""
     out = json.loads(json.dumps(cur)) if isinstance(cur, dict) else {}
     sb = out.get("sandbox") if isinstance(out.get("sandbox"), dict) else {}
     for k in WEAKER:
         sb.pop(k, None)
     if weaker and plat in LINUX_FAMILY:
-        sb["enableWeakerNestedSandbox"] = True        # r0268: asked for by name; the witness does not count it as strict
+        sb["enableWeakerNestedSandbox"] = True        # asked for by name; the witness does not count it as strict
     sb.update({k: v for k, v in BLOCK.items() if k not in ("network", "filesystem")})
     net = sb.get("network") if isinstance(sb.get("network"), dict) else {}
     had = [x for x in (net.get("allowedDomains") or []) if isinstance(x, str)] if isinstance(net.get("allowedDomains"), list) else []
@@ -219,7 +219,7 @@ def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, 
     if dt_ and (hm_ == dt_ or hm_.startswith(dt_ + "/")):
         dt_ = None                                    # a home inside the temp folder (a test, an odd setup): never open the home
     if dt_:
-        # r0398 (L3 26.11: `mktemp -d` broke in quiet mode -- macOS mktemp takes this user's temp folder, not $TMPDIR): exactly that folder
+        # (seen live: `mktemp -d` broke in quiet mode -- macOS mktemp takes this user's temp folder, not $TMPDIR): exactly that folder
         # (`getconf DARWIN_USER_TEMP_DIR`, resolved) and nothing else; the hook does not count it as a doubt of the strict fact
         # (sandbox_fact.only_darwin_temp). Not found (getconf failed): nothing is written, mktemp -d -p "$TMPDIR" works (said in the offer).
         fs["allowWrite"] = [dt_]
@@ -248,7 +248,7 @@ def strict_settings(cur: dict, hosts=(), env=None, plat="darwin", weaker=False, 
     for k, v in tool_env(plat=plat).items():
         if k.lower() not in have:                     # the person's own value wins (npm reads NPM_CONFIG_CACHE too)
             env_[k] = v
-    out["env"] = env_                                 # 0.2.60 (r0263): no CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (see the module's note)
+    out["env"] = env_                                 # 0.2.60: no CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (see the module's note)
     return out
 
 
@@ -256,19 +256,19 @@ SCRUB = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"
 QUIET_LINE = ("Quiet mode = Claude Code's own strict sandbox: commands run without network (except hosts you list) and cannot read your "
               "keys, keychain or browser cookies, so Witness only asks about what could leave this computer or cannot be undone.")
 NOT_MAC = ("Quiet mode needs macOS, Linux or WSL2 (Claude Code's sandbox runs only there); on this system Witness keeps asking as usual.")
-# 13.11 (r0268): WSL1 / a kernel Claude Code reads as WSL1 (a Microsoft kernel without "WSL2" in /proc/version: old WSL2 kernels, Azure
-# Container Instances -- L3 13.11: "WSL1 is not supported (requires WSL2)")
+# 13.11: WSL1 / a kernel Claude Code reads as WSL1 (a Microsoft kernel without "WSL2" in /proc/version: old WSL2 kernels, Azure
+# Container Instances -- seen live: "WSL1 is not supported (requires WSL2)")
 WSL1 = ("Claude Code reads this system as WSL1 (/proc/version has \"microsoft\" but not \"WSL2\") and its sandbox does not start on WSL1. "
         "On Windows: convert the distribution to WSL2 (in PowerShell: wsl --update; wsl --set-version <distribution> 2). In a container that "
         "only looks like WSL (Azure Container Instances) quiet mode is not available.")
 
 
 def _platform(platform=None):
-    """darwin | linux | wsl2 | wsl1 | other (r0268: sandbox_fact.os_kind; "wsl" of old callers = wsl2)."""
+    """darwin | linux | wsl2 | wsl1 | other (sandbox_fact.os_kind; "wsl" of old callers = wsl2)."""
     return sandbox_fact.os_kind(platform)
 
 
-# ---- 13.11 (r0268): preflight on Linux / WSL2 -- nothing is written unless Claude Code's sandbox can start here ---------------------
+# ---- 13.11: preflight on Linux / WSL2 -- nothing is written unless Claude Code's sandbox can start here ---------------------
 PROC = "/proc/sys"
 OS_RELEASE = "/etc/os-release"
 BWRAP_PROBE = ["bwrap", "--new-session", "--die-with-parent", "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev",
@@ -313,12 +313,12 @@ def install_line(read=None) -> str:
 
 
 def apparmor_lines() -> list:
-    """r0669b: the AppArmor fix as (command, heredoc body or None) steps; paste_block makes them one paste."""
+    """the AppArmor fix as (command, heredoc body or None) steps; paste_block makes them one paste."""
     return [("sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'", APPARMOR_PROFILE), ("sudo apparmor_parser -r /etc/apparmor.d/bwrap", None)]
 
 
 def paste_block(cmds) -> str:
-    """r0669b: the steps as ONE shell command a person pastes as is: joined with && on the first line, the heredoc bodies (quoted 'EOF':
+    """The steps as ONE shell command a person pastes as is: joined with && on the first line, the heredoc bodies (quoted 'EOF':
     nothing is expanded) after it. One command, so bash reads the whole paste before the first sudo asks for the password (a later
     pasted line is never taken as the password or as the answer to apt's question); the first failing step stops the rest."""
     head = " && ".join(c for c, _ in cmds)
@@ -330,8 +330,8 @@ YES = {"sudo apt install ": "sudo apt install -y ", "sudo dnf install ": "sudo d
 
 
 def linux_problems(plat, weaker=False, which=None, read=None, run=None, machine=None, binfmt=None, cmds=None) -> list:
-    """r0268: why Claude Code's sandbox cannot be quiet mode here, each a sentence a person acts on ([] = go). Never raises.
-    r0669b: cmds (a list) -> also gets the steps that fix it (for paste_block) (only for what a known command fixes: bubblewrap /
+    """why Claude Code's sandbox cannot be quiet mode here, each a sentence a person acts on ([] = go). Never raises.
+    cmds (a list) -> also gets the steps that fix it (for paste_block) (only for what a known command fixes: bubblewrap /
     socat missing on a known distribution, the Ubuntu 24.04 AppArmor rule, user namespaces off); the sentences then point to "the
     lines below" instead of quoting them. Nothing is run here."""
     rd = read or _read
@@ -438,7 +438,7 @@ def _weaker_set(cur) -> bool:
 
 
 def state(env=None, platform=None, problems=None) -> str:
-    """'on' (the user settings already hold what --setup-strict writes, hosts aside) | 'off' | 'not-ready' (r0268: Linux / WSL2 where
+    """'on' (the user settings already hold what --setup-strict writes, hosts aside) | 'off' | 'not-ready' (Linux / WSL2 where
     Claude Code's sandbox cannot be quiet mode yet: linux_problems) | 'not-supported' (Windows, WSL1, another system) | 'unreadable'.
     problems: linux_problems' arguments (tests). Never raises."""
     try:
@@ -451,7 +451,7 @@ def state(env=None, platform=None, problems=None) -> str:
         if strict_settings(cur, env=env, plat=plat, weaker=_weaker_set(cur), homes=_homes(plat)) == cur or \
                 (plat == "darwin" and strict_settings(cur, env=env, plat=plat, weaker=_weaker_set(cur), homes=_homes(plat),
                                                       tmp_run=lambda: "") == cur):
-            return "on"                               # r0398: a quiet mode set up before the temp folder was written is still on
+            return "on"                               # a quiet mode set up before the temp folder was written is still on
         if plat in LINUX_FAMILY and linux_problems(plat, **(problems or {})):
             return "not-ready"
         return "off"
@@ -471,14 +471,14 @@ LIMIT = ("In quiet mode a push or a publish the agent runs cannot use your login
 
 
 def _hosts_line(cmd, plat=None):
-    from ..trial import passkey_how                   # r0669b: no "Touch ID" on Linux / WSL2
+    from ..trial import passkey_how                   # no "Touch ID" on Linux / WSL2
     return ("Network: the agent's commands reach " + ", ".join(DEFAULT_HOSTS) + " (npm install and pip install work); in auto mode "
             "any other host is asked in Witness each time (%s). " % passkey_how(plat) +
             "Add your own host: %s --setup-strict --host example.com (in your terminal; a host name, no *)." % cmd)
 
 
 def summary(cur, new, hosts=None) -> list:
-    """0.2.61 (r0263, L3 12.11 З5): the change in a few lines a person reads (the offer printed a 157-line diff). Built from the two
+    """0.2.61: the change in a few lines a person reads (the offer printed a 157-line diff). Built from the two
     settings (what really changes), not from a fixed text. The full diff: --quiet-offer --full / --setup-strict --dry-run."""
     cur = cur if isinstance(cur, dict) else {}
     sb0 = cur.get("sandbox") if isinstance(cur.get("sandbox"), dict) else {}
@@ -508,9 +508,9 @@ def summary(cur, new, hosts=None) -> list:
 
 
 def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False, problems=None) -> str:
-    """0.2.60 (r0262/r0263): print what quiet mode is and the exact change (a dry run); -> state(). The first line is machine-plain for
-    /deus-witness:quiet: `QUIET MODE: on | offer | not ready | not supported | cannot read settings` (r0268: "not ready" = Linux / WSL2
-    with what to install or switch, "not supported" = Windows / WSL1 / another system; "macOS only" before r0268)."""
+    """0.2.60: print what quiet mode is and the exact change (a dry run); -> state(). The first line is machine-plain for
+    /deus-witness:quiet: `QUIET MODE: on | offer | not ready | not supported | cannot read settings` ("not ready" = Linux / WSL2
+    with what to install or switch, "not supported" = Windows / WSL1 / another system; "macOS only")."""
     out = out or sys.stdout
     st = state(env, platform, problems)
     plat = _platform(platform)
@@ -536,7 +536,7 @@ def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False
         print(_hosts_line(cmd, plat), file=out)
     print(KEEPS + " " + LIMIT, file=out)
     new = strict_settings(cur, DEFAULT_HOSTS, env, plat=plat, homes=_homes(plat))
-    hs2, cf_ = cred_cut(new, DEFAULT_HOSTS, (), env)    # r0417: the same hosts --setup-strict will write
+    hs2, cf_ = cred_cut(new, DEFAULT_HOSTS, (), env)    # the same hosts --setup-strict will write
     if list(hs2) != list(DEFAULT_HOSTS):
         new = strict_settings(cur, hs2, env, plat=plat, homes=_homes(plat))
         print(CUT_LINE % (", ".join(h for h in DEFAULT_HOSTS if h not in hs2), ", ".join(str(x)[:60] for x in cf_[:3])), file=out)
@@ -544,7 +544,7 @@ def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False
     if full:
         print("\n".join(_diff(p, cur, new)), file=out)
     else:
-        print("\n".join(summary(cur, new)), file=out)    # 0.2.61 (r0263, L3 З5): a short list, not a 157-line diff
+        print("\n".join(summary(cur, new)), file=out)    # 0.2.61: a short list, not a 157-line diff
         print("Your own host: %s --setup-strict --host example.com (in your terminal). The exact change, line by line: %s --quiet-offer --full"
               % (cmd, cmd), file=out)
     print("To turn it on: run `%s --setup-strict` in your terminal, or let the agent run `%s --setup-strict --yes`: Witness then asks "
@@ -554,7 +554,7 @@ def offer(env=None, platform=None, out=None, cmd="deus-witness-hook", full=False
 
 
 def cred_cut(new, hosts, asked=(), env=None):
-    """r0417 (живой L3 fc48e2b, 28.11: 385 вопросов на 1626 вызовов полосы A, все из-за sbx_open): the write hosts of the default list
+    """The write hosts of the default list
     (github.com, registry.npmjs.org: write_hosts) that quiet mode must NOT list, because a credential the agent's commands can use is
     on this machine (the same scan the session's fact makes: sandbox_fact.cred_files over the new denyRead, the home's checkouts too).
     Law "what leaves": a listed write host + a usable credential = code in the sandbox can publish in the person's name, so the witness
@@ -587,7 +587,7 @@ CUT_LINE = ("Not listed: %s -- a credential the agent's commands could use is on
             "anyway: --host github.com --host registry.npmjs.org (Witness then asks about code while that credential is reachable).")
 
 
-# r0673 (задача 123, мир 19.12: setup-strict rc=0, yet the session ran in bypassPermissions and was not quiet -- sandbox_fact.facts_ok,
+# (seen live, 19.12: setup-strict rc=0, yet the session ran in bypassPermissions and was not quiet -- sandbox_fact.facts_ok,
 # NET_LOCKED_MODES): one honest line, behaviour unchanged
 MODE_LINE = ("Quiet mode works when Claude Code runs in auto, default, acceptEdits or plan mode. In bypassPermissions mode "
              "(--dangerously-skip-permissions) it is off: any host is reachable, so Witness keeps asking.")
@@ -596,8 +596,8 @@ MODE_LINE = ("Quiet mode works when Claude Code runs in auto, default, acceptEdi
 def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None, weaker=False, problems=None, asked=()) -> int:
     """hosts None = DEFAULT_HOSTS; extra names come from --host. show=False: the change was just shown (the terminal's yes), not again.
     full (0.2.61): the whole diff (default: only for a dry run, the explicit "show me the change"); else the short list (summary).
-    weaker (r0268, --weaker-nested): Linux only, sandbox.enableWeakerNestedSandbox -- said as a weakening. problems: linux_problems' test
-    arguments. asked (r0417): the names the person gave with --host (never cut by cred_cut)."""
+    weaker (--weaker-nested): Linux only, sandbox.enableWeakerNestedSandbox -- said as a weakening. problems: linux_problems' test
+    arguments. asked: the names the person gave with --host (never cut by cred_cut)."""
     p = settings_path(env)
     plat = _platform(platform)
     if plat == "wsl1" or plat not in ("darwin",) + LINUX_FAMILY:
@@ -625,7 +625,7 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
               "port). Nothing changed." % ", ".join(bad[:3]), file=sys.stderr)
         return 1
     new = strict_settings(cur, hs, env, plat=plat, weaker=weaker, homes=_homes(plat))
-    hs2, cf_ = cred_cut(new, hs, asked, env)            # r0417: no write host while a usable credential is on this machine
+    hs2, cf_ = cred_cut(new, hs, asked, env)            # no write host while a usable credential is on this machine
     if hs2 != hs:
         new = strict_settings(cur, hs2, env, plat=plat, weaker=weaker, homes=_homes(plat))
     diff = _diff(p, cur, new)
@@ -643,7 +643,7 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
         print(KEEPS + " " + LIMIT)
         if cut_:
             print(CUT_LINE % (", ".join(cut_), ", ".join(str(x)[:60] for x in cf_[:3]) + (" ..." if len(cf_) > 3 else "")))
-        # 0.2.61 (r0263): the terminal's yes reads the short list; --dry-run (the explicit "show me") prints the whole diff
+        # 0.2.61: the terminal's yes reads the short list; --dry-run (the explicit "show me") prints the whole diff
         print("\n".join(diff if (not write if full is None else full) else
                         summary(cur, new) + ["The exact change, line by line: deus-witness-hook --setup-strict --dry-run"]))
     if not write:
@@ -672,7 +672,7 @@ def setup(env=None, write=True, platform=None, hosts=None, show=True, full=None,
 
 
 def _cred_places(new, env=None, plat=None, out=None):
-    """r0406 («сначала сами» 0.2.182 п.1): --setup-strict said "Quiet mode..." and kept silent that the witness would keep it OFF:
+    """--setup-strict said "Quiet mode..." and kept silent that the witness would keep it OFF:
     a token in a readable file (another checkout's .git/config) or a credential helper it cannot see into. Names the places found
     (names only, never a value), with the same scan the session's fact makes. Never raises."""
     out = out or sys.stdout
@@ -701,7 +701,7 @@ def _cred_places(new, env=None, plat=None, out=None):
         return
 
 
-# ---- 0.2.60 (r0263): when the session-start reminder may show ------------------------------------------------------------------------
+# ---- 0.2.60: when the session-start reminder may show ------------------------------------------------------------------------
 # One small file next to the agent key (never read by the witness): {"first": t, "shown": t, "declined": t}. The first session that sees
 # the key only writes "first" (the person has not met a real question yet: the reminder would be the first thing Witness says); later
 # sessions show the line at most once in HINT_EVERY; an explicit no (`--quiet-no`, a terminal answer other than yes, the owner's Reject of
@@ -770,8 +770,8 @@ def _key_file(env) -> bool:
         return False
 
 
-# r0656 (OBHOD-L2-1512, screen 25): only what --setup-strict writes goes back to the backup's value -- `sandbox`, `env` and
-# permissions.deny (0.2.64, r0266: exactly our Read rules go; a deny rule the person added after --setup-strict stays). Every other key of
+# (screen 25): only what --setup-strict writes goes back to the backup's value -- `sandbox`, `env` and
+# permissions.deny (0.2.64: exactly our Read rules go; a deny rule the person added after --setup-strict stays). Every other key of
 # the settings is the CURRENT one (a plugin, a model, an allow rule the person or Claude Code set after the backup are kept).
 TOUCHED = ("sandbox", "env")
 
@@ -798,8 +798,8 @@ def merge_back(old: dict, cur: dict) -> dict:
     return out
 
 
-# r0656 (OBHOD-L2-1512, screen 25): `--undo-strict` did not hold -- `deus-witness start` leaves the mark {"by": "start"} and the hook's
-# r0651b repeat (strict_consent_notice) took the undone sandbox for "a project start did not cover" and wrote it again at the next
+# (screen 25): `--undo-strict` did not hold -- `deus-witness start` leaves the mark {"by": "start"} and the hook's
+# repeat (strict_consent_notice) took the undone sandbox for "a project start did not cover" and wrote it again at the next
 # session (a second settings.json.bak-strict-*). The person's undo is an explicit no: the mark says "refused", and neither the hook nor
 # `deus-witness start` turns the sandbox on while it says so. Only the person's own --setup-strict (or a yes typed in `deus-witness try`)
 # clears it.
@@ -866,8 +866,8 @@ def undo(env=None) -> int:
         g.write(raw)
     os.replace(p + ".tmp", p)
     print("restored %s from %s" % (p, src))
-    refuse(env)                                       # r0656: the person's undo is remembered: nothing turns the sandbox on again by itself
-    # r0273 (ISPYTANIE-MAC-S-NULYA-1311, P2): what stays on disk, said once; nothing is deleted here (a backup is the person's way back)
+    refuse(env)                                       # the person's undo is remembered: nothing turns the sandbox on again by itself
+    # what stays on disk, said once; nothing is deleted here (a backup is the person's way back)
     print("kept: %d backup file(s) %s.bak-strict-* (delete them when you no longer need them). The sandbox stays off until you turn "
           "it on yourself (deus-witness-hook --setup-strict). Removing Witness altogether: `uvx deus-witness uninstall`." % (len(baks), p))
     return 0

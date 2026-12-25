@@ -59,9 +59,9 @@ def _uint(x):
 
 
 def checkpoint_shape_ok(m):
-    """-06 Section 10 (r0386, U-20 item 2): the payload of a signed checkpoint is exactly
+    """-06 Section 10 (U-20 ): the payload of a signed checkpoint is exactly
     { "ledger": bstr .size 32, "seq": uint, "head": bstr .size 32, "t": uint, "root": bstr .size 32 }; anything else is CHECKPOINT_SIG
-    (before r0386 a payload without `root` skipped the root check: fail-open)."""
+    (before a payload without `root` skipped the root check: fail-open)."""
     return (isinstance(m, dict) and set(m) == CHECKPOINT_KEYS and all(isinstance(m[k], bytes) and len(m[k]) == 32 for k in ("ledger", "head", "root"))
             and _uint(m["seq"]) and _uint(m["t"]))
 

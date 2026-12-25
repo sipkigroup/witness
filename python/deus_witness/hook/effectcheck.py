@@ -1,4 +1,4 @@
-"""r0442 (П1, server app/effectobs.py): what a shell command CHANGED in the project, observed by the hook before and after it.
+"""(server app/effectobs.py): what a shell command CHANGED in the project, observed by the hook before and after it.
 
 The witness declares what to observe (the signed scan list: the executed-file shapes it already sends, plus its "effect" section: exact
 paths and trees of places an agent / editor / git hook manager reads later, and json_keys -- a file whose digest is of some keys only).
@@ -12,7 +12,7 @@ witness waits, else nothing.
 Why the walk and content digests (not mtime + size, not `git status`): the agent controls mtime (`touch -r`) and can keep the size, so
 only a content digest says the file is the same; git status stats every tracked file, starts a process and knows nothing of a project
 without git or of .git/hooks / .git/config. The walk is the one the witness already trusts (bounded: entries, depth, seconds, files) and
-hashes only the listed places (<= the list's file bound), so its cost is the directory walk itself (measured: OTCHET-r0442.md).
+hashes only the listed places (<= the list's file bound), so its cost is the directory walk itself (measured:).
 
 Never raises; a failure tells nothing (the witness then asks the next call when it waited: fail closed on its side)."""
 from __future__ import annotations
@@ -151,7 +151,7 @@ def diff(before, after, gitset, first, cut_after, spec_prio=None):
     return ch[:MAX_CHANGES], max(0, len(ch) - MAX_CHANGES)
 
 
-# r0533 (audit R0531-AUDIT3-0912 1c, the r0531 limit "a SHELL write of a file named by an install script is not classified"): a changed
+# (audit 1c, the limit "a SHELL write of a file named by an install script is not classified"): a changed
 # file that a place run later names (quietfacts.named_later: a package.json install script, Cargo `build =`, a git hook manager, .npmrc,
 # .yarnrc.yml, a folderOpen task, .envrc) is marked `named` in the report; the witness classes it as a place run later (effectobs). Only
 # a boolean leaves the hook. Bounded: the first NAMED_CHECK changed files that still exist.
@@ -177,7 +177,7 @@ def _mark_named(changes, root):
 
 
 def _named_paths(root, writes):
-    """r0533: the paths the witness saw the line write (inside the root, at most NAMED_CHECK) that a place run later names: fingerprinted
+    """The paths the witness saw the line write (inside the root, at most NAMED_CHECK) that a place run later names: fingerprinted
     before and after as the effect places are (the exec walk does not list scripts/postinstall.js)."""
     out = []
     try:
@@ -203,7 +203,7 @@ def _add_named(snap, paths, lst):
 
 
 def agent_tag(key):
-    """r0603: -> a short tag of the agent key that judged a command (never the key: a salted digest), None without a key. A record is
+    """-> a short tag of the agent key that judged a command (never the key: a salted digest), None without a key. A record is
     told only under the key that made it (orphans): its rids are that agent's actions, its `before` that agent's project."""
     if not isinstance(key, str) or not key:
         return None
@@ -212,7 +212,7 @@ def agent_tag(key):
 
 def remember(ev, out, env, state, ak=None) -> None:
     """PreToolUse of Bash whose answer is not deny, with the witness's list cached -> the record for the check after the call.
-    `ak`: agent_tag of the key in use (r0603)."""
+    `ak`: agent_tag of the key in use."""
     try:
         if not isinstance(ev, dict) or ev.get("tool_name") != "Bash" or (ev.get("hook_event_name") or "PreToolUse") != "PreToolUse":
             return
@@ -243,13 +243,13 @@ def remember(ev, out, env, state, ak=None) -> None:
         if named:
             rec["named"] = named
         if ak:
-            rec["ak"] = ak                            # r0603: told only under this key (orphans)
+            rec["ak"] = ak                            # told only under this key (orphans)
         if detached(ev):
-            rec["bg"] = True                          # r0533: kept after its PostToolUse (see detached)
-        _np_mark(rec, ev, env, state)                 # r0606: a client that sends no PostToolUse: closed by the next PreToolUse
+            rec["bg"] = True                          # kept after its PostToolUse (see detached)
+        _np_mark(rec, ev, env, state)                 # a client that sends no PostToolUse: closed by the next PreToolUse
         wq = _win_path(d, ev) if rec.get("np") else None
         if wq and os.path.exists(wq) and not os.path.exists(os.path.join(d, ABS % _h(rec["sid"], rec.get("cid")))):
-            try:                                      # r0606: this record covers the call's window (a single Bash call): one, not two
+            try:                                      # this record covers the call's window (a single Bash call): one, not two
                 with open(wq, encoding="utf-8") as f:
                     w_ = json.load(f)
                 co = [x for x in (w_.get("co") or []) + (rec.get("co") or []) if isinstance(x, str)]
@@ -265,13 +265,13 @@ def remember(ev, out, env, state, ak=None) -> None:
         pass
 
 
-# r0533 (audit R0531-AUDIT3-0912 1d): a command that leaves a child writing after it returns (`(sleep 1; sh gen.sh) &`, `nohup x &`,
+# a command that leaves a child writing after it returns (`(sleep 1; sh gen.sh) &`, `nohup x &`,
 # `setsid`, `disown`, Claude Code's run_in_background): its PostToolUse comes BEFORE the write and removed the record, so the write was
 # never compared. Such a record is now told what differs at PostToolUse as before and then KEPT (its `before` = the present), to be
 # compared again by every next PreToolUse (orphans) until ORPHAN_LAST_S, like a lost report. A false mark (an `&` in a quoted string)
 # costs only that walk while the record is open.
 _BG_WORD = re.compile(r"(?<![\w-])(?:nohup|setsid|disown|daemonize|start-stop-daemon)(?![\w-])"
-                      # r0534 (audit R0533-AUDIT4-0912 1c): a child that outlives the call without `&` -- a detached screen / tmux
+                      # a child that outlives the call without `&` -- a detached screen / tmux
                       # session, at / batch, launchctl submit, interpreter code that forks or starts a new session (Popen
                       # start_new_session, os.fork, perl fork, setsid(), daemon(), node spawn detached)
                       r"|(?<![\w-])screen\s+(?:-\S+\s+)*-\w*[dD]|(?<![\w-])tmux\b[^;&|\n]*?(?:\s-\w*d\b|\s(?:new|new-session)\s+-\w*d)"
@@ -302,7 +302,7 @@ def _sid(ev):
     return hashlib.sha256(("dw-sid\0%s" % (sid if isinstance(sid, str) else "")).encode("utf-8")).hexdigest()[:16]
 
 
-# r0531 (audit R0529-AUDIT2-0912, "the lost report"): a record without its PostToolUse (an interrupt, a crash, a hook timeout) was kept
+# (audit, "the lost report"): a record without its PostToolUse (an interrupt, a crash, a hook timeout) was kept
 # 24 h and never compared: what the command wrote into a place run later was lost when the line named no place (no wait row on the
 # witness). Now every PreToolUse (any tool) compares the open records first: a record of THIS session (its command ended, or runs in
 # parallel), or of another session older than ORPHAN_LAST_S (longer than any Bash call: its report will not come), is fingerprinted
@@ -313,7 +313,7 @@ ORPHAN_MAX = 4
 ORPHAN_LAST_S = 900
 
 
-# r0606 (13-edit-drift-sbros-1212, MIR-DEN-PRICHINY-1212: 211 of 393 questions of the world's day, 152 on pure reads): a client that
+# (211 of 393 questions of the world's day, 152 on pure reads): a client that
 # sends no PostToolUse to this check (Codex as its README sets it up: PreToolUse + SessionStart only; Goose, OpenHands: main.py never
 # routes their after-events here) left EVERY Bash record open. A record of THIS session was compared at every next PreToolUse with its
 # `before` moved on after each report, so it stayed open for the whole session: whatever changed later (an apply_patch of the Dockerfile,
@@ -331,7 +331,7 @@ ORPHAN_LAST_S = 900
 # ANOTHER session of the same key is closed the same way at once (not after 900 s). The window of a call is the place a write of a call
 # still running in parallel would land: the rids of a record closed young (PAR_S; another session's: any age below ORPHAN_LAST_S) are
 # carried (`co`) into the records this call opens and a change in their window is told under those rids too (asked unless the person saw
-# THAT line). Detached records (bg) keep r0533. A session that delivers a PostToolUse (post-<sid> marker) keeps r0531 unchanged.
+# THAT line). Detached records (bg) keep. A session that delivers a PostToolUse (post-<sid> marker) keeps unchanged.
 PAR_S = 5
 SES = "ses-%s.m"
 POST = "post-%s.m"
@@ -341,7 +341,7 @@ _PART = re.compile(r"-p\d+$")
 
 
 def _cid(ev):
-    """the id of the CALL (agents.normalize names part i of a Codex call `<id>-p<i>`)"""
+    """The id of the CALL (agents.normalize names part i of a Codex call `<id>-p<i>`)"""
     tid = ev.get("tool_use_id") if isinstance(ev, dict) else None
     return _PART.sub("", tid) if isinstance(tid, str) and tid else None
 
@@ -351,14 +351,14 @@ def _h(*xs):
 
 
 def no_post(ev, env) -> bool:
-    """r0606: this session's client sends no PostToolUse to this check: not Claude Code (main.py routes after-events here for Claude Code
-    and, from r0606, Codex) and no after-event of a Bash call of this session came yet."""
+    """This session's client sends no PostToolUse to this check: not Claude Code (main.py routes after-events here for Claude Code
+    and, Codex) and no after-event of a Bash call of this session came yet."""
     try:
         ag = str((env or {}).get("DEUS_WITNESS_AGENT") or "").strip().lower()
         if ag in ("", "claude-code"):
             return False
         return not os.path.exists(os.path.join(_home(env), DIR, POST % _sid(ev)))
-    except Exception:      # noqa: BLE001  unknown: the r0531 behaviour (records kept)
+    except Exception:      # noqa: BLE001  unknown: the behaviour (records kept)
         return False
 
 
@@ -420,7 +420,7 @@ def _win_path(d, ev):
 
 
 def _open_window(ev, env, ak, co):
-    """r0606: at a PreToolUse of a session without PostToolUse: the window of this call (rids none yet: nothing of it is the call's
+    """At a PreToolUse of a session without PostToolUse: the window of this call (rids none yet: nothing of it is the call's
     doing until window() / remember() say the call runs) from now to the next PreToolUse. Opened BEFORE the call is judged, so a call
     that is refused (or answered early) still leaves the project covered: a write of a command still running lands in it and is told
     under no seen line. Never raises."""
@@ -455,7 +455,7 @@ def _open_window(ev, env, ak, co):
 
 
 def window(ev, out, env, state, ak=None) -> None:
-    """r0606: the end of a judged PreToolUse in a session without PostToolUse: the call's window (opened by orphans) gets the call's
+    """The end of a judged PreToolUse in a session without PostToolUse: the call's window (opened by orphans) gets the call's
     rids when the witness let it run, and the file a judged Edit / Write leaves as Witness computed it (editcheck's landing: read here,
     so it is called after editcheck.remember). A Bash call with its own record (remember) needs no window. Never raises."""
     try:
@@ -505,7 +505,7 @@ def window(ev, out, env, state, ak=None) -> None:
         pass
 
 
-# r0603 (MIR-VOPROSY-PRICHINY-1212 3.1: 107 of 384 questions of the bot world): a record made under ANOTHER agent key is never told
+# (107 of 384 questions of the bot world): a record made under ANOTHER agent key is never told
 # under this key. The world re-seeds the project folder with another repo for each task and registers a new agent key in the same
 # home; Codex there sends no PostToolUse, so every record of the earlier tasks stayed open and, after ORPHAN_LAST_S, was compared "a last
 # time" against the other repo: its package.json / Makefile / .github "changed", told under the NEW key (rids not its actions -> not
@@ -513,8 +513,8 @@ def window(ev, out, env, state, ak=None) -> None:
 # effect.log), not told. A record without the tag (an older hook) is compared as before; the same key keeps every compare.
 def orphans(ev, env, send, ak=None, state=None) -> int:
     """PreToolUse of any tool -> the open records compared now (see above); -> how many were told. Never raises.
-    `ak`: agent_tag of the key in use (r0603: a record of another key is not told under it).
-    `state` (r0606): receives `effect_co`, the rids of the records closed here that may still run (see PAR_S)."""
+    `ak`: agent_tag of the key in use (a record of another key is not told under it).
+    `state`: receives `effect_co`, the rids of the records closed here that may still run (see PAR_S)."""
     told_n = 0
     co_out = []
     try:
@@ -537,13 +537,13 @@ def orphans(ev, env, send, ak=None, state=None) -> int:
             if not isinstance(rec, dict) or not isinstance(rec.get("root"), str) or not isinstance(rec.get("before"), dict):
                 continue
             recs.append((e, rec))
-        # r0606: the records closed by this PreToolUse first (oldest first), then the r0531 compares in name order as before
+        # the records closed by this PreToolUse first (oldest first), then the compares in name order as before
         recs.sort(key=lambda er: (0, float(er[1].get("t") or 0)) if er[1].get("np") is True and not er[1].get("bg") else (1, 0))
         for e, rec in recs:
             age = now - float(rec.get("t") or 0)
             last = age > ORPHAN_LAST_S
             if ak and isinstance(rec.get("ak"), str) and rec["ak"] != ak:
-                if last:                                   # r0603: another key's record: never told under this key
+                if last:                                   # another key's record: never told under this key
                     try:
                         os.unlink(e.path)
                     except OSError:
@@ -553,7 +553,7 @@ def orphans(ev, env, send, ak=None, state=None) -> int:
             own = rec.get("sid") == me
             close = rec.get("np") is True and not rec.get("bg")
             if close and own and cid and rec.get("cid") == cid:
-                continue                                   # r0606: another part of this same call (it has not run yet)
+                continue                                   # another part of this same call (it has not run yet)
             if close:
                 if nclose >= NP_MAX:
                     continue
@@ -578,7 +578,7 @@ def orphans(ev, env, send, ak=None, state=None) -> int:
             if rec.get("np") is True:
                 ab = _absorb(d, rec)
                 if ab:
-                    changes = [c for c in changes if not _absorbed(c, ab)]   # r0606: the call's own judged edit, landed as judged
+                    changes = [c for c in changes if not _absorbed(c, ab)]   # the call's own judged edit, landed as judged
             _mark_named(changes, rec["root"])
             cut_now = cut and not rec.get("cut")
             ok = True
@@ -595,7 +595,7 @@ def orphans(ev, env, send, ak=None, state=None) -> int:
                 _log(d, {"t": int(now), "orphan": True, "closed": close, "changes": len(changes), "witness_told": ok})
             co = [x for x in rec.get("co") or [] if isinstance(x, str)][:16]
             if co and changes and co != (rec.get("rids") or []):
-                # r0606: a call that may still have run when this record opened: the change is told under its rids too
+                # a call that may still have run when this record opened: the change is told under its rids too
                 try:
                     ok = (send({"v": 1, "tool": "Bash", "root": rec["root"], "rids": co, "changes": changes, "cut": False, "ran": True})
                           is not None) and ok
@@ -619,7 +619,7 @@ def orphans(ev, env, send, ak=None, state=None) -> int:
         pass
     if isinstance(state, dict) and co_out:
         state["effect_co"] = co_out[:16]
-    _open_window(ev, env, ak, co_out)                    # r0606: no gap between this PreToolUse and the next (a client without PostToolUse)
+    _open_window(ev, env, ak, co_out)                    # no gap between this PreToolUse and the next (a client without PostToolUse)
     return told_n
 
 
@@ -660,7 +660,7 @@ def after(ev, env, send) -> None:
         if not isinstance(ev, dict) or ev.get("hook_event_name") not in AFTER or ev.get("tool_name") != "Bash":
             return None
         d = os.path.join(_home(env), DIR)
-        _post_mark(d, ev)                             # r0606: this session's client sends PostToolUse (its records: r0531 as before)
+        _post_mark(d, ev)                             # this session's client sends PostToolUse (its records: as before)
         n = _name(ev)
         if n is None:
             return None
@@ -706,7 +706,7 @@ def after(ev, env, send) -> None:
             try:
                 if told is not None or not (changes or rec.get("wait") or cut_now):
                     rec["before"], rec["cut"], rec["wait"] = after_, cut, False
-                _write(q, json.dumps(rec))            # r0533: a detached child may still write: the next PreToolUse compares again
+                _write(q, json.dumps(rec))            # a detached child may still write: the next PreToolUse compares again
             except OSError:
                 pass
     except Exception:      # noqa: BLE001

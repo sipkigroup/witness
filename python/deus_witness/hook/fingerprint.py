@@ -6,7 +6,7 @@ needs one (`need.scan`); the report goes back as a fact. Nothing in the list is 
 (a line filter for one file name) is matched against file bytes.
 Report: {"root", "files": {relative path: sha256 hex | "unreadable"}, "sizes": {relative path: bytes} (optional, 0.2.22), "git": {absolute path: digest}, "truncated": bool, "rev"}.
 0.2.33 (witness 0.2.46): + "gitcfg": {absolute path of a git config file: [[key, value], ...]} (program keys only) and "gitcfg_cut".
-r0485 (witness 0.2.200): + "refs": {relative path: relative path of the config that names it} -- the local modules a JS runner's config
+(witness 0.2.200): + "refs": {relative path: relative path of the config that names it} -- the local modules a JS runner's config
 names (a jest preset / setup file, an eslint plugin module), found by the list's `refs` part (config_refs below); absent from an older list."""
 from __future__ import annotations
 
@@ -38,10 +38,10 @@ class Spec:
         self.max_entries, self.max_files, self.max_depth = int(lim["entries"]), int(lim["files"]), int(lim["depth"])
         self.max_bytes, self.max_seconds = int(lim["bytes"]), float(lim["seconds"])
         self.filters = {str(k): re.compile(str(v).encode()) for k, v in (lst.get("line_filters") or {}).items()}
-        self.xpart = frozenset(str(x) for x in (lst.get("xpart") or ()))     # r0472: the files whose executable parts are reported (`xd`)
+        self.xpart = frozenset(str(x) for x in (lst.get("xpart") or ()))     # the files whose executable parts are reported (`xd`)
         vs = lst.get("venv_site") or {}
         self.site_suffixes, self.site_names = tuple(vs.get("suffixes", ())), frozenset(vs.get("names", ()))
-        rf = lst.get("refs")                          # r0485: the configs whose local modules are fingerprinted too; absent -> none
+        rf = lst.get("refs")                          # the configs whose local modules are fingerprinted too; absent -> none
         self.refs = None
         if isinstance(rf, dict):
             self.refs = {"names": frozenset(rf["names"]), "prefixes": tuple(rf["prefixes"]), "pkg_keys": tuple(rf["pkg_keys"]),
@@ -83,7 +83,7 @@ class Spec:
 
 
 def file_digest(path: str, spec: Spec, raw=None) -> str:
-    """raw (r0473): a list that receives the bytes read, so the executable parts (xpart) come from the very bytes of the digest."""
+    """raw: a list that receives the bytes read, so the executable parts (xpart) come from the very bytes of the digest."""
     h = hashlib.sha256()
     try:
         if os.path.islink(path):
@@ -499,9 +499,9 @@ def global_hookspath(root):
 
 
 def xpart_report(out, raws, names):
-    """r0472: {relative path: the executable parts of package.json / pyproject.toml (xpart.keys: part names + digests, never the text)}
+    """{relative path: the executable parts of package.json / pyproject.toml (xpart.keys: part names + digests, never the text)}
     for the reported files the list names; a file that does not parse is left out (the witness then compares the whole digest, as before).
-    r0473: `raws` = {relative path: the bytes file_digest read} -- the file is read once, the digest and the parts describe one version."""
+    `raws` = {relative path: the bytes file_digest read} -- the file is read once, the digest and the parts describe one version."""
     from . import xpart
     xd = {}
     for rel in sorted(out):
@@ -515,7 +515,7 @@ def xpart_report(out, raws, names):
 
 def _ref_text(path, pkg, r, raw=None):
     if isinstance(raw, (bytes, bytearray)):
-        data = bytes(raw[:r["text"] + 1])          # r0487: the bytes the digest read (one read, one version: r0473)
+        data = bytes(raw[:r["text"] + 1])          # the bytes the digest read (one read, one version:)
     else:
         try:
             with open(path, "rb") as f:
@@ -550,7 +550,7 @@ def _ref_resolve(root, base, sp, imp, r):
 
 
 def config_refs(root, found, spec: Spec, raws=None):
-    """r0485: the witness's execfiles.config_refs, driven by the list: {relative path of a local module a config names: the config}, cut."""
+    """The witness's execfiles.config_refs, driven by the list: {relative path of a local module a config names: the config}, cut."""
     r = spec.refs
     refs, cut = {}, False
     if r is None:
@@ -650,7 +650,7 @@ def scan(root, spec: Spec):
         out[rel] = file_digest(found[rel], spec, raw_)
         if raw_:
             raws[rel] = raw_[0]
-    refs, rcut = config_refs(root, {k: found[k] for k in out}, spec, raws)      # r0485: the local modules the configs name
+    refs, rcut = config_refs(root, {k: found[k] for k in out}, spec, raws)      # the local modules the configs name
     for rel in refs:
         out[rel] = file_digest(os.path.join(root, rel), spec)
     rep = {"root": root, "files": dict(sorted(out.items())), "truncated": bool(trunc or rcut)}

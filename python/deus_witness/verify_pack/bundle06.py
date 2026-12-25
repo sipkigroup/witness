@@ -1,11 +1,11 @@
-"""r0386-b: the checks draft-deus-aar-06 makes on a Mandate Receipt bundle that the reference rules (mandate_check.check_bundle, aar_ref)
+"""The checks draft-deus-aar-06 makes on a Mandate Receipt bundle that the reference rules (mandate_check.check_bundle, aar_ref)
 do not make, in the order of -06 Section 14 -- the same composition as the conformance checker spec/conformance/tools/mr_check06.py:
 
   Section 5   container: one CDE data item (no trailing bytes, no duplicate / unsorted keys), members and types, presented[].times    (M01, M02, M30)
-  Section 6.2 every ledger entry: unprotected header empty (alg an integer is checked by aar_ref/cose.verify1)                          (M05)
-  Section 4.3 action map of a RECEIPT: text keys, class / agent tstr, recipient tstr, data [* tstr]                                    (M10)
+  Section 6.2 every ledger entry: unprotected header empty (alg an integer is checked by aar_ref/cose.verify1)
+  Section 4.3 action map of a RECEIPT: text keys, class / agent tstr, recipient tstr, data [* tstr]
 
-Before r0386-b the client answered VALID on a bundle that is not CDE (T4), on presented.times = 0 (T9) and on alg -8.0 (T10), where
+Before the client answered VALID on a bundle that is not CDE , on presented.times = 0 and on alg -8.0 , where
 mr_check06 answers MALFORMED / MALFORMED / WITNESS_SIG. A per-entry fault is merged with the reference result by ledger position:
 a reference failure at an earlier entry wins, never the other way round."""
 import os
@@ -25,7 +25,7 @@ def _uint(x):
 def container(raw):
     """-06 Section 5 -> None if the bundle is a well-formed mr-bundle-0, else the reason (MALFORMED)."""
     try:
-        try:                                        # r0435 (D-2): 6.1 CDE = bytewise key order (RFC 8949 4.2.1), not cbor2's length-first
+        try:                                        # (D-2): 6.1 CDE = bytewise key order (RFC 8949 4.2.1), not cbor2's length-first
             from .aar_ref import cde                # package deus_witness.verify_pack
         except ImportError:
             from aar_ref import cde                 # the folder of verify_pack.py / mr_check06.py on sys.path
@@ -79,7 +79,7 @@ PATH_CLASSES = ("delete", "publish")        # -06 4.5 resource identifiers that 
 
 
 def ambiguous_target(r):
-    """r0391e (adversary r0390 item (v)): -> why | None. A resource identifier that an ALLOW decision may not rest on, because a tool that
+    """(adversary item (v)): -> why | None. A resource identifier that an ALLOW decision may not rest on, because a tool that
     resolves paths could read it as another place than the text shows. -06 4.5 compares identifiers byte for byte and says a tool MUST
     resolve paths BEFORE it builds the request; so a record `allow delete tmp/<disguised ..>/x` under a prefix entry `tmp/*` is a record
     the rules do not reproduce (the tool never resolved it). Ambiguous = any of: a backslash or a control character; a percent-encoded
@@ -123,7 +123,7 @@ def checkpoint_before_head(raw, ledger):
 
 def entry_faults(ledger):
     """-> (index, code, why) of the first entry outside -06 6.2 (WITNESS_SIG) or 4.3 (MALFORMED), or an `allow` on an ambiguous path
-    target (VERDICT_NOT_REPRODUCIBLE, r0391e), or None."""
+    target (VERDICT_NOT_REPRODUCIBLE), or None."""
     for i, raw in enumerate(ledger):
         try:
             t = cbor2.loads(raw)
