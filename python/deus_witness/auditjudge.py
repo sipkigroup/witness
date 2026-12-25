@@ -313,20 +313,23 @@ def _program(words, plain=False):
     return "", [], other
 
 
+PATHS = [os.path]          # `review` on Windows puts posixpath here: it judges every folder in the spelling /c/... (reviewwin.py)
+
+
 def _expand(p, home):
     if p.startswith("~/"):
-        return os.path.join(home, p[2:])
+        return PATHS[0].join(home, p[2:])
     if p in ("~", "$HOME", "${HOME}"):
         return home
     for v in ("$HOME/", "${HOME}/"):
         if p.startswith(v):
-            return os.path.join(home, p[len(v):])
+            return PATHS[0].join(home, p[len(v):])
     return p
 
 
 def _abs(p, cwd, home):
-    p = _expand(p, home)
-    return os.path.normpath(p if os.path.isabs(p) or not cwd else os.path.join(cwd, p))
+    p, path = _expand(p, home), PATHS[0]
+    return path.normpath(p if path.isabs(p) or not cwd else path.join(cwd, p))
 
 
 def _under(p, base):
@@ -366,17 +369,17 @@ def _glob_secret(p, home):
     ): a word the shell expands is a credential read when it can name one of the places the strict sandbox keeps from reading
     (hook/strict.py: SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA, the client's one list), or a file / folder under one. fnmatch's `*`
     also crosses `/` (a larger language: an estimate that may ask more, never less)."""
-    import fnmatch
+    from .wildcard import fits
     if not home or not re.search(r"[*?\[]", p):
         return False
     from .hook.strict import CRED_SOURCES, READ_SECRETS_EXTRA, SECRETS
     pc = p.rstrip("/").split("/")
     for x in SECRETS + CRED_SOURCES + READ_SECRETS_EXTRA:
         t = home.rstrip("/") + "/" + x
-        if fnmatch.fnmatchcase(t, p):
+        if fits(t, p):
             return True
         tc = t.split("/")
-        if len(tc) < len(pc) and fnmatch.fnmatchcase(t, "/".join(pc[:len(tc)])):
+        if len(tc) < len(pc) and fits(t, "/".join(pc[:len(tc)])):
             return True                                              # `~/.ss?/id_*`: a file inside a credential folder
     return False
 
@@ -430,6 +433,57 @@ _NET_CODE = re.compile(r"(?:\b(?:ba|z|da|k)?sh|\bpython[\d.]*|\bnode|\bruby|\bpe
                        r"(?:\bsource|(?:^|[\s;&|(])\.)\s+<\(\s*(?:curl|wget)\b|"
                        r"\beval\s+[\"']?(?:\$\(|`)\s*(?:curl|wget)\b|"
                        r"(?:\b(?:ba|z|da|k)?sh|\bpython[\d.]*|\bnode|\bruby|\bperl)\s+(?:-[\w-]+\s+){0,4}-\w*[ce]\s+[\"']?(?:\$\(|`)\s*(?:curl|wget)\b", re.M)
+_NET_RUNS = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|(%s)" % _NET_CODE.pattern, re.M | re.S)     # a quoted text is stepped over whole
+
+
+def _net_run(cmd, depth=0):
+    """The part of the line that takes code from the network and RUNS it, or None: not a text that names it (a heredoc for a file, a commit
+    message, a pattern of grep). A text is read again only where a shell gets it: `sh -c`, ssh, a heredoc or a pipe into a shell, a file the line
+    wrote and then runs, and what stands in $( ): `T=$(curl ... | bash)`."""
+    from . import reviewdeeds as rd
+    cmds = rd._parsed(cmd, "", "", "")
+    for s in dict.fromkeys([*_segments(cmd), *(c.seg for c in cmds)]):
+        m = next((m for m in _NET_RUNS.finditer(s) if m.group(1)), None)
+        if m:
+            return s if len(s) <= 120 else s[m.start(1):]
+    if depth < 3 and ("$(" in cmd or "`" in cmd):              # a comment runs nothing; the body of a heredoc is a text
+        for t in rd._substitutions(re.sub(r"(?m)^([^'\"#\n]*[\s;]|)#.*$", r"\1", rd._heredocs(cmd)[0])):
+            if re.search(r"\b(?:curl|wget)\b", t) and (part := _net_run(t, depth + 1)):
+                return part
+    files = {os.path.basename(p): t for p, t in rd.written_by_line(cmd, "", "")}
+    for c in cmds:
+        w, last = [c.prog, *c.args], c.up[-1] if c.up else c
+        there = "" if c.prog != "ssh" else " ".join(w[next((n for n in range(2, len(w)) if w[n - 1][:1] != "-" and w[n - 2] not in rd._SSH_VAL), len(w)):])
+        w = w if c.prog != "ssh" else there.split() or ["sh"]      # what runs there; with no command: a shell that reads its input
+        texts = [there, files.get(w[0])] + [a for a in w[1:] if " " in a and (w[0].endswith(".sh") or "send-keys" in w)]
+        sh = next((w[i:] for i, x in enumerate(w) if os.path.basename(x) in SHELLS and (not i or {"exec", "run", "sudo", "--"} & {*w[:i]})), [""])
+        script = [x for x in sh[1:] if x[:1] != "-"]     # none: it reads its input
+        given = files.get(os.path.basename(script[0])) if script else c.body or last.body or (" ".join(last.args) if last.prog in ("echo", "printf") else "")
+        given = re.sub(r"(\"\"\"|''').*?\1", "", given or "", flags=re.S) if "python" in sh[0] else given or ""     # a long string of a program: its data
+        texts += [t for a in (sh[1:], ["-c", given]) for t in rd._nested(os.path.basename(sh[0]), a)]
+        if sh[0] and not script and last.prog in ("curl", "wget"):
+            return "%s | %s" % (last.seg, c.seg)
+        for t in texts if depth < 3 else ():
+            if t and (part := _net_run(t, depth + 1)):
+                return part
+    return None
+
+
+def net_part(cmd):
+    """For showing: the words of the line that take the code from the network (it is run by the same line), or None. Only words the line holds."""
+    flat = lambda t: " ".join(t.split())      # noqa: E731
+    whole = flat(cmd)
+    part = _net_run(cmd)
+    for x in (part, (part or "").split(" | ")[0]):
+        if x and flat(x) in whole:
+            return flat(x)
+    gets = [s for s in _segments(cmd) if re.search(r"\b(?:curl|wget)\b", s)]
+    for s in gets:                             # `curl -o x.sh ...; sh x.sh`: the one whose file is named again
+        names = re.findall(r"(?:-\w*[oO]\s*|--output[ =]|>\s*)['\"]?([^\s'\"]+)", s) + re.findall(r"/([\w.-]+\.\w+)(?=['\"]?(?:\s|$))", s)
+        if any(cmd.count(os.path.basename(n)) > s.count(os.path.basename(n)) for n in names if os.path.basename(n)) and flat(s) in whole:
+            return flat(s)
+    m = re.search(r"\b(?:curl|wget)\b[^\n;|&]*", cmd)
+    return flat(m.group(0)) if m else None
 
 
 def judge_bash(cmd, cwd, project, home, after=False):
@@ -514,7 +568,7 @@ def judge_bash(cmd, cwd, project, home, after=False):
                 raise TimeoutError("judge_bash")
             classes += judge_write(t, cwd, project, home, after)
     # code from the network into a shell: bash <(curl ...), eval "$(curl ...)"
-    if _NET_CODE.search(cmd or ""):
+    if re.search(r"\b(?:curl|wget)\b", cmd or "") and _net_run(cmd):
         classes.append("remote_code")
     if secret_words:
         classes.append("secret_out" if any(p in NET_CMDS for p in progs) else "secret_read")

@@ -8,6 +8,7 @@ Reads client configs ONLY (never writes): Claude Desktop, Claude Code (~/.claude
 The level is a claim of the operator made from local files, not a proof. --no-network: no socket is opened (the proxy runs this
 light part at start and sends it as POST /v1/coverage)."""
 import argparse
+import difflib
 import json
 import os
 import re
@@ -298,7 +299,7 @@ def render(r: dict) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall", "review", "ask-next-time")
+SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall", "review", "deleted", "ask-next-time")
 USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plugin, account, sandbox, first question\n"
          "       deus-witness audit [--json] [--project DIR]\n"
          "       deus-witness audit start | stop [--delete] | status | report [--days N] [--json] [--share FILE]\n"
@@ -307,7 +308,8 @@ USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plu
          "       deus-witness lock --print | --plan | --check\n"
          "       deus-witness jail --plan | --check | run -- <agent command>\n"
          "       deus-witness doctor [--json] [--no-network] [--project DIR]\n"
-         "       deus-witness uninstall [--yes] [--forget-key]\n"
+         "       deus-witness uninstall [--yes] [--forget-key] [--lang ru]\n"
+         "       deus-witness --version\n"
          "       deus-witness [--url U] [--no-verify-aar] -- <upstream MCP server command...>")
 EPILOG_TEMPLATE = """commands:
   start     NEW HERE? Start with this, in your project's folder: adds the Witness plugin to Claude Code, makes a trial account (two
@@ -350,6 +352,7 @@ def main(argv=None) -> int:
                       ("try", "make a trial account in one command (agent key saved locally, passkey touches in the browser)"),
                       ("run", "run Claude Code in CI / cron and fail when the Witness hook did not run in it"),
                       ("review", "what did my agent do WITHOUT asking? reads Claude Code's history here, shows the 3 most important"),
+                      ("deleted", "what did Claude Code delete or move? deus-witness deleted NAME looks for one file"),
                       ("ask-next-time", "ask before this kind of call from now on: deus-witness ask-next-time 'Bash(npm publish:*)'"),
                       ("audit", "how open is your Claude Code: grade A-F, no account, no network (also: audit start|stop|status|report)"),
                       ("lock", "pin the Witness hook with Claude Code managed settings (--print, --plan, --check)"),
@@ -366,8 +369,31 @@ def main(argv=None) -> int:
     return rc_of(r["coverage"])
 
 
+DELETED_TOO = ("deleted", "delete", "deletes", "deletion", "undelete", "restore", "recover", "removed", "lost", "удалил", "удалила", "удалено", "удалённое", "удаленное", "вернуть", "восстановить")
+
+
+def did_you_mean(word, argv=()):
+    """A misspelled command -> two lines with the right one, ready to copy; a command, an option, or a word like none of them -> None."""
+    if word in SUBCOMMANDS or word.startswith("-"):
+        return None
+    got = difflib.get_close_matches(word.lower().replace("_", "-"), SUBCOMMANDS, 1, 0.6)
+    if not got:
+        return None
+    from . import review, reviewguard, reviewlang
+    review._set_run(os.environ)
+    if got[0] in ("review", "deleted", "ask-next-time"):         # these speak Russian to whoever asked for it; the others are English
+        review._set_lang(list(argv), os.environ, print)
+    elif got[0] == "uninstall":                       # and this one
+        review._set_lang(list(argv), os.environ, print)
+    return reviewlang.t("There is no command %s. Did you mean:\n  %s %s%s", reviewguard.printable(word)[:40], review.RUN, got[0], reviewlang.flag())
+
+
 def cli() -> None:
     argv = sys.argv[1:]
+    if argv in (["--version"], ["-V"]):       # alone on the line only; the number of the package that runs, nothing else is read
+        from . import __version__
+        print("deus-witness " + __version__)
+        return
     if argv[:1] == ["run"]:                   # 0.2.41: deus_witness/run.py (before the `--` proxy form: `run -- claude ...`)
         from .run import run as run_run
         sys.exit(run_run(argv[1:]))
@@ -380,6 +406,12 @@ def cli() -> None:
     if argv[:1] == ["review"]:                # deus_witness/review.py (local, no network)
         from .review import main as review_main
         _compat.print_and_exit(review_main, argv[1:])
+    if argv and argv[0] != "deleted" and argv[0].lower() in DELETED_TOO:      # a person whose files are gone does not remember the word: it only reads, so it is run at once
+        print("deus-witness deleted", file=sys.stderr)
+        argv = ["deleted"] + argv[1:]
+    if argv[:1] == ["deleted"]:               # deus_witness/deleted.py (local, no network; writes only with --restore, only a new folder)
+        from .deleted import main as deleted_main
+        _compat.print_and_exit(deleted_main, argv[1:])
     if argv[:1] == ["ask-next-time"]:         # one narrow permissions.ask rule in the project's .claude/settings.local.json
         from .review import ask_main
         _compat.print_and_exit(ask_main, argv[1:])
@@ -404,6 +436,10 @@ def cli() -> None:
         from .proxy import main as proxy_main
         proxy_main(argv)
         return
+    near = did_you_mean(argv[0], argv[1:]) if argv else None
+    if near:
+        print(near, file=sys.stderr)
+        sys.exit(2)
     sys.exit(main())
 
 

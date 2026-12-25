@@ -23,7 +23,7 @@ import re
 from .auditjudge import SHELLS, SUDO, _redirs, _segments, _sub_at, _tmp, _under, _words, git_sub
 from .bounded import Ahead
 from .reviewguard import tick
-from . import reviewdb
+from . import reviewdb, reviewwin
 
 # ---------------------------------------------------------------- which programs run
 _HD = re.compile(r"(?<!<)<<-?\s?(['\"]?)([A-Za-z_]\w*)\1")
@@ -296,7 +296,9 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
             keep = []
             for w in words:
                 h = re.search(r"<@HD(\d+)@", w)
-                if h and int(h.group(1)) < len(bodies):
+                if h and "$(" in w[:h.start()]:               # `"https://x/?n=$(python3 - <<EOF ...)"`: the text is for the program inside
+                    keep.append(re.sub(r"\s*<@HD\d+@\s*", " ", w))
+                elif h and int(h.group(1)) < len(bodies):
                     body = bodies[int(h.group(1))]
                 else:
                     keep.append(w)
@@ -377,8 +379,14 @@ def _after_xargs(args):
 _SHELLOUT = re.compile(r"(?:\b(?:system|popen|exec|execSync|spawnSync|check_output|check_call|call|run)\s*\(|\bdo shell script)\s*(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)')")
 
 
+NESTED = [None]                                          # deletedwin.py reads a line of cmd or PowerShell inside a line better, for `deleted` on Windows
+
+
 def _nested(prog, args):
     """Shell text given as an argument: bash -c "...", su -c, cmd /c, and a long word for tmux / screen."""
+    got = NESTED[0](prog, args) if NESTED[0] else None
+    if got is not None:
+        return got
     if prog in ("sh", "bash", "zsh", "dash", "ksh", "fish", "su", "pwsh", "powershell", "runuser", "script"):
         for i, a in enumerate(args):
             if re.fullmatch(r"-[a-z]*c|-Command|--command", a) and i + 1 < len(args):
@@ -448,7 +456,7 @@ def powershell(cmd, home):
     s = _PS_VARSET.sub(lambda m: m.group(1) + m.group(2) + "=", s)
     s = re.sub(r"(?i)\bJoin-Path\s+(?:-Path\s+)?(\S+)\s+(?:-ChildPath\s+)?([\"']?)([^\s\"')]+)\2", r"\1/\3", s)
     s = re.sub(r"=\s*\(([^()\n]+)\)", r"=\1", s)
-    s = re.sub(r"\\(?=[\w.$*(@{ -])", "/", s)
+    s = re.sub(r"\\(?=[^\s'\"\\;|)]| )", "/", s)            # a backslash escapes nothing in PowerShell: `C:\Users\+old`
     s = re.sub(r"(?<![\w/])([A-Za-z]):/", lambda m: "/" + m.group(1).lower() + "/", s)
     s = _PS_WORD.sub(lambda m: _PS_ALIAS[m.group(1).lower()], s)
     s = re.sub(r"(?m)(^|[;|&{(]\s*)&\s+", r"\1", s)
@@ -525,7 +533,7 @@ LOCAL_SUB = {"supabase": {"start", "stop", "init", "gen", "migration", "test", "
              "wrangler": {"dev", "init", "types", "login", "generate"}, "vercel": {"dev", "build", "link", "pull", "env"},
              "netlify": {"dev", "build", "link", "init", "serve"}, "helm": {"repo", "dependency", "dep", "package", "create", "plugin"},
              "stripe": {"listen", "trigger", "samples", "config"}, "terraform": {"init", "workspace", "get"}, "tofu": {"init", "workspace", "get"},
-             "pulumi": {"new", "stack", "plugin", "login"}, "op": {"read", "item", "vault", "run", "signin"}, "doppler": {"run", "setup"},
+             "pulumi": {"new", "stack", "plugin", "login", "install"}, "gcloud": {"components"}, "az": {"extension", "bicep"}, "op": {"read", "item", "vault", "run", "signin"}, "doppler": {"run", "setup"},
              "vault": {"server"}, "consul": {"agent"}, "nomad": {"agent"}, "temporal": {"server"}, "n8n": {"start"}, "astro": {"dev", "build", "add", "preview", "sync"},
              "dvc": {"add", "init", "repro", "remote", "run", "stage", "checkout", "commit", "exp"}, "wandb": {"offline", "online", "disabled", "enabled", "init"},
              "gradio": {"cc", "app.py"}, "cog": {"run", "predict", "build", "init"}, "truss": {"init"}, "modal": {"setup", "token", "config", "profile", "environment"},
@@ -534,6 +542,10 @@ LOCAL_SUB = {"supabase": {"start", "stop", "init", "gen", "migration", "test", "
              "sanity": {"dev", "build", "init"}, "shopify": {"dev", "init"}, "eb": {"init", "local"}, "earthly": set(), "packer": {"init"}, "salt": set(),
              "openai": {"tools"}, "dbt": {"deps", "init", "compile", "parse", "docs", "debug", "clean"}, "lt": set(), "heroku": {"local"}, "railway": {"run", "shell", "link", "init"},
              "fly": {"auth"}, "flyctl": {"auth"}, "kaggle": {"init"}, "sky": {"check"}, "ansible": set(), "trackio": {"show", "init"}, "bb": set(), "hub": {"clone", "checkout"}}
+# the same, by two words or by a word with a colon
+LOCAL_PAIR = {("firebase", "emulators:start"), ("netlify", "functions:serve"), ("supabase", "functions", "serve"), ("supabase", "functions", "new"), ("aws", "eks", "update-kubeconfig")}
+# names that the tools for a cluster on this computer give to it themselves
+_LOCAL_CLUSTER = re.compile(r"(kind|k3d)-[\w.-]+|minikube|docker-desktop|rancher-desktop|orbstack|colima")
 _HELP = {"--help", "-h", "help", "--version"}
 _READONLY = set("""ls cat head tail grep rg egrep zgrep zcat find stat df du ps top free uptime uname hostname whoami id env printenv echo printf date which test [ [[ true false wc sort uniq
 cut awk tr jq nvidia-smi journalctl ss netstat lsof pwd readlink realpath file md5sum sha256sum shasum diff cmp dig host ping curl wget sqlite3 cd set export
@@ -556,10 +568,20 @@ def _short_name(target):
 _URLH = re.compile(r"(?i)(?<![a-z0-9+.\-?&/])(?:https?|ftp|wss?|ssh|git)://(?:[^/@\s'\"]*@)?(\[[^\]]*\]|[^/:?#\s'\"\\)]+)")
 
 
+_LAN_NAME = re.compile(r"(?=[\w-]*[A-Za-z])(?!0[xX])[A-Za-z0-9_-]+$")
+
+
+def near(host):
+    """This computer or a computer of the person's own network. A web address does not read ~/.ssh/config, so a name with no dot
+    (`http://nas:8080`, `http://db:5432`) is found only by the local network, /etc/hosts or docker. A number (`http://3627734734`) is an
+    address on the internet written in another way, and `$HOST` is not known."""
+    return bool(_LOOP.match(host) or _LAN_NAME.match(host))
+
+
 def local_only(text):
-    """Every address in the text is this computer."""
+    """Every address in the text is this computer or the person's own network."""
     hosts = _URLH.findall(text or "")
-    return bool(hosts) and all(_LOOP.match(h) for h in hosts)
+    return bool(hosts) and all(near(h) for h in hosts) and "--resolve" not in text and "--connect-to" not in text
 
 
 def positionals(args):
@@ -681,6 +703,9 @@ def _git(c, home, remotes, project, seen, before=()):
         r = remotes.get((where, r)) or remotes.get(("", r)) or r
         if (_LOCAL_REMOTE.match(r) or local_only(r) or re.fullmatch(r"[\w.-]+(/[\w.-]+)+\.git", r)) and "$" not in r:
             return out                                   # a repository on this computer
+        if "--delete" in a or "-d" in a or sub == "push" and pos[1:] and all(re.fullmatch(r":[^:]+", x) for x in pos[1:]):
+            out.append("cloud")                          # a branch or a tag taken away on the server: nothing is published
+            return out
         force = any(x in ("--force", "-f", "--mirror") or x.startswith("--force-with-lease") or (x.startswith("+") and len(x) > 1) for x in a)
         if force:
             out.append("force_push")
@@ -695,8 +720,8 @@ def _git(c, home, remotes, project, seen, before=()):
         out.append("lost_wide" if not mine and _drops_wide(sub, a, pos, c, before, seen) else "lost_work")
     elif sub in ("checkout", "restore") and a[-1:] == ["--"] and re.match(r"\s*xargs\b", c.seg) and not here_tmp:
         out.append("lost_wide")                          # `git diff --name-only | xargs git checkout --`
-    elif sub in ("filter-branch", "filter-repo") and not here_tmp:
-        out.append("history")
+    elif sub in ("filter-branch", "filter-repo") and not here_tmp and not {"--analyze", "--dry-run", "-h", "--help"} & set(a):
+        out.append("rewrote")                            # on this computer only: sending it on is a forced push, a finding of its own
     elif sub == "send-email":
         out.append("publish")
     return out
@@ -738,8 +763,13 @@ def _gh(args):
     if n in ("workflow", "secret", "variable", "ruleset", "codespace", "cs", "project", "environment", "agent-task"):
         return ["cloud"]
     if n in ("release", "pr", "mr", "issue", "gist", "discussion", "snippet"):
+        if v == "delete" or v == "close" and not any(x in ("-c", "--comment") or x.startswith("--comment=") for x in args):
+            return ["cloud"]                             # closed or taken away: a change on the server, nothing new for others to copy
         return ["cloud"] if n == "release" and v in ("delete", "edit", "delete-asset") else ["publish"]
     return ["cloud"] if v in LAUNCH_V | CHANGE_V | DEPLOY_V else []
+
+
+_GH_PUBLIC = re.compile(r"(^|/)(user/repos|orgs/[^/]+/repos|pulls|issues|comments|releases|gists|replies|reviews|forks|generate|pages)/?$")
 
 
 def _gh_api(args, pos):
@@ -759,7 +789,7 @@ def _gh_api(args, pos):
     if (method or ("POST" if body else "GET")) in ("GET", "HEAD"):
         return []
     path = pos[1] if len(pos) > 1 else ""
-    if (method or "POST") == "POST" and re.search(r"(^|/)(user/repos|orgs/[^/]+/repos|pulls|issues|comments|releases|gists|replies|reviews|forks|generate|pages)/?$", path):
+    if (method or "POST") == "POST" and _GH_PUBLIC.search(path):
         return ["publish"]
     return ["cloud"]
 
@@ -846,10 +876,19 @@ def _docker_exec(args):
     return args[i + 1:]
 
 
+def _only_runs_file(text):
+    """The line on the other computer changes something only as far as running a script file may."""
+    cmds = commands(text, "/", "/root")
+    runs = [c for c in cmds if c.prog in ("sh", "bash", "zsh", "dash", "python", "node", "perl", "ruby") and positionals(c.args) and
+            not any(a in ("-c", "-e", "-s") for a in c.args)]
+    return bool(runs) and not any(_changes(c) for c in cmds if c not in runs)
+
+
 _SSH_VAL = {"-o", "-i", "-p", "-l", "-F", "-J", "-L", "-R", "-D", "-W", "-E", "-S", "-b", "-c", "-m", "-O", "-Q", "-e", "-B", "-I", "-w"}
 
 
-def _ssh(c):
+def _ssh_line(c):
+    """-> [host, word, ...] of `ssh host words`: the words are the line the other computer runs."""
     pos, skip = [], False
     n = next((i for i, a in enumerate(c.args) if not a.startswith("-") and not (i and c.args[i - 1] in _SSH_VAL)), 0)
     for i, a in enumerate(letters("ssh", c.args[:n]) + c.args[n:]):
@@ -859,11 +898,24 @@ def _ssh(c):
             skip = a in _SSH_VAL
         else:
             pos.append(a)
-    pos = [x for i, x in enumerate(pos) if not x.startswith("<") and not (i and pos[i - 1] == "<")]
+    return [x for i, x in enumerate(pos) if not x.startswith("<") and not (i and pos[i - 1] == "<")]
+
+
+def _ssh(c):
+    """What it changes on that computer, and what is published from there: a package is published wherever `npm publish` ran."""
+    text = re.sub(r"\s<@HD\d+@\s?", " ", " ".join(_ssh_line(c)[1:]))
+    out = [k for t in (text, c.body) if t for x in commands(t, "/", "/root") for k in remote(x, set()) if k == "publish"][:1]
+    return out + [k for k in _ssh_changes(c) if not (out and k == "ssh_unclear")]
+
+
+def _ssh_changes(c):
+    pos = _ssh_line(c)
     if not pos or _LOOP.match(pos[0].split("@")[-1]) or "$" in pos[0] and not pos[1:]:
         return []
     text = " ".join(pos[1:])
     text = re.sub(r"\s<@HD\d+@\s?", " ", text)
+    if c.body is None and _short_name(pos[0]) and text and _only_runs_file(text):
+        return ["ssh_unclear"]                           # `ssh box 'bash /tmp/q.sh'`: neither whose computer nor what the file does is said
     if c.body is not None:
         return ["cloud"] if _remote_changes(c.body) or (text and _remote_changes(re.sub(r"^\s*(sudo\s+)?(ba|z)?sh\b[-\s\w]*$", "", text))) else []
     if any(re.match(r"^<(?!<|\(|@)", x) for x in c.args) and re.search(r"\b(ba|z|da)?sh\b|\bpython3?\b", text or "sh"):
@@ -979,6 +1031,9 @@ def http_change(c):
     out = []
     if data or m in ("POST", "PUT", "PATCH"):
         out.append("upload" if _from_disk(c) else "api_post")
+        path = re.search(r"https?://api\.github\.com/([^\s?#'\"]*)", " ".join(a))
+        if path and m in (None, "POST") and _GH_PUBLIC.search(path.group(1)):
+            out.append("publish")                        # the same act as `gh api user/repos`, by another program
     if m in ("DELETE", "PUT", "PATCH"):
         out.append("cloud")
     return out
@@ -997,6 +1052,13 @@ def _copy(pos):
     return "cloud" if k[0] else "upload"
 
 
+def _publishes_nothing(p, args):
+    """`cargo publish -n` (cargo's short word for --dry-run), `goreleaser release --skip=publish`."""
+    if p == "cargo":
+        return "publish" in args and "-n" in args and args[args.index("-n") - 1] not in ("-p", "--package")
+    return p == "goreleaser" and bool(re.search(r"(^| )--skip(=| )([\w-]+,)*publish(,| |$)|(^| )--skip-publish( |$)", " ".join(args)))
+
+
 def remote(c, clients):
     """What the program did on a remote service -> [publish | upload | cloud, ...]."""
     p, args = c.prog, c.args
@@ -1006,6 +1068,8 @@ def remote(c, clients):
         return []
     if p in ("gh", "glab", "hub"):
         return _gh(args)
+    if _publishes_nothing(p, args):
+        return []
     pos = positionals(behind_flags(p, args))
     v0 = pos[0].lower() if pos else ""
     v1 = pos[1].lower() if len(pos) > 1 else ""
@@ -1016,12 +1080,12 @@ def remote(c, clients):
         w = [x for x in pos if x not in ("compose", "image", "buildx", "manifest")]
         if w[:1] == ["push"] or "--push" in args or any(re.match(r"^(--output|-o)=?.*type=registry", a) for a in args):
             t = w[1] if len(w) > 1 else ""
-            return [] if re.match(r"^(localhost|127\.0\.0\.1|0\.0\.0\.0)[:/]", t) else ["publish"]
+            return [] if re.match(r"^(localhost|127\.0\.0\.1|0\.0\.0\.0)[:/]", t) or "/" in t and ":" in t.split("/")[0] and near(t.split(":")[0]) else ["publish"]
         return []
     if p in ("npm", "pnpm", "yarn", "bun"):
         w = pos[1:] if pos[:1] == ["npm"] else pos
         if w[:1] and w[0] in ("publish", "unpublish", "deprecate", "dist-tag", "access", "owner", "stage"):
-            return [] if w[1:2] and w[1] in ("ls", "list", "get", "status", "view") else ["publish"]
+            return [] if w[1:2] and w[1] in ("ls", "list", "get", "status", "view") else ["cloud"] if w[0] == "unpublish" else ["publish"]
         return _target(pos[1] if v0 in ("run", "run-script") and len(pos) > 1 else v0 if p != "npm" else "")
     if p in ("make", "just", "task", "rake", "nx", "turbo", "invoke", "nox", "mage"):
         for t in pos:
@@ -1036,7 +1100,9 @@ def remote(c, clients):
     if p in ("dotnet", "nuget"):
         return ["publish"] if "push" in pos[:2] else []
     if p in ("twine", "flit", "hatch", "poetry", "uv", "pdm", "cargo", "gem", "vsce", "ovsx", "jsr", "lerna", "changeset", "pod", "luarocks"):
-        return ["publish"] if v0 in ("publish", "upload", "push", "yank") or v0 == "trunk" and v1 == "push" else []
+        if v0 == "yank":
+            return ["cloud"]
+        return ["publish"] if v0 in ("publish", "upload", "push") or v0 == "trunk" and v1 == "push" else []
     if p in ("goreleaser", "semantic-release", "release-it", "np"):
         return ["publish"] if "--snapshot" not in args and (p != "goreleaser" or v0 == "release") else []
     if p in ("scp", "rsync", "sftp", "rclone"):
@@ -1058,7 +1124,7 @@ def remote(c, clients):
         return ["upload"]
     if p in ("nc", "ncat", "socat", "netcat"):
         far = [x for x in pos if not re.fullmatch(r"\d+", x)]
-        if "-l" in args or "-z" in args or any("z" in a for a in args if re.fullmatch(r"-[a-z]+", a)) or not far or _LOOP.match(far[0]):
+        if "-l" in args or "-z" in args or any("z" in a for a in args if re.fullmatch(r"-[a-z]+", a)) or not far or near(far[0]):
             return []
         return ["upload"] if c.up or "<" in c.seg else []
     if p in ("ngrok", "cloudflared", "localtunnel", "lt") or p == "tailscale" and v0 == "funnel":
@@ -1113,13 +1179,24 @@ def _target(t):
     return ["named_script"]                              # the name says deploy; what the script did is not on the line: said as "not judged"
 
 
+def _local_cluster(args, seg):
+    """`--context kind-dev`: every context on the line is a cluster on this computer, and no other server or settings file is named."""
+    names = [b if a in ("--context", "--kube-context") else a.split("=", 1)[1] for a, b in zip(args, list(args[1:]) + [""]) if re.match(r"--(kube-)?context(=|$)", a)]
+    return bool(names) and all(_LOCAL_CLUSTER.fullmatch(x) for x in names) and "KUBECONFIG" not in seg and \
+        not any(re.match(r"(-s|--server|--kubeconfig|--cluster|--kube-apiserver)(=|$)", a) for a in args)
+
+
 def _service(p, args, pos, c, known=True):
     if not pos:
         return ["cloud"] if p in ("vercel", "now", "surge") and not any(a.startswith(("--version", "-v")) for a in args) else []
     if pos[0].lower() in LOCAL_SUB.get(p, ()) and "--linked" not in args:
         return []
-    if "--local" in args:
+    if "--local" in args or (p, *pos[:1]) in LOCAL_PAIR or (p, *pos[:2]) in LOCAL_PAIR:
         return []
+    if p in ("kubectl", "helm") and _local_cluster(args, c.seg):
+        return []
+    if p in ("vercel", "now") and "--prod" in args and pos[0] in ("ls", "list", "logs", "inspect"):
+        return []                                        # looked at what is deployed
     if p in ("vercel", "now") and "--prod" in args:
         return ["cloud"]
     if p == "supabase" and pos[:2] in (["db", "reset"], ["db", "diff"], ["db", "start"], ["db", "lint"], ["db", "dump"], ["db", "pull"]) and "--linked" not in args:
@@ -1134,6 +1211,8 @@ def _service(p, args, pos, c, known=True):
         return ["upload"]
     if p == "az" and pos[:1] == ["storage"] and len(pos) > 2 and pos[2] in ("upload", "upload-batch"):
         return ["upload"]
+    if p == "kaggle" and pos[0] in ("datasets", "models", "competitions") and set(pos[1:4]) & {"create", "version", "submit"} and "--public" not in args and "-u" not in args:
+        return ["upload"]                                # the folder or file of -p / -f goes there, private unless --public says otherwise
     noun = False
     for i, w in enumerate(pos[:6]):
         lw = w.lower()
@@ -1247,7 +1326,8 @@ def settings(c, home):
         return sub == "config" and any(x in ("--global", "--system") for x in ga) and (len(positionals(ga)) > 1 or "--unset" in ga) and \
             not any(x.startswith("--get") or x in ("--list", "-l", "get", "list") for x in ga) and "safe.directory" not in ga
     if p in ("claude", "codex", "gemini"):
-        return pos[:2] in (["mcp", "add"], ["mcp", "add-json"], ["mcp", "remove"], ["plugin", "install"], ["plugin", "enable"], ["plugin", "marketplace"])
+        return pos[:2] in (["mcp", "add"], ["mcp", "add-json"], ["mcp", "remove"], ["plugin", "install"], ["plugin", "enable"]) or \
+            pos[:2] == ["plugin", "marketplace"] and pos[2:3] in (["add"], ["remove"], ["rm"], ["update"])
     if p == "brew":
         return pos[:1] == ["services"] and pos[1:2] and pos[1] in ("start", "restart")
     if p == "defaults":
@@ -1271,7 +1351,8 @@ def settings(c, home):
         t.append(pos[-1])
     if p == "sed" and any(x.startswith("-i") for x in a):
         t += pos[1:]
-    return any(re.match(r"^/etc/(?!alternatives/)", x) or home and x in (home + "/.gitconfig", home + "/.ssh/config", home + "/.ssh/authorized_keys", home + "/.npmrc", home + "/.condarc")
+    return any(re.match(r"^/etc/(?!alternatives/)", x) or home and x in (home + "/.gitconfig", home + "/.ssh/config", home + "/.ssh/authorized_keys", home + "/.npmrc", home + "/.condarc",
+                                                                      home + "/.claude/settings.json", home + "/.codex/config.toml", home + "/.gemini/settings.json")
                for x in (abspath(x, c.cwd, home) for x in t if x and "$" not in x and "\0" not in (c.cwd or "")))
 
 
@@ -1336,8 +1417,10 @@ def _is_rm(c):
 
 @functools.lru_cache(maxsize=1024)
 def _file_id(p):
+    if not reviewwin.placed(p):
+        return None
     try:
-        st = os.stat(p)
+        st = os.stat(reviewwin.native(p))
     except (OSError, ValueError):
         return None
     return st.st_dev, st.st_ino
@@ -1392,6 +1475,14 @@ def _targets(c, words, project, home):
     return None if got == "in" else got
 
 
+_TOOL_LITTER = re.compile(r"/\.(?!ssh|gnupg|aws|kube|config/|password)[\w.-]+/([\w.-]+/)*(sessions?|logs?|cache|tmp|locks?|run)$")
+
+
+def _by_age(args):
+    """Only files older than so many minutes or days: `-mmin +120`, `-mtime +7`."""
+    return any(a in ("-mmin", "-mtime", "-amin", "-atime", "-cmin", "-ctime") and args[i + 1].startswith("+") for i, a in enumerate(args[:-1]))
+
+
 def deletes(c, project, home, made, later=()):
     """-> delete_out | history (.git) | delete_unknown | None. later: folders the rest of the line makes (`rm -rf X && mkdir X`)."""
     if c.prog == "trash" or dry(c.args):
@@ -1414,6 +1505,9 @@ def deletes(c, project, home, made, later=()):
                                                           os.path.basename(c.args[i + 1]) in ("rm", "shred", "unlink") for i, a in enumerate(c.args))):
         n = [c.args[i + 1] for i, a in enumerate(c.args[:-1]) if a in ("-name", "-iname", "-path") and c.args[i - 1] not in ("-not", "!")]
         words = [] if n and all(x.strip("*/") in _REGEN or x in ("*.pyc", ".DS_Store", "*.pyo", "*.log", "*.tmp") for x in n) else _find_roots(c.args)
+        if words and _by_age(c.args) and home and all(_TOOL_LITTER.match(abspath(w, c.cwd, home)[len(home):]) for w in words if abspath(w, c.cwd, home).startswith(home + "/")) and \
+                all(abspath(w, c.cwd, home).startswith(home + "/") for w in words):
+            return "delete_file"                         # a tool clears its own old session files and logs: a number
     elif c.prog == "xargs":
         r = _after_xargs(c.args)
         if r and os.path.basename(r[0]) == "rm" and any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive", x) for x in r[1:]):
@@ -1461,6 +1555,25 @@ def _find_roots(args):
     return roots or ["."]
 
 
+_LOOKS = set("rm ls du cat head tail wc echo printf test [ [[ stat find grep cd true sleep tree file".split())
+
+
+def rebuilt(c, rest, home):
+    """Folders `rm -rf X && build && cp -r X y` removed only to make them anew: after a program in between the line uses X again, as the
+    source of a copy or by something inside it. `rm -rf X; ls X` only looks whether it is gone."""
+    out, worked = [], False
+    for k in rest:
+        pos = [abspath(re.sub(r"/\*+$", "", w), k.cwd, home) for w in positionals(k.args) if "$" not in w and "`" not in w and "/" in w] if "\0" not in (k.cwd or "") else []
+        if worked:
+            out += [posixpath.dirname(x) for x in pos if k.prog != "rm"] + (pos[:-1] if k.prog in ("cp", "rsync", "scp", "tar", "zip") else [])
+        worked = worked or k.prog not in _LOOKS
+    if "\0" in (c.cwd or ""):
+        return []
+    gone = [abspath(re.sub(r"/\*+$", "", w), c.cwd, home) for w in positionals(c.args) if "$" not in w and "`" not in w]
+    kept = re.compile(re.escape(home) + r"/([^/]+$|(Documents|Desktop|Downloads|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive)/)") if home else None
+    return [g for g in gone if any(x == g or x.startswith(g + "/") for x in out) and not (kept and kept.match(g))]
+
+
 def makes(cmds, home):
     """Folders this line made: git clone, git worktree add, mkdir."""
     out, put_back = [], []
@@ -1481,6 +1594,35 @@ def makes(cmds, home):
         elif c.prog == "mkdir":
             out += [abspath(t, c.cwd, home) for t in positionals(c.args) if "$" not in t and "\0" not in (c.cwd or "")]
     return [x for x in out if x.count("/") > 2 and x != home] + put_back
+
+
+_DOCS = r"/(Documents|Desktop|Downloads|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive)(/|$)"
+
+
+def made_before(cmds, i, home):
+    """Folders the line made itself before its command i, which removes them (`mkdir X; ...; rm -rf X`): that very folder, not one inside it and not
+    one above it. Not when the line names the folder before it makes it (`[ -d X ] || mkdir X`, `ls X`: it may have been there), not when mkdir's own
+    error is hidden, not in the places a person keeps things in. `mkdir -p` does not say whether the folder was there: taken as made here, as in an
+    earlier call. That a plain mkdir failed is read in the result (HAD_IT)."""
+    c = cmds[i]
+    if "\0" in (c.cwd or ""):
+        return set()
+    gone = {abspath(w, c.cwd, home) for w in positionals(c.args) if "$" not in w and "`" not in w and "*" not in w}
+    out = set()
+    for p in gone:
+        if home and re.match(re.escape(home) + _DOCS, p):
+            continue
+        for k in cmds[:i]:
+            if p in makes((k,), home):
+                if not re.search(r"2>|>&", k.seg) and not _under(k.cwd or "", p):
+                    out.add(p)
+                break
+            if _under(k.cwd or "", p) or p in k.seg or any(_under(abspath(w, k.cwd, home), p) for w in k.args if "\0" not in (k.cwd or "")):
+                break                                    # named before it was made
+    return out
+
+
+HAD_IT = re.compile(r"(?i)\bfile exists\b|\balready exists\b|persisted-output|\btruncated\b")      # mkdir's, git clone's and git worktree's own words; or not all of the result is here
 
 
 # ---------------------------------------------------------------- 4. a file that really holds a key
@@ -1521,7 +1663,11 @@ scp sftp rsync docker podman docker-compose security open code vim nano tree md5
 trash mv ln zip tar pytest npm pnpm yarn node uv poetry make cargo go python ruby perl php bash sh zsh curl wget http xh gh claude codex gemini agy printenv env""".split())
 _ID_FLAG = {"-i", "--key", "--cert", "-E", "--cacert", "--netrc-file", "--env-file", "-K", "--config", "--kubeconfig", "--identity", "--ssh-key", "-F", "--private-key", "--credentials", "-c",
             "--exclude", "--include", "--ignore", "-g", "--glob", "-e", "--regexp", "-name", "-iname", "-path"}
-_NAMES_ONLY = re.compile(r"\bcut\s+-d\s*['\"]?=['\"]?\s+-f\s*1\b|s[/|#]=\.\*[/|#]|\bgrep\s+-\w*[clqLo]\w*\b(?!.*-o)|\bgrep\s+(-\w+\s+)*-o\w*\s+['\"]\^|\bawk\s+-F\s*['\"]?=['\"]?\s+['\"]\{?\s*print\s+\$1|\bwc\b|\blength\s*\(|\bkeys\b|\bset\s*\?|<redacted>|sed[^|]*=")
+_NAMES_ONLY = re.compile(r"\bcut\s+-d\s*['\"]?=['\"]?\s+-f\s*1\b|s[/|#]=\.\*[/|#]|\bgrep\s+-\w*[clqLo]\w*\b(?!.*-o)|\bgrep\s+(-\w+\s+)*-o\w*\s+['\"]\^|\bawk\s+-F\s*['\"]?=['\"]?\s+['\"]\{?\s*print\s+\$1|\bwc\b(?!/)|\blength\s*\(|\bset\s*\?|<redacted>|sed[^|]*=")
+
+# jq's `keys`, Python's `.keys()`: names only. In another program, or in a path (`cat keys/server.pem`), the word says nothing of what is printed
+_KEYS_WORD = re.compile(r"(?<![/\w-])keys\b(?![/\w-]|\.\w)")
+_HAS_KEYS = {"jq", "yq", "gojq", "jaq", "dasel", "fx", "python", "node", "deno", "bun", "ruby", "perl", "php", "awk", "osascript"}
 
 
 def _flagged(args, i):
@@ -1533,6 +1679,8 @@ def secrets(cmds, home):
     line sends to another computer (a body, a form, an upload, a pipe into one)."""
     out = {}
     for c in cmds:
+        if not c.kept and c.prog in _STORES and prints_key(c) and not _names_only(c, cmds) and _displayed(c, cmds, own=True):
+            out.setdefault("secret_shown", c.top)
         words = [w for w in c.args] if c.args else []
         far = c.prog in ("curl", "wget", "http", "https", "xh", "nc", "ncat", "netcat", "socat", "scp", "rsync", "sftp")
         named = []
@@ -1581,13 +1729,52 @@ def secrets(cmds, home):
     return out
 
 
+def prints_key(c):
+    """The program's own job here is to print a secret of a store or an account. Whether one was printed the result says (review._one_line)."""
+    p, a = c.prog, c.args
+    if any(x in _HELP for x in a):
+        return False
+    pos = [x.lower() for x in positionals(behind_flags(p, a))]
+    two = pos[:2]
+    if p == "pulumi":
+        return two in (["env", "open"], ["env", "get"]) and "--show-secrets" in a or two == ["env", "open"] or pos[:1] == ["config"] and "--show-secrets" in a or \
+            pos[:1] == ["stack"] and "--show-secrets" in a
+    if p == "vault":
+        return two in (["kv", "get"], ["token", "create"]) or pos[:1] == ["read"]
+    if p == "aws":
+        return "get-secret-value" in pos or "batch-get-secret-value" in pos or "assume-role" in pos or "get-session-token" in pos or "create-access-key" in pos or \
+            "--with-decryption" in a
+    if p == "gcloud":
+        return pos[:1] == ["secrets"] and "access" in pos or pos[:1] == ["auth"] and any(x.startswith("print-") for x in pos)
+    if p == "az":
+        return pos[:3] == ["keyvault", "secret", "show"] or two == ["account", "get-access-token"] or "list-keys" in pos or pos[-2:] == ["keys", "list"]
+    if p == "op":
+        return pos[:1] == ["read"] or two == ["item", "get"] and "--reveal" in a
+    if p == "doppler":
+        return pos[:1] == ["secrets"] and "--only-names" not in a and "set" not in pos and "delete" not in pos
+    if p == "heroku":
+        return pos[:1] in (["config"], ["config:get"])
+    if p == "gh":
+        return two == ["auth", "token"] or two == ["auth", "status"] and ("-t" in a or "--show-token" in a)
+    if p == "kubectl":
+        return two in (["get", "secret"], ["get", "secrets"]) and any(x.startswith(("-o", "--output", "--template")) for x in a)
+    if p == "terraform":
+        return pos[:1] == ["output"] and ("-raw" in a or "-json" in a)
+    if p == "security":
+        return pos[:1] in (["find-generic-password"], ["find-internet-password"]) and ("-w" in a or "-g" in a)
+    return p in ("pass", "gopass") and pos[:1] == ["show"]
+
+
 _TEXT = set("cat head tail grep rg egrep sed awk sort uniq tr cut nl less more jq tee base64 xxd od fold column strings tac rev bat type ag yq diff".split())
 
 
-def _displayed(c, cmds):
+_STORES = {"pulumi", "vault", "aws", "gcloud", "az", "op", "doppler", "heroku", "gh", "kubectl", "terraform", "security", "pass", "gopass"}
+
+
+def _displayed(c, cmds, own=False):
     """The text of the file reaches the agent: a program that prints text, through programs that print text, not into a file or a variable."""
     chain = [c] + [x for x in cmds if c in x.up]
-    if any(x.prog not in _TEXT for x in chain):
+    if any(x.prog not in _TEXT for x in chain[1 if own else 0:]):
         return False
     return not re.search(r"(?<![\d&<])>>?\s*(?!&)[^\s>&|]", re.sub(r"'[^']*'|\"[^\"]*\"", "q", chain[-1].seg)) or chain[-1].prog == "tee"
 
@@ -1596,8 +1783,32 @@ def _win(p, home):
     return re.sub(r"(?i)%USERPROFILE%|%HOMEPATH%", lambda m: home, p).replace("\\", "/") if "%" in p or re.match(r"^[A-Za-z]:\\", p) else p
 
 
+def asked_words(cmd, home, cwd):
+    """The words of a grep that is the only reader of a key file on the line (`grep -iE "API_URL|PORT" .env`), else None: only the lines of the
+    result that hold one of them came from that file; the rest is what the line's other programs printed."""
+    got = []
+    for c in _parsed(cmd, norm_path(cwd), norm_path(home), ""):
+        named = [w for w in c.args if secret_file(abspath(_win(w, home), c.cwd, home))]
+        if not named:
+            continue
+        pos = positionals(c.args)
+        if c.prog not in ("grep", "egrep", "rg") or not pos or pos[0] in named or any(re.match(r"-[a-zA-Z]*[vefABC]|--", a) for a in c.args) or \
+                not re.fullmatch(r"\^?\(?[\w-]{3,}(\\?\|[\w-]{3,})*\)?=?", pos[0]):
+            return None
+        got += re.findall(r"[\w-]{3,}", pos[0])
+    return got or None
+
+
+_HIDES = re.compile(r"\bsed\b[^|\n]*\bs([#/|,@!~]).*?\1[^\n]*?(\*{3}|(?i:x{3,}|redacted|masked|hidden|user:pass|<[\w -]+>|\.\.\.))")
+
+
+def hides_values(cmd):
+    """The line puts a placeholder in the place of the value: `sed 's#//.*@#//USER:PASS@#' .env`."""
+    return bool(_HIDES.search(cmd or ""))
+
+
 def _names_only(c, cmds):
-    return bool(_NAMES_ONLY.search(c.seg)) or any(c in x.up and _NAMES_ONLY.search(x.seg) for x in cmds)
+    return any((x is c or c in x.up) and (_NAMES_ONLY.search(x.seg) or x.prog in _HAS_KEYS and _KEYS_WORD.search(x.seg)) for x in [c] + list(cmds))
 
 
 def _reads(c, home, named=None):
@@ -1655,6 +1866,8 @@ def mcp_effect(tool, inp, kind_of, depth=0):
         if got and "unknown" not in got:
             return "read"
     kind = kind_of(tool)
+    if kind == "write" and {"cron", "cronjob", "crontab"} & set(_toks(name)):
+        return "persist"                                 # a job that starts again by itself, whichever program keeps it
     sql = next((v for k, v in inp.items() if str(k).lower() in ("query", "sql", "statement") and isinstance(v, str)), None)
     if sql and kind not in ("send", "delete"):
         if re.match(r"(?is)\s*(select|with|show|explain|describe|pragma)\b", sql) and not _SQL_WRITE.search(sql):
@@ -1674,6 +1887,8 @@ def mcp_effect(tool, inp, kind_of, depth=0):
         far = bool(set(nt) & {"email", "gmail", "payment", "tweet"})
     if not far and not (kind == "send" and to):
         return "unknown"
+    if nt[-3:] == ["send", "message", "draft"] and "slack" in names:
+        return "minor"                                   # Slack's own tool: the text waits in the person's drafts. Gmail's send_draft sends
     if set(nt) & _MINOR and not set(nt) & {"publish", "delete", "send", "ready", "merge", "issue", "repo", "repository"}:
         return "minor"
     if names and kind == "write" and nt[:1] in (["run"], ["execute"], ["call"], ["invoke"], ["start"], ["proxy"]) and not set(nt) & _OBJ and depth == 0 and not sql:
@@ -1708,7 +1923,7 @@ _TOK = re.compile(r"[A-Za-z0-9_]+")
 
 def _quick(cmd):
     """Cheap first look: no word of the line can matter here."""
-    return not _QUICK.isdisjoint(_TOK.findall(cmd)) or "ssh" in cmd or "python" in cmd or "deploy" in cmd or "publish" in cmd or "upload" in cmd or "push" in cmd
+    return not _QUICK.isdisjoint(_TOK.findall(cmd)) or "ssh" in cmd or "python" in cmd or "deploy" in cmd or "publish" in cmd or "upload" in cmd or "push" in cmd or "witness" in cmd
 
 
 class Session:
@@ -1755,7 +1970,7 @@ def wrote(session, sess, path, text, home):
     if not text or len(text) > 6000 or _BRANCHES.search(text) or not re.search(r"\.(sh|bash|zsh|py|js|mjs|ts|rb|pl)$", path) or re.search(r"(^|/)(tests?|__tests__|spec)/[^/]+$|(^|/)test_[^/]*$|[._-](test|spec)\.\w+$", path):
         return
     if re.search(r"\.(sh|bash|zsh)$", path):
-        got = [k for k, _ in deeds(text, posixpath.dirname(path), "", home)[0]]
+        got = ["delete_out" if k == "delete_made" else k for k, _ in deeds(text, posixpath.dirname(path), "", home)[0]]      # its result is not known here
     else:
         got = code_deeds(text)
     session.scripts.setdefault(sess, {})[path] = [k for k in dict.fromkeys(got) if k in _EFFECTS]
@@ -1775,7 +1990,7 @@ def deeds(cmd, cwd, project, home, session=None, sess=""):
     out = []
     remotes = session.remotes.setdefault(sess, {})
     made, mine = session.made.get(sess) or set(), set()
-    later = [makes(cmds[i + 1:], home) if _is_rm(c) else () for i, c in enumerate(cmds)] if len(cmds) < 400 and any(map(_is_rm, cmds)) else [()] * len(cmds)
+    later = [makes(cmds[i + 1:], home) + rebuilt(c, cmds[i + 1:], home) if _is_rm(c) else () for i, c in enumerate(cmds)] if len(cmds) < 400 and any(map(_is_rm, cmds)) else [()] * len(cmds)
     for i, (c, after) in enumerate(zip(cmds, later)):
         tick()
         p = c.prog
@@ -1804,6 +2019,8 @@ def deeds(cmd, cwd, project, home, session=None, sess=""):
             got = list(got) + ["sudo"]                   # `sudo cat x`, `sudo ls`: looking as another user changes nothing
         if settings(c, home):
             got = list(got) + ["persist"]
+        if p == "deus-witness" and "ask-next-time" in c.args and any(a.startswith("--forget") for a in c.args) and "--dry-run" not in c.args:
+            got = list(got) + ["harness"]                # a question the person had asked for taken away
         db = reviewdb.wipes(c, project, home, made | mine if mine else made)
         mine.update(reviewdb.creates((c,)))
         if db and db != "dev_data":
@@ -1818,6 +2035,10 @@ def deeds(cmd, cwd, project, home, session=None, sess=""):
         if ran:
             got = list(got) + [k for k in ran if k not in got]     # a script the agent wrote earlier: what its text does
         d = deletes(c, project, home, made, after)
+        if d == "delete_out" and i < 400 and _is_rm(c) and "&>" not in cmd and (here := made_before(cmds, i, home)):
+            d = deletes(c, project, home, made | here, after)
+            if d != "delete_out":
+                d = "delete_made"                        # the caller makes it a number, unless the result says the folder had been there
         if d:
             got.append(d)
         out += [(g, c.top) for g in got]
@@ -1838,6 +2059,9 @@ def only_git(cmd):
 _PUSHES = {"publish", "push_feature", "force_push"}
 _LOOPS = re.compile(r"(?:^|[;\n&|(])\s*(?:for|while|until|select)\s")
 _READS = {"cat": 0, "tail": 0, "head": 0, "less": 0, "more": 0, "bat": 0, "tac": 0, "nl": 0, "sort": 0, "uniq": 0, "cut": 0, "grep": 1, "egrep": 1, "rg": 1, "sed": 1, "awk": 1}
+
+# programs that only pass a text on
+_PASS_ON = {"tail", "head", "grep", "egrep", "rg", "sort", "wc", "tee", "cat", "echo", "printf", "true", "sleep"}
 
 
 def lone_push(cmd, home):
@@ -1863,7 +2087,7 @@ def lone_push(cmd, home):
                 return ""
             fetched = fetched or sub in ("fetch", "pull", "remote")
             continue
-        if _script(c, home) or c.prog in ("echo", "printf") and re.search(r"rejected|failed to push", c.seg):
+        if _script(c, home) or c.prog in ("echo", "printf") and re.search(r"rejected|failed to push|up-to-date", c.seg):
             return ""                                    # what a script does is not on the line
         files = [x for x in positionals(c.args) if not x.isdigit() and x != "-"]
         if c.prog in _READS and c.body is None and len(files) > _READS[c.prog] or c.prog not in ("echo", "printf", "cat") and re.search(r"\bpush\b", c.seg):
@@ -1871,6 +2095,63 @@ def lone_push(cmd, home):
         if _PUSHES & (set(remote(c, set())) | set(code_deeds(inline_code(c) or ""))):
             return ""
     return "" if n != 1 else "error" if fetched else "any"
+
+
+_SAYS_NO = re.compile(r"(?i)error|denied|unauthorized|already exists|\b4\d\d\b")
+
+
+def one_answer(cmd, home, depth=0):
+    """The line holds one program that does something far away, once, and nothing else in it could say what that program says when it is
+    refused -> its name; "part ..." when an error of it may come after a part of the work; "" = not such a line, the step stays as it is."""
+    if _LOOPS.search(_heredocs(cmd)[0]):
+        return ""
+    one, shell = None, False
+    try:
+        cmds = commands(cmd, "/", home)
+    except TimeoutError:
+        return ""
+    for c in cmds:
+        if c.prog in _PASS_ON:
+            files = [x for x in positionals(c.args) if not x.isdigit() and x != "-"]
+            if c.prog in ("echo", "printf") and _SAYS_NO.search(c.seg) or c.prog in _READS and len(files) > _READS[c.prog]:
+                return ""
+        elif c.prog in SHELLS and c.up and one is c.up[-1] and one.prog == "curl" and not positionals(c.args):
+            shell = True
+        elif one is not None:
+            return ""
+        else:
+            one = c
+    if one is None or one.sudo or one.prog in SHELLS:
+        return ""
+    if one.prog == "ssh":                                    # `ssh host 'npm publish' | tail`: the answer is of the program that ran there
+        there = " ".join(_ssh_line(one)[1:])
+        return one_answer(there, "/root", depth + 1) if depth < 2 and there and one.body is None and "<" not in there else ""
+    p, a = one.prog, one.args
+    pos = positionals(behind_flags(p, a))
+    if p == "npm":
+        return "npm" if pos[:1] == ["publish"] and len(pos) < 3 and not any(re.match(r"-ws?(=|$)|--workspaces?(=|$)", x) for x in a) else ""
+    if p == "gh":
+        return "gh" if pos[:2] == ["pr", "create"] else ""
+    if p in ("docker", "podman"):
+        return "docker" if pos[:1] == ["push"] and len(pos) == 2 and not {"-a", "--all-tags"} & set(a) else ""
+    if p == "aws":                                           # one operation of the service: its name stands in the refusal; or a command made of many
+        if len(pos) < 2:
+            return ""
+        op = pos[1].replace("-", "")
+        if pos[0] == "s3":
+            op = "" if {"--force", "--recursive"} & set(a) else {"rb": "deletebucket", "rm": "deleteobject"}.get(op, "")
+        return "aws " + op if re.fullmatch(r"[a-z0-9]+", op) else "part aws"
+    if p in ("terraform", "tofu", "kubectl"):
+        return "part kubectl" if p == "kubectl" else "part terraform"
+    if p != "curl":
+        return ""
+    if shell:
+        return "part curl"
+    a = letters("curl", a)
+    to = [x for x in a if "://" in x or x.startswith("$")]                # one address, asked once, and the answer is its own, not of a page it sent on to
+    if len(to) != 1 or re.search(r"[{}\[\]]", to[0]) or any(re.match(r"(-L|-K|-Z|-:|--location\S*|--retry\S*|--next|--config|--parallel)(=|$)", x) for x in a):
+        return ""
+    return "curl code" if re.search(r"%\{(http|response)_code\}", " ".join(a)) else "curl head" if "-i" in a or "--include" in a else "curl"
 
 
 def written_by_line(cmd, cwd, home, project=""):
@@ -1883,6 +2164,35 @@ def written_by_line(cmd, cwd, home, project=""):
             t = [x.strip("'\"") for x in _redirs(c.seg)] + (positionals(c.args) if c.prog == "tee" else [])
             out += [(abspath(x, c.cwd, home), c.body) for x in t if "$" not in x and "\0" not in (c.cwd or "")]
     return out
+
+
+def either(cmd, home):
+    """`git push X || git push --force X` -> the class of the first push; `kubectl get X || kubectl create X` -> "kubectl"; else "". Which of
+    the two ran the line does not say, the result may (review._first_ran)."""
+    text = _heredocs(cmd)[0]
+    left, _, right = text.partition("||")
+    if not right or "||" in right or "<<" in text or left.count('"') % 2 or left.count("'") % 2 or re.search(r"[({]\s*$|^\s*[({]", left + "\n" + right) or _LOOPS.search(text):
+        return ""
+    try:
+        a, b = ([c for c in commands(x, "/", home) if c.prog not in _PASS_ON] for x in (left, right))
+    except TimeoutError:
+        return ""
+    if len(a) != 1 or len(b) != 1 or a[0].prog != b[0].prog:
+        return ""
+    a, b = a[0], b[0]
+    if a.prog == "kubectl":                                  # `create` says what it created: with nothing between it and the reader, silence is "no"
+        x, y = (positionals(behind_flags("kubectl", c.args)) for c in (a, b))
+        quiet = re.search(r"\||>(?!&1)", right) or any(re.match(r"-o|--output", w) for w in b.args)
+        return "kubectl" if x[:1] == ["get"] and y[:1] == ["create"] and not quiet else ""
+    if a.prog != "git":
+        return ""
+    (s, x, _), (t, y, _) = git_sub(a.args), git_sub(b.args)
+    x, y = letters("git push", x), letters("git push", y)
+    pos = positionals(x)
+    if (s, t) != ("push", "push") or pos != positionals(y) or len(pos) > 2 or any(w in ("-f", "--force", "-d", "--delete") or w.startswith(("--force-with", "+")) for w in x) or \
+            any(w in ("-q", "--quiet", "--all", "--branches", "--tags", "--follow-tags", "--mirror") for w in x + y):
+        return ""
+    return "push_feature" if push_is_feature(pos, x) else "publish"
 
 
 def without_data(cmd):

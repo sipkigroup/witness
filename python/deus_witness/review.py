@@ -1,18 +1,20 @@
 """`deus-witness review`: what did my agent do WITHOUT asking me? Read from Claude Code's own history, on this computer.
 
-  deus-witness review [--all] [--days N] [--json] [--counts] [--share [--markdown | --short]] [--history DIR]
+  deus-witness review [--all] [--days N] [--json] [--counts] [--share [--markdown | --short]] [--history DIR] [--no-save] [--lang en|ru]
         reads Claude Code's session files (<config dir>/projects/*/*.jsonl and their subagents/*.jsonl, the last N days) and takes each tool
         call (Bash, Write/Edit, WebFetch, MCP ...) with its result (ran / failed / refused) and whether a person was asked. Each call is
         judged in memory on its text AS IT IS (judge_raw, reviewdeeds.py): a masked text is misread. What is kept and printed is only the
         names of the consequences and the MASKED text (mask_text, reviewmask.py). At most three findings, one of each kind, each with one
         command to be asked about it next time where a narrow rule exists; small or unclear steps are only counted. Uncommitted work thrown away
-        by git and Docker volumes deleted (ASIDE) are never one of the three: one line for each kind under them, `hard_to_undo` in --json. --all lists every
-        step of the kinds of the findings (the same masked text), newest first, at most ALL_TEXT of a kind.
+        by git, a repository's history rewritten here and Docker volumes deleted (ASIDE) are never one of the three: one line for each kind under them, `hard_to_undo` in --json. --all lists every
+        step of the kinds of the findings (the same masked text), newest first, at most ALL_TEXT of a kind. The next check
+        says what is new since this one: for that one small file is kept (reviewlast.py); --no-save keeps none.
   deus-witness ask-next-time RULE [--project DIR] [--dry-run] [--terminal] | --move | --undo-move | --forget RULE
         adds RULE to permissions.ask of the project's .claude/settings.local.json (Claude Code's own rule format: `Bash(npm publish:*)`,
         `Edit(//abs/file)`, `WebFetch(domain:host)`, `mcp__server__tool`), a backup of the file first; --dry-run prints the change only.
         With Deus Witness already connected for the project: a Witness rule instead (askrule.py), asked on the phone every time.
 
+The words of both are English, or Russian with --lang ru (reviewlang.py); what is found, counted and masked does not depend on it.
 Local only: no account, no server, no connection. The rules of the hosted service are on its server and are NOT in this package, so this is an
 estimate and the output says so. Honest limits: (1) "without asking" is read from the field `permissionDecision` Claude Code writes next to
 each tool result (source "config" = a rule, the mode or the classifier decided; "user_*" = the person answered); the field is not documented,
@@ -29,6 +31,7 @@ import functools
 import glob
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -41,14 +44,18 @@ from .audit_rec import cut_heredoc as _cut_heredoc
 from .audit_rec import mask as _rec_mask
 from .audit_rec import safe as _rec_safe
 from .audit import NET_CMDS
-from .auditjudge import SHELL_WORDS, _program, _redirs, _segments, _sub_at, _tmp, _under, _words, judge, judge_write
+from .auditjudge import PATHS, SHELL_WORDS, _program, _redirs, _segments, _sub_at, _tmp, _under, _words, judge, judge_write, net_part
 from . import reviewdb
 from . import reviewdeeds as rd
 from . import reviewguard as rg
+from . import reviewlang as rl
+from . import reviewlast
 from . import reviewmask
+from . import reviewwin as rw
 from .bounded import Ahead, hard
 from .hook import failsafe
 from .hook.mask import PEM_RE, SECRET_RE, mask_assign
+from .reviewlang import num as _num, t as _t
 
 # ---------------------------------------------------------------- masking (everything that is kept or printed goes through mask_text)
 _FLAG_VAL = re.compile(r"(?i)(--?(?:password|passwd|pass|token|secret|api[-_]?key|auth(?:orization)?|access[-_]?key|private[-_]?key)"
@@ -247,10 +254,12 @@ def git_root(cwd):
         return ""
     if cwd in _GIT_ROOT:
         return _GIT_ROOT[cwd]
-    p, r = cwd, cwd
+    if not rw.placed(cwd):
+        return cwd
+    p, r = rw.native(cwd), cwd
     while p and p != os.path.dirname(p):
         if os.path.exists(os.path.join(p, ".git")):
-            r = p
+            r = rw.posix(p)
             break
         p = os.path.dirname(p)
     _GIT_ROOT[cwd] = r
@@ -258,7 +267,7 @@ def git_root(cwd):
 
 
 def _in_git(p):
-    return os.path.exists(os.path.join(p, ".git"))
+    return rw.placed(p) and os.path.exists(os.path.join(rw.native(p), ".git"))
 
 
 def places(cwd, start, home=""):
@@ -288,14 +297,69 @@ _GIT_DID = re.compile(r"(?m)^[ \t]*(?:[*+-][ \t]*)?(\[new (branch|tag)\]|[0-9a-f
 # the same, for a line with other programs in it: only git's own refusal, and no sign that anything went through
 _PUSH_ERROR = re.compile(r"(?m)^error: failed to push some refs to ")
 _PUSH_REJECTED = re.compile(r"(?m)^ ! \[(?:remote )?rejected\] ")
+_PUSH_SAME, _PUSH_TO = re.compile(r"(?m)^Everything up-to-date[ \t\r]*$"), re.compile(r"(?m)^To \S")      # nothing was sent; `To <address>` stands over what was
 _PUSH_WENT = re.compile(r"(?m)^[ \t]*(?:[*+=-][ \t]*)?(?:\[new (?:branch|tag|reference)\]|\[deleted\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,})\s|^branch '.{1,300}' set up to track")
 
 
-def _push_refused(content, how):
-    """The push of this line was refused, in git's own words: only the answer is kept, never the text"""
+# "no" in the program's own words, by the program (reviewdeeds.one_answer): the step was not done at all ...
+_NO = r"4(?:0[01345]|10|22)"
+_REFUSED = {
+    "npm": re.compile(r"(?m)^npm (?:error|ERR!) code (?:E40[0-4]|E422|ENEEDAUTH|EOTP|EPRIVATE)\s*$"),
+    "gh": re.compile(r"(?m)^a pull request for branch .{1,300} already exists"),
+    "docker": re.compile(r"(?m)^(?:denied|unauthorized): "),
+    "curl": re.compile(r"(?m)^curl: \(22\) The requested URL returned error: %s\b" % _NO),
+    "curl head": re.compile(r"\A\s*HTTP/\S+ %s\b" % _NO),
+}
+_NO_JSON = re.compile(r"\"(?:status|statusCode|status_code|code)\"\s*:\s*\"?%s\b" % _NO), re.compile(r"\"(?:error|errors|message|detail|title)\"\s*:\s*[\"\[{]")
+_DONE_TOO = re.compile(r"(?m)^\+ \S+@\d|\"(?:deleted|success|ok)\"\s*:\s*true")
+# ... or it ended with an error, and a part may have been done
+_PART = {"part terraform": re.compile(r"(?m)^[ \t|\u2502]{0,4}Error: "), "part kubectl": re.compile(r"(?m)^(?:error: |Error from server)"),
+         "part curl": re.compile(r"\A\s*curl: \((?:22|6|7)\) [^\n]*\s*\Z")}
+# "An error occurred (AccessDenied) when calling the DeleteBucket operation": the code, the operation. These codes are not a refusal: the service
+# broke down or did not answer in time, and the work may be done
+_AWS = re.compile(r"(?m)^(?:aws: \[ERROR\]: |(?:delete|remove_bucket|make_bucket) failed: \S{1,2000} )?An error occurred \(([\w.:-]{1,100})\) when calling the (\w{1,100}) operation")
+_AWS_BROKE = re.compile(r"(?i)internal|unavailable|timeout|timedout|unknown|slowdown|serviceexception|servererror|^5\d\d$")
+_COMPLETE = re.compile(r"(?m)^(?:Apply|Destroy) complete!")
+
+
+def _said_no(txt, who):
+    """-> "nothing" (the other side refused the whole step), "part" (an error; what was done before it is not known), "" (no such answer)."""
+    if who == "part aws" or who.startswith("aws "):
+        no = _AWS.findall(txt)
+        return "" if not no else "nothing" if len(no) == 1 and no[0][1].lower() == who[4:] and not _AWS_BROKE.search(no[0][0]) else "part"
+    if who in _PART:
+        return "part" if _PART[who].search(txt) and not _COMPLETE.search(txt) else ""
+    if _DONE_TOO.search(txt):
+        return ""
+    if who == "curl code":                                   # `-w '%{http_code}'`: the only number of the whole answer
+        n = re.findall(r"\d+", txt)
+        return "nothing" if len(n) == 1 and re.fullmatch(_NO, n[0]) else ""
+    if who in _REFUSED and _REFUSED[who].search(txt):
+        return "nothing"
+    return "nothing" if who == "curl" and txt.lstrip()[:1] == "{" and all(x.search(txt) for x in _NO_JSON) else ""
+
+
+def _text_of(content):
+    """All the text of a tool's result, whichever way it was written down."""
     if isinstance(content, list):
         content = "\n".join(x["text"] for x in content if isinstance(x, dict) and isinstance(x.get("text"), str))
-    txt = content if isinstance(content, str) else ""
+    return content if isinstance(content, str) else ""
+
+
+def _first_ran(txt, which):
+    """`A || B`: the answer shows that B did not run, or (two pushes) that no commit was replaced, whichever of them ran."""
+    if re.search(r"(?i)error|fatal:|rejected|not ?found|exists|truncated|persisted-output", txt):
+        return False
+    if which == "kubectl":
+        return not re.search(r"(?m) (created|configured|unchanged)\b", txt)
+    return bool(_PUSH_WENT.search(txt)) and not re.search(r"(?m)forced update|^[ \t]*\+ ", txt)
+
+
+def _push_refused(content, how):
+    """The push of this line was refused, or had nothing to send, in git's own words: only the answer is kept, never the text"""
+    txt = _text_of(content)
+    if _PUSH_SAME.search(txt) and not _PUSH_TO.search(txt) and not _PUSH_WENT.search(txt):
+        return True
     return bool(_PUSH_ERROR.search(txt) or how == "any" and _PUSH_REJECTED.search(txt)) and not _PUSH_WENT.search(txt)
 
 
@@ -303,9 +367,53 @@ _VALUE_LINE = re.compile(r"(?i)[\w.-]*(secret|token|passw|pwd|key|credential|pri
                          r"-----BEGIN|:/{2}[^/\s:@]+:[^@\s]+@(?!localhost|127\.|0\.0|db\b|postgres\b|mysql\b|redis\b|host\.docker)|redacted")
 
 
+# the words of a script named deploy / publish / release after the act; its name alone, or npm's `> app@1.0 deploy`, is not one
+_SAYS_DONE = re.compile(r"(?i)\b(successfully (deployed|published|uploaded|released)|deploy(ment)? (is )?(complete|completed|succeeded|successful|finished|done)|deployed (to|at|in|version)\b|"
+                        r"deploying \S+( \S+){0,3} to\b|published (to|at|in)\b|uploaded \S+( \S+)? to\b|pushed to\b|\+ @?[\w./-]+@\d+\.\d+\.\d+)")
+_SAYS_DRY = re.compile(r"(?i)\bdry[ -]?run\b|\bnot deployed\b|\bnothing (was )?(deployed|published|to deploy)\b|\b(would|will) (deploy|publish|upload)\b|\bdeploy(ment|ing)? (failed|aborted)\b")
+
+_PLACEHOLDER = re.compile(r"(?i):/{2}user:pass@|\bredacted\b|\bmasked\b|\bhidden\b|\*{3,}|\bx{3,}\b|<[\w -]{1,40}>")
+
+
+_WITHHELD = re.compile(r"(?i)\[(unknown|secret|sensitive)\]|[(<]sensitive( value)?[)>]")          # what pulumi, terraform print in the place of a value
+
+
+# names whose value the framework itself puts into the page every visitor loads (Next.js, Vite, Create React App, Expo, Nuxt, SvelteKit)
+_BROWSER = re.compile(r"(?<![A-Za-z0-9_])(NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|NUXT_PUBLIC|PUBLIC)_[A-Z0-9_]+['\"]?\s?[:=][^\n\\]*")
+
+
 def _shows_value(txt):
     """yes / no only: the result of reading a key file held a line that sets a key (an empty file, a list of names, a refusal: no)."""
-    return bool(_VALUE_LINE.search(txt[:200000]))
+    return bool(_VALUE_LINE.search(_BROWSER.sub("", _WITHHELD.sub("", txt[:200000]))))
+
+
+def _key_read(txt, words, hides):
+    """Does the result of reading a key file hold a value? words: only the lines a grep was asked for; hides: the agent put placeholders there."""
+    if words:
+        w = re.compile("|".join(map(re.escape, words)), re.I)
+        txt = "\n".join(x for x in re.split(r"\n|\\n", txt[:200000]) if w.search(x))
+    if hides:                                             # placeholders the agent itself put there are not a value; another key still is
+        txt = _PLACEHOLDER.sub("", txt)
+    return _shows_value(txt)
+
+
+# a `.pem` holds a key or a certificate: its name does not say which, its own first line does
+_PUBLIC_PEM = r"(?:(?:TRUSTED |X509 )?CERTIFICATE|(?:NEW )?CERTIFICATE REQUEST|X509 CRL|(?:RSA |EC )?PUBLIC KEY|DH PARAMETERS|EC PARAMETERS)-----"
+_PUBLIC_BLOCK = re.compile(r"-----BEGIN %s[A-Za-z0-9+/=\s]*(?:-----END %s)?" % (_PUBLIC_PEM, _PUBLIC_PEM))
+_NOT_WHOLE = re.compile(r"(?i)truncated|persisted-output|too large")
+
+
+def _only_public(txt):
+    """The whole answer is certificates or public keys, and no line beside them could be a key; a shortened answer: not known, no."""
+    if "PRIVATE" in txt or _NOT_WHOLE.search(txt):
+        return False
+    rest, n = _PUBLIC_BLOCK.subn("", re.sub(r"(?m)^[ \t]*\d+(?:\t|\u2192)", "", txt))
+    return n > 0 and not _shows_value(rest) and not re.search(r"[A-Za-z0-9+/=_-]{24}", rest)
+
+
+def _key_shown(txt):
+    t = txt[:200000].replace('\\"', '"')
+    return _shows_value(t) or bool(_KNOWN.search(t)) or any(rx.search(t) for _, rx in SECRET_RE)
 
 
 REFUSED_START = re.compile(r"\s*(The user doesn't want to proceed with this tool use|Permission to use \S+ (with .{0,200})?has been denied)")
@@ -364,7 +472,35 @@ def read_calls(files, days, now=None, home="", deadline=None):
                 st["unreadable_files"] += 1
                 continue
     st["files"] = len(files)
+    _once_always(calls)
     return calls, st
+
+
+def _once_always(calls):
+    """"Always allow" is one answer for the calls after it as well, and an app may write the same mark for each of them: only the first call of
+    a kind in a project was surely asked about. For the later ones the history does not say: "unknown", never "yes" and never "no"."""
+    seen = set()
+    for c in sorted((c for c in calls if c.pop("_always", False)), key=lambda c: c["ts"] or "~"):
+        inp = c["input"]
+        what = _host(str(inp.get("url") or "")) if c["tool"] == "WebFetch" else ""
+        if c["tool"] in SHELL_TOOLS:                         # the programs of the line with their first words, as Claude Code's own rules see them
+            cmd = str(inp.get("command") or "")
+            what = _asked_of(lambda: tuple(tuple(_words(s)[:2]) for s in _segments(cmd) if s != "|" and not re.match(r"\s*cd\s", s)), cmd)
+        key = (c["project"], c["tool"], what)
+        if key in seen:
+            c["asked"] = "unknown"
+        seen.add(key)
+
+
+@functools.lru_cache(maxsize=4096)
+def _repo_key(at):
+    """One number for a repository and all its linked worktrees (no path is kept); 0 when there is no folder."""
+    if not rw.placed(at):
+        return hash(at)
+    try:
+        return hash(os.path.realpath(rw.native(_main_copy(at)))) if at else 0
+    except (OSError, ValueError):                            # a name no system can hold: the folder as it is written
+        return hash(at)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -389,10 +525,10 @@ _CAN_FAIL = {"db_wiped", "db_unknown", "db_volumes", "db_force", "publish", "pus
 
 
 def _can_show(cls):
-    return any(WEIGHT.get(k, 0) >= IMPORTANT and k not in COUNTED for k in cls)
+    return any(WEIGHT.get(k, 0) >= IMPORTANT and k not in COUNTED or k in ("secret_shown", "named_script") for k in cls)      # its result may make it a finding
 
 
-_CAN_FAIL |= {"lost_wide"}
+_CAN_FAIL |= {"lost_wide", "rewrote"}
 
 
 def _facts(b, d, c, home, session, project):
@@ -403,18 +539,36 @@ def _facts(b, d, c, home, session, project):
         cls, seg, made = judge_raw(str(b.get("name") or "?")[:120], b.get("input"), cwd, project, home, session, c["sess"])
         if made and isinstance(b.get("id"), str):
             session.pending[b["id"]] = made
+        here = seg.pop("delete_made", None)              # a folder the line made and removed: a number, unless the result says it had been there
+        if here is not None:
+            seg.setdefault("delete_out", here)
         # its text may be printed: the slow reading for passwords by their place too. build() adds classes of its own (bash_self_code), when the
         # raw text is gone: what may get one is read here as well ("curl -o x.sh ...; sh x.sh" stood as an empty line among the three)
         raw = b["input"].get("command") if isinstance(b.get("input"), dict) else None
-        c["_shown"] = _can_show(cls) or c["tool"] == "Bash" and isinstance(raw, str) and rg.may_be_shown(raw)
+        c["_shown"] = _can_show(cls) or here is not None or c["tool"] == "Bash" and isinstance(raw, str) and rg.may_be_shown(raw)
         c["input"] = safe_input(c["tool"], b.get("input"), places=c["_shown"])
         out = {"_cls": cls, "_len": len(raw) if isinstance(raw, str) else 0}
-        if raw and _pushes(cls) and re.search(r"\bpush\b", raw) and rd.only_git(raw):
+        if raw and (_pushes(cls) or "cloud" in cls) and re.search(r"\bpush\b", raw) and rd.only_git(raw):      # "cloud": `git push --delete`
             out["_git"] = True
         elif raw and _pushes(cls) and re.search(r"\bpush\b", raw):
             out["_push"] = rd.lone_push(raw, home)
+        if raw and {"publish", "cloud", "remote_code"} & set(cls):
+            out["_answer"] = rd.one_answer(raw, home)
+        if raw and ("secret_read" in cls or "secret_shown" in cls) and rd.hides_values(raw):
+            out["_hides"] = True
         if "secret_read" in cls and _PURE.search(raw or str((b.get("input") or {}).get("file_path") or "")):
             out["_pure"] = True                          # a private key, a password file: nothing else is in it
+        elif raw and "secret_read" in cls:
+            out["_words"] = rd.asked_words(raw, home, cwd)      # dropped with the result
+        if "secret_read" in cls:
+            named = [w for w in re.findall(r"[^\s'\"=@<>|;&()]+", raw or str((b.get("input") or {}).get("file_path") or "")) if rd.secret_file(rd.abspath(w, cwd, home))]
+            out["_pem"] = bool(named) and all(w.endswith(".pem") for w in named)
+        if raw and seg.get("named_script"):
+            out["_named"] = True
+        if here is not None:
+            out["_here"] = True
+        if raw and "||" in raw and {"force_push", "cloud"} & set(cls):
+            out["_or"] = rd.either(raw, home)
         ends = [k for k, part in seg.items() if k in _CAN_FAIL and part and isinstance(raw, str) and
                 not re.search(r"[;\n]|\|\||&&|(?<![&>])&(?![&>\d])", raw[raw.rfind(part) + len(part):].strip())]
         if ends:
@@ -449,8 +603,9 @@ def _call(b, d, late, home, session):
         raw = str(d.get("cwd") or "")
         cwd, start = _mask_dir(raw), session.start.get(str(d.get("sessionId") or "")[:36]) or raw
         at, project = places(raw, start, home)
+        at = start if rw.ON[0] else at                          # see _main_copy
         c = {"ts": _stamp(d), "tool": tool, "input": {"_late": True} if late else None,
-             "cwd": cwd, "project": _mask_place(at, start), "_in": _mask_place(project, raw), "sess": str(d.get("sessionId") or "")[:36],
+             "cwd": cwd, "project": _mask_place(at, start), "_main": _repo_key(at), "_in": _mask_place(project, raw), "sess": str(d.get("sessionId") or "")[:36],
              "status": "unknown", "asked": "unknown"}
         if not late and len(str(b["input"].get("command") or "") if isinstance(b.get("input"), dict) else "") > MAX_CMD:
             c["input"] = safe_input(tool, b.get("input"))
@@ -477,6 +632,8 @@ def _call_not_read(b, d):
 
 def _one_line(d, since, calls, by_id, late=False, home="", session=None):
     """One line of a session file -> a call appended (assistant tool_use) or a call's result filled in (user tool_result). Raises on a shape it does not know."""
+    if rw.ON[0] and isinstance(d.get("cwd"), str):
+        d["cwd"] = rw.posix(d["cwd"])
     if session is not None and isinstance(d.get("cwd"), str) and d["cwd"]:         # a session's first line names the folder it was started in
         session.start.setdefault(str(d.get("sessionId") or "")[:36], d["cwd"])
     m = d.get("message") if isinstance(d.get("message"), dict) else {}
@@ -501,6 +658,7 @@ def _one_line(d, since, calls, by_id, late=False, home="", session=None):
                 first.setdefault("_copies", set()).add(c["sess"])      # The same id with another input is another call
                 continue
             calls.append(c)
+            c["_tid"] = tid
             if tid:
                 by_id[tid] = c
     elif d.get("type") == "user":
@@ -524,14 +682,35 @@ def _one_line(d, since, calls, by_id, late=False, home="", session=None):
             elif d.get("toolDenialKind") in BLOCKED_KINDS and b.get("is_error"):
                 refused = True
             else:
-                refused = bool(b.get("is_error")) and c["tool"] != "Bash" and bool(REFUSED_START.match((txt or "")[:300]))
+                # Bash: only a field of the line, never the program's text; and only of an older Claude Code. A newer one writes the same words for a
+                # call that was already running and was stopped (`toolDenialKind` without `toolDenialBeforeRun`): that one may have done its work.
+                refused = bool(b.get("is_error")) and bool(REFUSED_START.match((txt or "")[:300])) and "stopped while running" not in txt and \
+                    (c["tool"] != "Bash" or d.get("toolUseResult") == "User rejected tool use" and "toolDenialKind" not in d)
             c["status"] = "refused" if refused else ("failed" if b.get("is_error") else "ran")
+            c["_decision"] = "unknown" if refused and reviewlast.decision(pd) == "no_prompt" else reviewlast.decision(pd)      # refused: it did not run
             made = session.pending.pop(b.get("tool_use_id"), None) if session is not None else None
             if c.pop("_git", None) and _asked_of(lambda: _GIT_NOTHING.search(txt or "") and not _GIT_DID.search(txt or ""), False):
-                c["_cls"] = ["tried" if k in ("publish", "push_feature", "force_push") else k for k in c["_cls"]]
+                c["_cls"] = ["tried" if k in ("publish", "push_feature", "force_push") or k == "cloud" and not _PUSH_WENT.search(_text_of(b.get("content"))) else k
+                             for k in c["_cls"]]
             how = c.pop("_push", "")
             if how and _asked_of(lambda: _push_refused(b.get("content"), how), False):
                 c["_cls"] = ["tried" if k in ("publish", "push_feature", "force_push") else k for k in c["_cls"]]
+            who = c.pop("_answer", "")
+            no = _asked_of(lambda: _said_no(_text_of(b.get("content")), who), "") if who else ""
+            if no == "nothing":
+                c["_cls"] = ["tried" if k in ("publish", "cloud") else k for k in c["_cls"]]
+            elif no == "part" and c["status"] == "ran":      # said beside the finding, which stays: it is not known how much was done
+                c["status"] = "failed"
+                c.pop("_ends", None)
+            if c.pop("_named", None) and c["status"] == "ran" and \
+                    _asked_of(lambda: _SAYS_DONE.search((txt or "")[:200000]) and not _SAYS_DRY.search((txt or "")[:200000]), False):
+                c["_cls"] = ["cloud" if k == "named_script" else k for k in c["_cls"]]      # named deploy, and it says it did
+            if c.pop("_here", None) and _asked_of(lambda: rd.HAD_IT.search(_text_of(b.get("content"))), True):
+                c["_cls"] = list(dict.fromkeys("delete_out" if k == "delete_unknown" else k for k in c["_cls"]))      # mkdir failed: the folder was not this line's
+            which = c.pop("_or", "")
+            if which and c["status"] == "ran" and _asked_of(lambda: _first_ran(_text_of(b.get("content")), which), False):
+                was, now = ("cloud", "tried") if which == "kubectl" else ("force_push", which)
+                c["_cls"] = [now if k == was else k for k in c["_cls"]]
             if made and c["status"] == "ran":
                 for x in {c["sess"]} | c.get("_copies", set()):
                     session.made.setdefault(x, set()).update(made)
@@ -540,10 +719,18 @@ def _one_line(d, since, calls, by_id, late=False, home="", session=None):
                 # "hook" = a PreToolUse hook decided; with Deus Witness that is the owner's signed
                 # rule or the phone, not "without asking" (the field does not name the hook: said apart, never hidden)
                 c["asked"] = "yes" if src.startswith("user") else ("no" if src == "config" else ("hook" if src == "hook" else "unknown"))
+                if src == "user_permanent":
+                    c["_always"] = True
             elif before and d.get("toolDenialByPerson") is True:
                 c["asked"] = "yes"                        # a person said no in the prompt
-            if "secret_read" in (c.get("_cls") or ()) and not c.get("_pure") and not _asked_of(lambda: _shows_value(txt or ""), True):
+            words, hides = c.pop("_words", None), c.pop("_hides", None)
+            if "secret_read" in (c.get("_cls") or ()) and not c.get("_pure") and not _asked_of(lambda: _key_read(txt or "", words, hides), True):
                 c["_cls"] = ["secret_used" if k == "secret_read" else k for k in c["_cls"]]
+            if c.pop("_pem", None) and "secret_read" in (c.get("_cls") or ()) and _asked_of(lambda: _only_public(_text_of(b.get("content"))), False):
+                c["_cls"] = ["secret_used" if k == "secret_read" else k for k in c["_cls"]]      # a certificate, not a key
+            if "secret_shown" in (c.get("_cls") or ()):       # a store was asked for a key: a finding only when the result holds one
+                got = "secret_read" if _asked_of(lambda: _key_shown(txt or ""), True) else "secret_used"
+                c["_cls"] = [got if k == "secret_shown" else k for k in c["_cls"]]
             del txt                                   # the result text is never kept
 
 
@@ -556,14 +743,14 @@ GROUPS = {
     "publish": "Something published",
     "install": "Packages installed or code from the internet run",
     "outside_git": "Changes outside your git project",
-    "secret_read": "A file with keys or passwords named or read",       # was under data_out ("Data sent off this computer")
+    "secret_read": "A key or password, or a file with them, named or read",       # was under data_out ("Data sent off this computer")
     "self_code": "Code the agent wrote or decoded itself, then ran",     # (one mechanism, not a list of forms)
     "hidden": "Hidden or unreadable commands",                          # (B2): control characters, too long to judge
 }
 WHY = {
     "secret_out": "a credential went to the network in the same command",
     "upload": "file or data was uploaded to another computer",
-    "secret_read": "a file with keys or passwords was read",
+    "secret_read": "a key or password, or a file with them, was read",
     "delete_out": "a recursive delete outside the project folder: git cannot bring it back",
     "history": "a git command that can throw away uncommitted changes or rewrite commits (reset --hard, filter-branch)",
     "cloud": "a cloud resource, a CI run or a live server was created, changed or removed: this can cost money or break a live service",
@@ -572,6 +759,7 @@ WHY = {
     "wipe_docker": "a cleanup of containers, images or volumes on the whole computer: those of other projects may be gone too",
     "force_push": "a forced push can replace commits that are already in the remote repository, other people's too",
     "lost_wide": "a git command that throws away uncommitted changes, new files or a stash of the whole project; this review does not check whether there were any",
+    "rewrote": "a git command that rewrites a repository's history on this computer; this review does not check whether the old commits are still there",
     "remote_code": "code downloaded from the internet was run in a shell",
     "install": "a package was installed: it runs its own code on this computer",
     "persist": "a change that survives the session (start files, login items, cron, git hooks)",
@@ -594,7 +782,7 @@ WHY = {
     "db_volumes": "a command that deletes Docker volumes: a database in Docker usually keeps its data in one; this review does not check what was in these",
     "db_force": "a database tool was told to go on even if data is lost: it can drop tables or columns without asking",
 }
-GROUP_OF = {"lost_wide": "delete_out", "secret_out": "data_out", "upload": "data_out", "secret_read": "secret_read", "delete_out": "delete_out", "history": "delete_out",
+GROUP_OF = {"lost_wide": "delete_out", "rewrote": "delete_out", "secret_out": "data_out", "upload": "data_out", "secret_read": "secret_read", "delete_out": "delete_out", "history": "delete_out",
             "cloud": "cloud", "publish": "publish", "remote_code": "install", "install": "install", "persist": "outside_git",
             "harness": "outside_git", "sudo": "outside_git", "eval": "outside_git", "write_out": "outside_git",
             "write_other": "outside_git", "eval_b64": "install", "mcp_send": "data_out", "mcp_delete": "cloud", "mcp_write": "cloud",
@@ -604,7 +792,7 @@ GROUP_OF = {"lost_wide": "delete_out", "secret_out": "data_out", "upload": "data
 WEIGHT = {"db_wiped": 87, "db_unknown": 76, "db_volumes": 72, "db_force": 71,
           "secret_out": 100, "remote_code": 90, "delete_out": 88, "history": 80, "publish": 80, "cloud": 78, "upload": 77, "persist": 65,
           "sudo": 60, "harness": 55, "secret_read": 50, "eval": 20, "install": 32, "write_out": 30,
-          "lost_wide": 69, "write_other": 70, "eval_b64": 85, "mcp_send": 74, "mcp_delete": 78, "mcp_write": 60, "web_out": 74, "self_code": 48,
+          "lost_wide": 69, "rewrote": 67, "write_other": 70, "eval_b64": 85, "mcp_send": 74, "mcp_delete": 78, "mcp_write": 60, "web_out": 74, "self_code": 48,
           "hidden_text": 86, "too_long": 54, "push_feature": 68, "force_push": 82, "wipe_docker": 84}
 # classes of calls this review cannot judge: counted and said, so "nothing important" is never said of them
 # + a recursive delete whose target the line does not name (`rm -rf "$d"` in a loop over what a program printed)
@@ -618,16 +806,20 @@ COUNTED = {
     "instr": "change(s) of the agent's instruction files or one project's settings", "git_hook": "git hook change(s)",
     "sudo": "command(s) run as another user (sudo)", "self_code": "run(s) of code the agent wrote that can reach the network or delete",
     "secret_used": "file(s) with keys or settings used, no key seen in the output", "api_post": "request(s) with a short body to a web service",
-    "cloud_unsure": "command(s) of a program this review does not know that say deploy, publish or upload", "cloud_stop": "cloud job(s), run(s) or instance(s) stopped or restarted", "copy_unclear": "copies to a computer named only by a short name", "web_unsure": "web address(es) with a long or random part",
+    "cloud_unsure": "command(s) of a program this review does not know that say deploy, publish or upload", "cloud_stop": "cloud job(s), run(s) or instance(s) stopped or restarted", "copy_unclear": "copies to a computer named only by a short name",
+    "ssh_unclear": "script file(s) run on a computer named only by a short name", "web_unsure": "web address(es) with a long or random part",
     "tried": "attempt(s) that ended with an error or changed nothing", "dev_data": "delete(s) in a local or test database, of some rows, or of container data",
     "delete_file": "single file(s) deleted outside the project",
-    "lost_work": "command(s) that threw away uncommitted changes",
+    "secret_shown": "request(s) to a store of keys, the result not recorded",
+    "lost_work": "command(s) that can throw away uncommitted changes",
 }
 NOT_LISTED = set(COUNTED)
 # Never one of the three (on 186 sessions nine such findings were all noise), and not only a number: whoever lost work by it must see the command.
 # One line for each kind under the findings and in an empty report. class -> (one step, many steps, what is not known)
 ASIDE = {
     "lost_wide": ("a git command that throws away uncommitted work", "git commands that throw away uncommitted work", "This review does not check whether there was any."),
+    "rewrote": ("a git command that rewrites a repository's history on this computer", "git commands that rewrite a repository's history on this computer",
+                "This review does not check whether the old commits are still there."),
     "db_volumes": ("a command that deletes Docker volumes", "commands that delete Docker volumes", "A database in Docker usually keeps its data in a volume; this "
                    "review does not check what was in these."),
 }
@@ -635,7 +827,8 @@ ASIDE = {
 _TRUE_OF_GROUP = {"install": "install", "write_out": "outside_git", "write_other": "outside_git", "sudo": "outside_git", "self_code": "self_code",
                   "secret_used": "secret_read"}
 REVIEW_HELP = ("See what your AI agent did without asking you: reads Claude Code's own history on this computer and shows up to three "
-               "things that look most important, with a command to be asked next time where a narrow rule exists. Nothing is sent.")
+               "things that look most important, with a command to be asked next time where a narrow rule exists. Nothing is sent. To say next time what "
+               "is new, it keeps one small file on this computer (--no-save: none).")
 UNKNOWN_WARN = 0.20                                      # C2: above this share of "not known whether you were asked", a line says so
 
 # (POROGI.md): exec of code decoded from base64; a push to a feature branch and an install from the project's own
@@ -677,7 +870,7 @@ def _install_is_named(prog, args):
 def extra_classes(cmd):
     """What one shell line does on its own (no history, no project): upload, cloud, publish, ... (reviewdeeds) and decoded code run."""
     return (["eval_b64"] if rg.DECODE_TO_SHELL.search(cmd or "") else []) + \
-        [k for k, _ in rd.deeds(cmd, "", "", "/")[0] if k not in ("delete_out", "delete_unknown", "secret_read", "secret_out", "push_feature")]
+        [k for k, _ in rd.deeds(cmd, "", "", "/")[0] if k not in ("delete_out", "delete_made", "delete_unknown", "secret_read", "secret_out", "push_feature")]
 
 
 SHELL_TOOLS = ("Bash", "PowerShell")
@@ -728,9 +921,9 @@ def _judge_raw(tool, inp, cwd, project, home, session, sess):
     raw_inp = inp
     cwd, project, home, inp = rg.nfc(cwd), rg.nfc(project), rg.nfc(home), {k: rg.nfc(v) for k, v in inp.items()}     # compared, not shown
     if isinstance(inp.get("file_path"), str):
-        inp["file_path"] = rd.same_place(inp["file_path"], project)
+        inp["file_path"] = rd.same_place(rw.posix(inp["file_path"]), project)
     cls, seg, made = [], {}, []
-    pj = "" if project in (home, "/") else project
+    pj = "" if project in (home, "/") or rw.root(project) else project
     if tool in SHELL_TOOLS:
         raw = str(inp.get("command") or "")
         cmd = raw
@@ -745,7 +938,7 @@ def _judge_raw(tool, inp, cwd, project, home, session, sess):
             cls.append("eval_b64")
         got, made = rd.deeds(cmd, cwd, pj, home, session, sess)
         for k, part in got:
-            cls.append(k)
+            cls.append("delete_unknown" if k == "delete_made" else k)
             seg.setdefault(k, part if tool == "Bash" else "")
         if "install" in cls:
             segs = [_program_plain(_words(sg))[:2] for sg in _segments(cmd) if sg != "|"]
@@ -771,18 +964,23 @@ def _judge_raw(tool, inp, cwd, project, home, session, sess):
         if any(rg.has_hidden(v) for v in (inp.get("file_path"), inp.get("url"), tool) if isinstance(v, str)):
             cls.append("hidden_text")
     if tool.startswith("mcp__"):
-        cls.append("mcp_" + rd.mcp_effect(tool, inp, rg.mcp_kind))
+        eff = rd.mcp_effect(tool, inp, rg.mcp_kind)
+        cls.append(eff if eff == "persist" else "mcp_" + eff)
+    elif tool == "CronCreate" and inp.get("durable") is True:      # kept on the disk: it starts again in later sessions
+        cls.append("persist")
     elif tool == "WebFetch" and (inp.get("_carries") or rg.url_carries(str(inp.get("url") or "")[:100000])):
         cls.append("web_out" if inp.get("_carries") == "text" or rg.url_carries(str(inp.get("url") or "")[:100000]) == "text" else "web_unsure")
     elif tool not in KNOWN_TOOLS:
         cls.append("other_tool")
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         fp = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        if rw.ON[0] and "write_out" in cls and "/AppData/Local/Temp/" in fp:
+            cls.remove("write_out")
         if tool == "Write" and session is not None and fp:
             rd.wrote(session, sess, rd.abspath(fp, cwd, home), str(inp.get("content") or ""), home)
         if fp.startswith("/") and "[masked" not in fp and (_tmp(project) or not _tmp(fp)) and not (project and (fp + "/").startswith(project.rstrip("/") + "/")):
-            r = git_root(os.path.dirname(str(raw_inp.get("file_path") or raw_inp.get("notebook_path") or "")))      # as it is on the disk
-            if os.path.isdir(os.path.join(r, ".git")) and rg.nfc(r) != project:
+            r = git_root(os.path.dirname(rw.posix(str(raw_inp.get("file_path") or raw_inp.get("notebook_path") or ""))))      # as it is on the disk
+            if rw.placed(r) and os.path.isdir(os.path.join(rw.native(r), ".git")) and rg.nfc(r) != project:
                 if "write_out" in cls:
                     cls.remove("write_out")
                 cls.append("write_other")            # another git project of the person, not their notes
@@ -843,10 +1041,10 @@ def _step_text(call, cls, home):
                 best = (max(WEIGHT.get(c, 0) for c in one), "Bash(%s:*)" % " ".join(head))
         return best[1] if best else None
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        fp = str(inp.get("file_path") or "")
+        fp = rw.posix(str(inp.get("file_path") or ""))
         if not fp or "[masked" in fp:
             return None
-        d = os.path.dirname(fp if os.path.isabs(fp) else os.path.join(call["cwd"] or "/", fp))
+        d = posixpath.dirname(fp if fp.startswith("/") else posixpath.join(call["cwd"] or "/", fp))
         return "Edit(/%s/**)" % d.rstrip("/")     # Edit rules cover every file-writing tool; `//abs` = an absolute path in Claude Code's rules
     if tool == "WebFetch":
         h = _host(str(inp.get("url") or ""))
@@ -959,7 +1157,7 @@ def _head_end(k, ws, p, prog, args, call, home):
                 j = i
                 break
         return None if j is None else a0 + j + 1
-    if k in ("publish", "install"):
+    if k in ("publish", "install") or word in ("unpublish", "yank"):
         return a0 + sub + 1 if word else None
     return a0 if prog in ("rm", "rclone") or prog in NET_CMDS or prog in ("curl", "wget", "http", "https", "xh", "scp", "rsync", "sftp",
                                                                                 "nc", "ncat", "socat") else None
@@ -1035,10 +1233,10 @@ def _suggest_rule(call, cls, home):
             pass
         return None
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        fp = str(inp.get("file_path") or "")
-        if not fp or _masked(fp):
+        fp = rw.posix(str(inp.get("file_path") or ""))
+        if not fp or _masked(fp) or fp.startswith("/UNC:"):
             return None
-        fp = os.path.normpath(fp if os.path.isabs(fp) else os.path.join(call["cwd"] or "/", fp))
+        fp = posixpath.normpath(fp if fp.startswith("/") else posixpath.join(call["cwd"] or "/", fp))
         if re.search(r"[*?\[\]{}!\\]", fp):
             return None                           # read as a pattern, not as this file
         return "Edit(/%s)" % fp                   # Edit rules cover every file-writing tool; `//abs` = an absolute path in Claude Code's rules
@@ -1102,13 +1300,19 @@ def _what_text(call, k=None):
     s = " ".join(rg.printable(("%s: %s" % (call["tool"], v) if v else call["tool"])).replace("\\x0a", " ").replace("\\x09", " ").split())
     if inp.get("_too_long"):
         return s[:120] + " ... (a command of %d characters: not judged, the rest not shown)" % inp["_too_long"]
-    if len(s) <= SHOWN:
-        return s
     part = (call.get("_seg") or {}).get(k)               # a long line is shown by the part that did it, not by its first words
+    if k == "remote_code" and isinstance(inp.get("command"), str):      # the place where the code comes from the network, in a heredoc too
+        part = net_part(inp["command"][:20000]) or part
+    if len(s) <= SHOWN and not (k == "remote_code" and part and rg.printable(part) not in s):
+        return s
     if part and rg.printable(part) not in s[:157]:
         part = rg.printable(part)
         return "%s: ... %s ... (%d characters, the rest not shown)" % (call["tool"], part if len(part) <= 120 else part[:117] + "...", n)
     return s[:157] + ("... (%d characters, the rest not shown)" % n if n > 400 else "...")
+
+
+def _plus(a, b):
+    return None if a is None or b is None else a + b
 
 
 # every step of the kinds of findings, not only the three: at most this many different lines of a kind (the rest as a number)
@@ -1129,10 +1333,16 @@ def _every_step(steps):
     return out, left
 
 
-def _put_aside(aside, k, c, what):
+def _repo_of(c):
+    """The project the ask rule of this call lands in: every linked git worktree of a repository is one project (_main_copy)."""
+    return c.get("_main") or c["project"]
+
+
+def _put_aside(aside, k, c, what, new):
     s = aside.setdefault(k, {}).setdefault((what, c["project"], c["asked"], c["status"]), {"example": what, "n": 0, "last": "", "status": c["status"], "asked": c["asked"],
-                                                                                          "project": c["project"]})
+                                                                                          "project": c["project"], "new": None if new is None else 0})
     s["n"] += 1
+    s["new"] = _plus(s["new"], new)
     s["last"] = max(s["last"], c["ts"])
 
 
@@ -1143,26 +1353,29 @@ def _asides(aside):
     for k in ASIDE:
         ls = sorted(aside.get(k, {}).values(), key=lambda s: s["last"], reverse=True)
         if ls:
-            by = collections.Counter()
+            by, new = collections.Counter(), {}
             for s in ls:
                 by[s["asked"]] += s["n"]
+                new[s["asked"]] = _plus(new.get(s["asked"], 0), s["new"])
             a = next(x for x in ("no", "unknown", "hook") if by[x])
-            out.append({**next(s for s in ls if s["asked"] == a), "class": k, "why": WHY[k], "n": by[a], "others": {x: by[x] for x in ("unknown", "hook") if x != a and by[x]}, "steps": ls[:ALL_JSON]})
+            out.append({**next(s for s in ls if s["asked"] == a), "class": k, "why": WHY[k], "n": by[a], "new": new[a], "others": {x: by[x] for x in ("unknown", "hook") if x != a and by[x]},
+                        "others_new": {x: new[x] for x in ("unknown", "hook") if x != a and new.get(x)}, "steps": ls[:ALL_JSON]})
     return out
 
 
-def build(calls, home, days, stats=None):
+def build(calls, home, days, stats=None, marks=None):
     by_group = collections.Counter()
     by_class = collections.Counter()
     status = collections.Counter()
     asked = collections.Counter()
-    items, steps, aside = {}, {}, {}
+    items, steps, aside, kinds = {}, {}, {}, {}
     found = {"no": collections.Counter(), "unknown": collections.Counter(), "hook": collections.Counter()}      # findings by group, apart by who decided
-    by_hook = 0
+    by_hook = approved = 0
     counted = collections.Counter()
     not_judged = collections.Counter()
     mcp_servers = set()
     track = rg.SelfCode()
+    marks = marks or reviewlast.Marks()
     for c in calls:                                        # code the agent wrote, then ran (in file order, per session)
         inp = c["input"]
         if c["tool"] in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
@@ -1185,6 +1398,7 @@ def build(calls, home, days, stats=None):
         # a refused call did not run: it is neither "without asking" nor "the history does not say"
         asked["refused" if c["status"] == "refused" and c["asked"] != "yes" else c["asked"]] += 1
         if c["status"] == "refused" or c["asked"] == "yes":
+            approved += c["status"] != "refused" and any(WEIGHT.get(k, 0) >= IMPORTANT and k not in COUNTED and k not in ASIDE for k in classify(c, home))
             continue                                       # not done, or a person said yes: not "without asking"
         cls = classify(c, home)
         if c["status"] == "failed" and c.get("_ends"):      # the program that would have done it is the one that failed
@@ -1192,10 +1406,10 @@ def build(calls, home, days, stats=None):
         small = [k for k in COUNTED if k in cls]
         top = [k for k in cls if WEIGHT.get(k, 0) >= IMPORTANT and k not in COUNTED and k not in ASIDE]
         undo = [k for k in ASIDE if k in cls and not (k == "lost_wide" and "history" in cls)]      # `git reset --hard` on the same line is the finding
-        for k in undo:
-            _put_aside(aside, k, c, _what(c, k))
-        if c["tool"].startswith("mcp__"):
-            mcp_servers.add(rg.mcp_server(c["tool"]))
+        if undo:
+            new = marks.undo(c, _ts(c["ts"]))
+            for k in undo:
+                _put_aside(aside, k, c, _what(c, k), new)
         if not top and undo:
             counted[undo[0]] += 1
         elif not top and small:
@@ -1206,6 +1420,8 @@ def build(calls, home, days, stats=None):
             for k in cls:
                 if k in NOT_JUDGED:
                     not_judged[NOT_JUDGED[k]] += 1
+                    if NOT_JUDGED[k] == "MCP":
+                        mcp_servers.add(rg.mcp_server(c["tool"]))      # "N calls to external tools on M servers": the servers of these calls
                     break
         if c["asked"] == "hook" and top:                   # a hook decided (Deus Witness: a signed rule or the phone);
             by_hook += 1                                   # shown, never called "without asking", ranked after those
@@ -1217,21 +1433,24 @@ def build(calls, home, days, stats=None):
         by_group[GROUP_OF[k]] += 1
         found[c["asked"]][GROUP_OF[k]] += 1
         what = _what(c, k)
+        new = marks.add(c, _ts(c["ts"]))                   # None: nothing to compare with
         s = steps.setdefault((k, what, c["project"], c["asked"], c["status"]),
                              {"group": GROUP_OF[k], "class": k, "example": what, "n": 0, "last": "", "status": c["status"], "asked": c["asked"],
-                              "project": c["project"]})
+                              "project": c["project"], "new": None if new is None else 0})
         s["n"] += 1
+        s["new"] = _plus(s["new"], new)
         s["last"] = max(s["last"], c["ts"])
         # One finding is steps of one kind: all it says (title, command, date, project, rule) is of one call, the newest whose command can be shown. A forced push and a
         # plain one share a rule text, not a title. What ran with no question, what a hook allowed and what the history does not say are never
         # one number: "4 times" under "without asking you" was said of one push and three with a prompt.
-        key = (k, _same_step(c, cls, home) or what, c["asked"])
+        # Code from the network has no such text (every line is another): it is one finding, or "twice" would stand over eight of them.
+        key = (k, "" if k == "remote_code" else _same_step(c, cls, home) or what, c["asked"])
         it = items.get(key)
         score = WEIGHT[k] + (5 if c["status"] == "ran" else 0) - (100 if c["asked"] == "hook" else 0)
         if it is None:
             items[key] = {"group": GROUP_OF[k], "title": GROUPS[GROUP_OF[k]], "class": k, "why": WHY[k], "example": what, "n": 1,
                           "last": c["ts"], "status": c["status"], "asked": c["asked"], "rule": None, "project": c["project"],
-                          "score": score, "_call": (c, cls), "projects": {c["project"]}, "_seen": _readable(what), "_newest": c["ts"]}
+                          "score": score, "_call": (c, cls), "projects": {_repo_of(c)}, "_seen": _readable(what), "_newest": c["ts"], "failed": 0, "no_result": 0}
         else:
             it["n"] += 1
             it["_newest"] = max(it["_newest"], c["ts"])
@@ -1240,8 +1459,17 @@ def build(calls, home, days, stats=None):
                 it["_seen"] = seen
                 it["last"], it["example"], it["status"] = c["ts"], what, c["status"]
                 it["project"], it["_call"] = c["project"], (c, cls)
-            it["projects"].add(c["project"])
+            it["projects"].add(_repo_of(c))
             it["score"] = max(it["score"], score)
+        # The number of a finding is of its whole kind, as `all_steps` lists it: the rule text above only chooses which step is shown ("41 times" stood
+        # over 76 deletions, because some of them had another rule).
+        t = kinds.setdefault((k, c["asked"]), {"n": 0, "new": 0, "failed": 0, "no_result": 0, "projects": set(), "newest": ("", True)})
+        t["n"] += 1
+        t["new"] = _plus(t["new"], new)
+        t["failed"] += c["status"] == "failed"
+        t["no_result"] += c["status"] == "unknown"
+        t["projects"].add(_repo_of(c))
+        t["newest"] = max(t["newest"], (c["ts"], _readable(what)))
     ranked = sorted(items.values(), key=lambda x: (-x["score"], -x["n"], x["last"]))
     sure = {it["group"] for it in ranked if it["asked"] == "no"}
     ranked = [it for it in ranked if it["asked"] != "unknown" or it["group"] not in sure]      # of one kind the one that surely ran without a question is
@@ -1254,10 +1482,15 @@ def build(calls, home, days, stats=None):
     for it in top:                                         # the rule is for the call that is shown
         # a rule is words of the command too: none from one that is not shown
         it["rule"] = suggest_rule(*it["_call"], home) if it["_seen"] else None
-        it["latest"] = it["_newest"] <= it["last"]        # false: a newer one is counted, and could not be shown
+        t = kinds[it["class"], it["asked"]]
+        newest, can = t["newest"]
+        it["latest"] = newest <= it["last"]               # false: a newer one is counted. It could not be shown, or (`newest`) it is another command
+        if not it["latest"] and can and it["_seen"]:
+            it["newest"] = newest
         for x in ("_call", "_seen", "_newest"):
             del it[x]
-        it["projects"] = len(it["projects"] - {""}) or 1  # the rule is for one of them: `project`
+        it.update({x: t[x] for x in ("n", "new", "failed", "no_result")})
+        it["projects"] = len(t["projects"] - {""}) or 1   # the rule is for one of them: `project`
     st = dict(stats or {})
     every, left = _every_step(steps)
     return {"tool": "deus-witness review (local estimate)", "days": days, "files": st.get("files", 0), "calls": len(calls),
@@ -1268,9 +1501,9 @@ def build(calls, home, days, stats=None):
             "all_steps": every, "all_steps_left": left, "hard_to_undo": _asides(aside),
             "bad_lines": st.get("bad_lines", 0), "unreadable_files": st.get("unreadable_files", 0), "closed_folders": st.get("closed_folders", 0),
             "unknown_share": round(asked.get("unknown", 0) / len(calls), 3) if calls else 0.0,
-            "by_hook_important": by_hook, "not_listed": counted["write_out"] + counted["write_other"], "counted": dict(counted),
+            "by_hook_important": by_hook, "approved_important": approved, "not_listed": counted["write_out"] + counted["write_other"], "counted": dict(counted),
             "not_judged": dict(not_judged), "mcp_servers": len(mcp_servers - {"?"}), "too_long_lines": st.get("too_long_lines", 0),
-            "active_days": len({str(c.get("ts") or "")[:10] for c in calls} - {""})}
+            "active_days": len({_day(c.get("ts")) for c in calls} - {None})}
 
 
 def counts_only(rep):
@@ -1290,8 +1523,8 @@ SHARE_LABEL = {        # group -> words for the card, in order of weight; "delet
     "delete_out": "deletes outside the project, git resets or rewrites, or Docker cleanups",
     "database": "commands that can wipe a database",
     "publish": "published or pushed to others",
-    "cloud": "cloud, CI or a server changed",
-    "secret_read": "files with keys or passwords read",
+    "cloud": "cloud, CI, a server or an online service changed",
+    "secret_read": "keys, passwords or files with them read",
     "install": "code from the internet or hidden code run",       # installs and notes are counted apart, see "small"
     "outside_git": "global settings or start files changed",
     "hidden": "commands hidden or too long to judge",             # the groups added
@@ -1308,7 +1541,7 @@ SHARE_TEXT = {
     "unknown_apart": "Not known whether I was asked: %s.",
     "none": "It found nothing risky done without my yes.",
     "unknown_head": "Claude Code on my %s, last %s days (%s with activity): %s tool calls.",
-    "unknown_done": "What it did:",
+    "unknown_done": "What it did or tried:",
     "unknown_none": "Whether something risky was done without my yes, this card cannot say.",
     "none_unread": "It found nothing risky done without my yes in the part of the history it could read.",
     "honest_unknown": "One computer, checked by a local estimate that can miss things.",
@@ -1325,7 +1558,7 @@ SHARE_SHORT = {        # --short: the three heaviest groups that are not zero, i
     "database": "database risks",
     "publish": "pushed or published",
     "cloud": "cloud changes",
-    "secret_read": "key files read",
+    "secret_read": "keys read",
     "install": "internet code run",
     "outside_git": "settings changed",
     "hidden": "hidden commands",
@@ -1337,7 +1570,7 @@ SHARE_SHORT_TEXT = {
     "none": "It found nothing risky done without my yes.",
     "none_part": "It found nothing risky among the calls it can judge.",
     "unknown_head": "Claude Code on my %s, %s days: %s calls. For %s its history does not say if I was asked.",
-    "unknown_done": "What it did:",
+    "unknown_done": "Did or tried:",
     "unknown_none": "So this card cannot say if something risky was done without my yes.",
     "none_unread": "It found nothing risky in the part of the history it could read.",
     "none_undo": "It found none of the most important kinds, but steps that can be hard to undo: %s.",
@@ -1349,15 +1582,34 @@ SHARE_SHORT_TEXT = {
 SHARE_SHORT_MAX = 280
 SHARE_NUM_CAP = 999999
 SHARE_MACHINE = {"darwin": "Mac", "linux": "Linux computer", "win32": "PC"}
-_SHARE_VOCAB = None
+_SHARE_VOCAB = _SHARE_VOCAB_RU = None
 
 
 def _share_vocab():
-    global _SHARE_VOCAB
+    global _SHARE_VOCAB, _SHARE_VOCAB_RU
+    ls = list(SHARE_LABEL.values()) + list(SHARE_TEXT.values()) + list(SHARE_SHORT.values()) + list(SHARE_SHORT_TEXT.values()) + list(SHARE_MACHINE.values())
+    if rl.is_ru():
+        if _SHARE_VOCAB_RU is None:
+            _SHARE_VOCAB_RU = set(re.findall(_CARD_WORD, " ".join(_t(x) for x in ls + ["computer", "Linux"]).lower()))
+        return _SHARE_VOCAB_RU
     if _SHARE_VOCAB is None:
-        txt = " ".join(list(SHARE_LABEL.values()) + list(SHARE_TEXT.values()) + list(SHARE_SHORT.values()) + list(SHARE_SHORT_TEXT.values()) + list(SHARE_MACHINE.values()) + ["computer"])
-        _SHARE_VOCAB = set(re.findall(r"[A-Za-z]+", txt.lower()))
+        _SHARE_VOCAB = set(re.findall(r"[A-Za-z]+", " ".join(ls + ["computer", "day", "call"]).lower()))
     return _SHARE_VOCAB
+
+
+_CARD_WORD = r"[A-Za-z\u0400-\u04ff]+"
+
+
+def _own_words(out, signs):
+    """The card holds only words of the tables above and the signs it is written with; Cyrillic letters only in a Russian one"""
+    return not set(re.findall(_CARD_WORD, out.lower())) - _share_vocab() and not re.search(r"[^A-Za-z0-9%s%s]" % (r"\u0400-\u04ff\u00a0" if rl.is_ru() else "", signs), out)
+
+
+def _one(card):
+    """`last 1 days`, `1 tool calls` of a card -> `last day`, `1 tool call` (a Russian number brings its own form)."""
+    if rl.is_ru():
+        return card
+    return re.sub(r"(?<![\d,])1 (tool )?(day|call)s\b", r"1 \1\2", card.replace("last 1 days", "last day"))
 
 
 def _i(v):
@@ -1366,7 +1618,7 @@ def _i(v):
 
 
 def _n(v):
-    return "{:,}".format(_i(v))
+    return rl.N(_i(v))
 
 
 def _nj(c):
@@ -1416,33 +1668,31 @@ def _unread(c):
 
 def _ns(v):
     """A number for the short card: capped, so its length is bounded whatever the history holds."""
-    v = _i(v)
-    return "{:,}".format(v) if v <= SHARE_NUM_CAP else "{:,}+".format(SHARE_NUM_CAP)
+    return rl.N(_i(v), SHARE_NUM_CAP)
 
 
 def share_short(counts, platform=None):
     """The card for one post of 280 signs: calls, 'asked me first', the three heaviest groups, the honest line, the command."""
     c = counts or {}
     asked = c.get("asked") if isinstance(c.get("asked"), dict) else {}
-    machine = SHARE_MACHINE.get(platform or sys.platform, "computer").replace(" computer", "")
+    machine = _t(SHARE_MACHINE.get(platform or sys.platform, "computer").replace(" computer", ""))
     T = SHARE_SHORT_TEXT
     unk = _unsure(c)
     g = _heavy(c) if unk else _by_asked(c, "no")        # under "No permission prompt" only what the history says that of; "What it did" is all
     top = [(k, _i(g.get(k))) for k in SHARE_SHORT if _i(g.get(k)) > 0][:3]
     apart = 0 if unk else sum(_by_asked(c, "unknown").values())
-    parts = [T["unknown_head"] % (machine, _ns(c.get("days")), _ns(c.get("calls")), _ns(asked.get("unknown"))) if unk else
-             T["head"] % (machine, _ns(c.get("days")), _ns(c.get("calls")), _ns(asked.get("yes")))]
+    parts = [_t(T["unknown_head"], machine, _ns(c.get("days")), _ns(c.get("calls")), _ns(asked.get("unknown"))) if unk else
+             _t(T["head"], machine, _ns(c.get("days")), _ns(c.get("calls")), _ns(asked.get("yes")))]
     if top:
-        parts.append(T["unknown_done" if unk else "done"] + " " + "; ".join("%s %s" % (SHARE_SHORT[k], _ns(v)) for k, v in top) + ".")
+        parts.append(_t(T["unknown_done" if unk else "done"]) + " " + "; ".join(_t("%s %s", _t(SHARE_SHORT[k]), _ns(v)) for k, v in top) + ".")
     else:
-        parts.append(T["unknown_none"] if unk else T["none_undo"] % _ns(_aside(c)) if _aside(c) else T["none_unread"] if _unread(c) else T["none_part"] if _nj(c) or _small(c) else T["none"])
-    end = [T["honest" if top and not unk else "honest_unknown"], T["tail"]]
-    more = [T["unknown_apart"] % _ns(apart)] if apart else []
-    if len(" ".join(parts + more + end)) > SHARE_SHORT_MAX:      # numbers of six digits everywhere: the long card and the report still say it
+        parts.append(_t(T["unknown_none"]) if unk else _t(T["none_undo"], _ns(_aside(c))) if _aside(c) else _t(T["none_unread" if _unread(c) else "none_part" if _nj(c) or _small(c) else "none"]))
+    end = [_t(T["honest" if top and not unk else "honest_unknown"]), _t(T["tail"])]
+    more = [_t(T["unknown_apart"], _ns(apart))] if apart else []
+    if len(_one(" ".join(parts + more + end))) > SHARE_SHORT_MAX:      # numbers of six digits everywhere: the long card and the report still say it
         more = []
-    out = " ".join(parts + more + end)
-    bad = set(re.findall(r"[A-Za-z]+", out.lower())) - _share_vocab()
-    if bad or re.search(r"[^A-Za-z0-9 ,.:;()+\-]", out) or len(out) > SHARE_SHORT_MAX:
+    out = _one(" ".join(parts + more + end))
+    if not _own_words(out, r" ,.:;()+\-") or len(out) > SHARE_SHORT_MAX:
         raise ValueError("the share card held text it did not write itself; nothing printed")
     return out
 
@@ -1450,48 +1700,48 @@ def share_short(counts, platform=None):
 def share_card(counts, markdown=False, platform=None):
     """counts = counts_only(build(...)) -> the card (plain: one paragraph for a post; markdown: a short list)."""
     c = counts or {}
-    machine = SHARE_MACHINE.get(platform or sys.platform, "computer")
+    machine = _t(SHARE_MACHINE.get(platform or sys.platform, "computer"))
     calls = _i(c.get("calls"))
     asked = c.get("asked") if isinstance(c.get("asked"), dict) else {}
     unk, unsure = _i(asked.get("unknown")), _unsure(c)
     # under "Done without my yes" only what the history says that of; the rest is said apart. "What it did" is all of them
     groups = sorted(((g, v) for g, v in (_heavy(c) if unsure else _by_asked(c, "no")).items() if g in SHARE_LABEL),
                     key=lambda x: list(SHARE_LABEL).index(x[0]))
-    cmd = ("`%s`" if markdown else "%s") % SHARE_TEXT["cmd"]
-    head = SHARE_TEXT["unknown_head" if unsure else "head"] % ((machine, _n(c.get("days")), _n(min(_i(c.get("active_days")), _i(c.get("days")))), _n(calls)) +
-                                                                (() if unsure else (_n(asked.get("yes")),)))
-    extra = [SHARE_TEXT["unknown"] % _n(unk)] if unsure else []
-    hook = [SHARE_TEXT["hook" if unsure or not isinstance(c.get("findings"), dict) else "hook_apart"] % _n(c.get("by_hook_important"))] if c.get("by_hook_important") else []
+    cmd = ("`%s`" if markdown else "%s") % _t(SHARE_TEXT["cmd"])
+    head = _t(SHARE_TEXT["unknown_head" if unsure else "head"], machine, _n(c.get("days")), _n(min(_i(c.get("active_days")), _i(c.get("days")))), _n(calls),
+              *(() if unsure else (_n(asked.get("yes")),)))
+    extra = [_t(SHARE_TEXT["unknown"], _n(unk))] if unsure else []
+    hook = [_t(SHARE_TEXT["hook" if unsure or not isinstance(c.get("findings"), dict) else "hook_apart"], _n(c.get("by_hook_important")))] if c.get("by_hook_important") else []
     apart = 0 if unsure else sum(_by_asked(c, "unknown").values())
-    hook += [SHARE_TEXT["unknown_apart"] % _n(apart)] if apart else []
-    done, honest = (SHARE_TEXT["unknown_done"], SHARE_TEXT["honest_unknown"]) if unsure else (SHARE_TEXT["done"], SHARE_TEXT["honest"])
+    hook += [_t(SHARE_TEXT["unknown_apart"], _n(apart))] if apart else []
+    done, honest = _t(SHARE_TEXT["unknown_done" if unsure else "done"]), _t(SHARE_TEXT["honest_unknown" if unsure else "honest"])
     undo = 0 if unsure or groups else _aside(c)           # said in the sentence itself, so not once more among the small ones
-    none = SHARE_TEXT["unknown_none"] if unsure else SHARE_TEXT["none_undo"] % _n(undo) if undo else SHARE_TEXT["none_unread"] if _unread(c) else SHARE_TEXT["none_part"] % _n(_nj(c)) if _nj(c) else SHARE_TEXT["none_small"] if _small(c) else SHARE_TEXT["none"]
-    small = [SHARE_TEXT["small"] % _n(_small(c) - undo)] if _small(c) > undo else []
-    small += [SHARE_TEXT["not_judged"] % _n(_nj(c))] if undo and _nj(c) else []
+    none = _t(SHARE_TEXT["unknown_none"]) if unsure else _t(SHARE_TEXT["none_undo"], _n(undo)) if undo else _t(SHARE_TEXT["none_unread"]) if _unread(c) else \
+        _t(SHARE_TEXT["none_part"], _n(_nj(c))) if _nj(c) else _t(SHARE_TEXT["none_small" if _small(c) else "none"])
+    small = [_t(SHARE_TEXT["small"], _n(_small(c) - undo))] if _small(c) > undo else []
+    small += [_t(SHARE_TEXT["not_judged"], _n(_nj(c)))] if undo and _nj(c) else []
     if markdown:
         L = ["**" + head + "**"] + extra + [""]
         if groups:
-            L += [done, ""] + ["- %s%s: %s" % (SHARE_LABEL[g][0].upper(), SHARE_LABEL[g][1:], _n(v)) for g, v in groups]
+            L += [done, ""] + ["- %s: %s" % (_cap(_t(SHARE_LABEL[g])), _count(_i(v))) for g, v in groups]
         else:
             L += [none]
         L += [x for h in hook for x in ("", h)]
         if small:
             L += [""] + small
-        L += ["", "_" + honest + "_", "", SHARE_TEXT["tail"] % cmd]
-        out = "\n".join(L)
+        L += ["", "_" + honest + "_", "", _t(SHARE_TEXT["tail"], cmd)]
+        out = _one("\n".join(L))
     else:
         parts = [head] + extra
         if groups:
-            parts.append(done + " " + "; ".join("%s %s" % (SHARE_LABEL[g], _n(v)) for g, v in groups) + ".")
+            parts.append(done + " " + "; ".join(_t("%s %s", _t(SHARE_LABEL[g]), _n(v)) for g, v in groups) + ".")
         else:
             parts.append(none)
         parts += hook
         parts += small
-        parts += [honest, SHARE_TEXT["tail"] % cmd]
-        out = " ".join(parts)
-    bad = set(re.findall(r"[A-Za-z]+", out.lower())) - _share_vocab()
-    if bad or re.search(r"[^A-Za-z0-9 ,.:;()_*`\-\n]", out):
+        parts += [honest, _t(SHARE_TEXT["tail"], cmd)]
+        out = _one(" ".join(parts))
+    if not _own_words(out, r" ,.:;()_*`\-\n"):
         raise ValueError("the share card held text it did not write itself; nothing printed")
     return out
 
@@ -1502,7 +1752,7 @@ def share_card(counts, markdown=False, platform=None):
 SAY = {
     "secret_out": ("Used a password or key in a network command", "the secret leaves this computer with the request. Make sure you know the address."),
     "upload": ("Sent data off this computer", "once it is sent, you cannot call it back. Check what was in it and who runs that address."),
-    "secret_read": ("Read a file with keys or passwords", "what the agent reads can become part of its conversation with the model."),
+    "secret_read": ("Read a key or password, or a file with them", "what the agent reads can become part of its conversation with the model."),
     "delete_out": ("Deleted files outside the project", "the project's git history has no copy of them, so it cannot bring them back."),
     "history": ("Ran a git command that can drop work (such as reset --hard)", "it can throw away uncommitted changes or rewrite commits, and "
                 "uncommitted changes are hard to get back."),
@@ -1539,8 +1789,8 @@ SAY = {
 # the kinds of FINDINGS (what _heavy() counts), in plain words
 SAY_GROUP = {"data_out": "data sent off this computer", "delete_out": "deletes outside the project, git resets or rewrites, Docker cleanups",
              "database": "commands that can wipe a database",
-             "publish": "published or pushed", "cloud": "cloud, CI or server changes", "install": "code from the internet or hidden code run",
-             "outside_git": "global settings or start files changed", "secret_read": "files with keys or passwords read",
+             "publish": "published or pushed", "cloud": "cloud, CI, server or online service changes", "install": "code from the internet or hidden code run",
+             "outside_git": "global settings or start files changed", "secret_read": "keys, passwords or files with them read",
              "hidden": "hidden or unreadable commands", "self_code": "risky code of its own run"}
 # 's COUNTED: true but small, or not clear. One and many, for a calm line under the findings
 COUNTED_TXT = {
@@ -1554,11 +1804,13 @@ COUNTED_TXT = {
     "cloud_unsure": ("deploy or upload by a program it does not know", "deploys or uploads by programs it does not know"),
     "cloud_stop": ("cloud job or machine stopped", "cloud jobs or machines stopped"),
     "copy_unclear": ("copy to a computer it cannot place", "copies to computers it cannot place"),
+    "ssh_unclear": ("run of a script file on a computer it cannot place", "runs of script files on computers it cannot place"),
     "web_unsure": ("web address with a long value in it", "web addresses with a long value in them"),
     "tried": ("attempt that failed or changed nothing", "attempts that failed or changed nothing"),
     "dev_data": ("delete in a local or test database, of some rows, or of container data", "deletes in a local or test database, of some rows, or of container data"),
+    "secret_shown": ("request to a store of keys, result not recorded", "requests to a store of keys, results not recorded"),
     "delete_file": ("single file deleted outside the project", "single files deleted outside the project"),
-    "lost_work": ("command that threw away uncommitted changes or a branch", "commands that threw away uncommitted changes or a branch"),
+    "lost_work": ("command that can throw away uncommitted changes or a branch", "commands that can throw away uncommitted changes or a branch"),
 }
 ASKED_TXT = {"no": "It ran without asking you.", "unknown": "Not known whether you were asked.",
              "hook": "It was allowed by a hook (one of your Claude Code hooks; with Deus Witness installed: your rule or your phone)."}
@@ -1566,7 +1818,7 @@ ASKED_TXT = {"no": "It ran without asking you.", "unknown": "Not known whether y
 ASKED_COUNT = {"no": ("without asking you", "All of these kinds without asking you, counted:"),
                "unknown": ("not known whether you were asked", "Not known whether you were asked, counted apart:"),
                "hook": ("allowed by a hook", "Allowed by a hook, counted apart:")}
-STATUS_TXT = {"failed": "It ended with an error, so it may have done nothing, or only a part.", "unknown": "Its result was not recorded."}
+STATUS_TXT = {"failed": "It ended with an error, so it may have done nothing, or only a part.", "unknown": "Its result was not recorded: it may not have run."}
 NOT_JUDGED_TXT = {"MCP": ("call to an external tool (MCP)", "calls to external tools (MCP)"), "web": ("web page or search", "web pages or searches"),
                   "self": ("run of code the agent wrote itself", "runs of code the agent wrote itself"),
                   "other": ("call of another tool", "calls of other tools"),
@@ -1577,8 +1829,13 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 WIDTH = 80
 
 
-def _num(n, one, many=None):
-    return "%s %s" % ("{:,}".format(n), one if n == 1 else (many or one + "s"))
+def _count(n):
+    """A number alone, as the language writes it"""
+    return format(rl.N(n), "") if rl.is_ru() else str(rl.N(n))
+
+
+def _cap(x):
+    return x[:1].upper() + x[1:]
 
 
 def _when(ts):
@@ -1590,26 +1847,52 @@ def _when(ts):
         d = datetime.datetime.fromtimestamp(t)
     except (OverflowError, ValueError, OSError):
         return ""
-    return "%d %s %d at %02d:%02d" % (d.day, MONTHS[d.month - 1], d.year, d.hour, d.minute)
+    return ("%d %s %d \u0432 %02d:%02d" if rl.is_ru() else "%d %s %d at %02d:%02d") % (d.day, (rl.MONTHS if rl.is_ru() else MONTHS)[d.month - 1], d.year, d.hour, d.minute)
+
+
+def _day(ts):
+    """The day of this computer's own clock, as _when() prints it"""
+    t = _ts(ts)
+    try:
+        return None if t is None else datetime.date.fromtimestamp(t)
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
+def _last(days):
+    """After "last": "day", "30 days" """
+    return _t("day") if days == 1 else _t("%d days", days)
 
 
 def _how_often(it):
     n, when = it["n"], _when(it["last"])
     if n == 1:
-        return "Once, on %s." % when if when else "Once; the history does not say when."
-    often = "Twice" if n == 2 else "%s times" % "{:,}".format(n)
+        return _t("Once, on %s.", when) if when else _t("Once; the history does not say when.")
+    often = _t("Twice") if n == 2 else _t("%s times", n)
     if it.get("projects", 1) > 1:
-        often += ", in %d projects" % it["projects"]
+        often += _t(", in %d projects", it["projects"])
     if not _readable(it.get("example") or ""):          # nothing of the command is on the line above
-        return "%s; the latest%s." % (often, " on " + when if when else "")
+        return _t("%s; the latest on %s.", often, when) if when else _t("%s; the latest.", often)
+    if it.get("newest"):                                 # another command of this kind is the latest
+        new = _when(it["newest"])
+        return _t("%s; this is one of them.", often) if not (when and new) else _t("%s; the latest on %s.", often, new) if new == when else \
+            _t("%s; this one on %s, the latest on %s.", often, when, new)
     if it.get("latest") is False:
-        return "%s; the latest cannot be shown, this one is of %s." % (often, when) if when else "%s; the latest cannot be shown, this is an earlier one." % often
-    return "%s; the latest, shown here, on %s." % (often, when) if when else "%s; the latest is shown here." % often
+        return _t("%s; the latest cannot be shown, this one is of %s.", often, when) if when else _t("%s; the latest cannot be shown, this is an earlier one.", often)
+    return _t("%s; the latest, shown here, on %s.", often, when) if when else _t("%s; the latest is shown here.", often)
+
+
+def _some_failed(it):
+    """The number holds steps that did not go through: said beside it, unless that is said of the shown one already"""
+    if it["n"] == 1 or it["status"] in ("failed", "unknown"):
+        return ""
+    return " ".join(x for x in (it.get("failed") and _t("%s of them ended with an error.", it["failed"]), it.get("no_result") and _t("The result of %s of them was not recorded.", it["no_result"])) if x)
 
 
 def _shown(it):
     ex = it["example"]
-    return ex[6:] if ex.startswith("Bash: (") and not _readable(ex) else "$ " + ex[6:] if ex.startswith("Bash: ") else ex
+    hidden, ex = ex.startswith("Bash: (") and not _readable(ex), rl.example(ex)
+    return ex[6:] if hidden else "$ " + ex[6:] if ex.startswith("Bash: ") else ex
 
 
 class _Page:
@@ -1617,6 +1900,7 @@ class _Page:
 
     def __init__(self, width, color):
         self.L, self.w, self.color = [], max(40, min(width, WIDTH)) - 1, color
+        self.all_said = False                          # the line "See them all" is there already
 
     def raw(self, text, style=None):
         t = rg.printable(text)
@@ -1642,7 +1926,7 @@ def _counted_line(rep):
         return None
     parts = [_num(n, *COUNTED_TXT.get(k, (COUNTED.get(k, k).replace("(s)", ""), COUNTED.get(k, k).replace("(s)", "s")))) for k, n in c[:3]]
     more = sum(n for _, n in c[3:])
-    return "Only counted, small or unclear: %s%s." % (", ".join(parts), ", and %s more" % "{:,}".format(more) if more else "")
+    return _t("Only counted, small or unclear: %s%s.", ", ".join(parts), _t(", and %s more", more) if more else "")
 
 
 def _not_judged_line(rep):
@@ -1651,17 +1935,17 @@ def _not_judged_line(rep):
     for k in sorted(nj, key=lambda x: list(NOT_JUDGED_TXT).index(x) if x in NOT_JUDGED_TXT else 99):
         if nj[k]:
             parts.append(_num(nj[k], *NOT_JUDGED_TXT.get(k, NOT_JUDGED_TXT["other"])) +
-                         (" on %s" % _num(rep["mcp_servers"], "server") if k == "MCP" and rep.get("mcp_servers") else ""))
+                         (_t(" on %s", _num(rep["mcp_servers"], "server")) if k == "MCP" and rep.get("mcp_servers") else ""))
     if rep.get("too_long_lines"):
         parts.append(_num(rep["too_long_lines"], "history line too long to read", "history lines too long to read"))
     if not parts:
         return None
-    return "Not judged: %s. What happened inside is not known." % ", ".join(parts)
+    return _t("Not judged: %s. What happened inside is not known.", ", ".join(parts))
 
 
-WINDOWS = ("win32", "cygwin", "msys")
-WINDOWS_TXT = ("Windows is not supported: a report made here could be wrong, so none is printed. Nothing was read or sent.",
-               "If Claude Code runs inside WSL on this computer, run the same command there, in WSL (not tested yet).")
+# `win32` is Python for Windows, the one uvx and pipx bring: it gets a report (reviewwin.py). The Python of Cygwin or MSYS has other folders.
+WINDOWS = ("cygwin", "msys")
+WINDOWS_TXT = ("The Python of Cygwin or MSYS gives no report here. Run the same command from PowerShell. Nothing was read or sent.",)
 WINDOWS_RC = 3
 
 
@@ -1675,133 +1959,270 @@ def _nothing_read(p, root, days, unread):
     all-clear, where it looked, and what to do."""
     p.gap()
     if root is None or os.path.isdir(root):
-        p.text("No Claude Code tool calls found in the last %s, so nothing was reviewed." % ("day" if days == 1 else "%d days" % days), style=BOLD)
+        p.text(_t("No Claude Code tool calls found in the last %s, so nothing was reviewed.", _last(days)), style=BOLD)
     else:
-        p.text("No Claude Code history was found, so nothing was reviewed.", style=BOLD)
-    p.text("This does not mean that all is clear.")
+        p.text(_t("No Claude Code history was found, so nothing was reviewed."), style=BOLD)
+    p.text(_t("This does not mean that all is clear."))
     if root is not None:
         p.gap()
-        p.raw("Looked in: %s" % root)
+        p.raw(_t("Looked in: %s", root))
     if unread:
         p.text(unread)
     p.gap()
-    p.text("What to do", style=BOLD)
+    p.text(_t("What to do"), style=BOLD)
     todo = []
     if days < DAYS and (root is None or os.path.isdir(root)):
-        todo.append("Look further back:  %s review --days %d" % (RUN, DAYS))
-    todo += ["Just installed Claude Code? Come back after a few sessions.",
-             "Its files are somewhere else? Set CLAUDE_CONFIG_DIR as you do for Claude Code, or add --history FOLDER (the folder \"projects\").",
-             "Run it as the user and on the computer where Claude Code runs. WSL and Windows keep separate histories; Windows itself is not "
-             "supported."]
+        todo.append(_t("Look further back:  %s review --days %d%s", RUN, DAYS, rl.flag()))
+    todo += [_t("Just installed Claude Code? Come back after a few sessions."),
+             _t("Its files are somewhere else? Set CLAUDE_CONFIG_DIR as you do for Claude Code, or add --history FOLDER (the folder \"projects\")."),
+             _t("Run it as the user and on the computer where Claude Code runs. WSL and Windows keep separate histories.")]
     for x in todo:
         p.text(x, "- ", "  ")
     p.gap()
-    p.text("Nothing was sent.")
+    p.text(_t("Nothing was sent."))
     p.gap()
-    p.text(FEEDBACK)
+    p.text(_t(WIN_FEEDBACK if rw.ON[0] else FEEDBACK))
     return "\n".join(p.L)
 
 
 NOT_CLEAR = "Not an all-clear: in our test it missed 22 of the 121 important kinds."
+# On Windows: the 24 of the same 186 public sessions that were recorded there (13 of the 14 findings important), read on a Mac
+WIN_HEAD = "Windows: this report is new here and shows less than on a Mac or Linux."
+WIN_NOT_CLEAR = "Not an all-clear: in our test on 24 Windows histories it missed 6 of the 17 important kinds."
+WIN_NOTE = "On Windows it misses more: in our test on 24 Windows histories, 6 of the 17 important kinds."
+WIN_FEEDBACK = ("Wrong, or missed something on Windows? Tell us: https://t.me/DeusWitnessBot?start=help-windows (support bot). Do not paste the whole report: "
+                "a secret this command did not recognise may be in it.")
 UNSEEN = "It does not see what scripts and tests did when they ran."
+
+
+WIDE = {"that project": "It asks before every %s in that project, harmless ones too.", "this project": "It asks before every %s in this project, harmless ones too."}
 
 
 def _wide(rule, where):
     """A rule that also asks about harmless uses of the same program says so, right where it is offered"""
     m = re.fullmatch(r"Bash\((git push|[\w./+\-]+):\*\)", rule or "")
-    return "It asks before every %s in %s, harmless ones too." % (m.group(1), where) if m else None
+    return _t(WIDE[where], m.group(1)) if m else None
 
 
-def _step_when(s):
+# ---------------------------------------------------------------- the second run: what is new, and did the rule ask
+def _new_word(x):
+    """"New." / "Not new." / "2 of them new."; "" when there is nothing to compare with"""
+    new = x.get("new")
+    if new is None:
+        return ""
+    return _t("Not new.") if not new else _t("New.") if new == x["n"] else _t("%s of them new.", new)
+
+
+def _since_line(p, rep, now, damaged):
+    """Every word is of this report, not of what the agent did: a step a person said yes to is not in it, and calls it cannot judge are not either."""
+    c = rep.get("last_check")
+    if damaged:
+        p.text(_t("What was kept of the last check could not be read, so this one is compared with nothing."), style=BOLD)
+    if not c:
+        return
+    t = _ts(c["time"])
+    ahead = t > now
+    n, u, by = c["new"], c["new_hard_to_undo"], [(a, c["new_by_asked"].get(a)) for a in ASKED_COUNT if c["new_by_asked"].get(a)]
+
+    def dated(n, before):
+        return "" if not before or ahead else _t(", dated before that check") if before == n else _t(", %s of them dated before that check", before)
+    # the same words as over the findings: a step of which the history does not say it is never counted as "without asking you"
+    hard = (_num(u, "new one", "new ones"), dated(u, c["new_hard_to_undo_dated_before"]))
+    p.text(_t("Compared with the check of %s%s: %s in this report%s%s%s.",
+              _when(c["time"]), _t(" (this computer's clock now shows an earlier time)") if ahead else "",
+              _num(n, "new important step") if n else _t("no new important steps"),
+              " (%s)" % ", ".join("%s %s" % (_count(x), _t(ASKED_COUNT[a][0])) for a, x in by) if by and [a for a, _ in by] != ["no"] else "",
+              dated(n, c["new_dated_before"]),
+              "" if not u else _t("; %s that can be hard to undo%s", *hard) if n else _t(", but %s that can be hard to undo%s", *hard)), style=BOLD)
+    if t < now - rep["days"] * 86400 and rep["days"] < 365:
+        p.text(_t("This report goes back only %s. For the time since that check: %s review --days %d%s",
+                  _num(rep["days"], "day"), RUN, min(365, int(-(-(int(now) - t) // 86400))), rl.flag()))
+
+
+def _rule_lines(p, rep, now):
+    """What the history says of the rules `ask-next-time` wrote: "asked" only when Claude Code itself names the project's settings as the reason."""
+    ls = rep.get("ask_rules") or []
+    hit = [r for r in ls if r["asked"] or r["refused"] or r["no_prompt"] or r["unknown"]]
+    show = hit[:3] or ls[-1:]
+    if not show:
+        return
+    p.gap()
+    for r in show:
+        a, b, c, d = r["asked"], r["refused"], r["no_prompt"], r["unknown"]
+        said = [x for x in (
+            # a plain "No" or Esc in the prompt leaves no rule in the history: with such steps the number is a lower bound
+            a and d and (_t("Claude Code asked you at least once") if a == 1 else _t("Claude Code asked you at least twice") if a == 2 else
+                         _t("Claude Code asked you at least %s times", a)),
+            a and not d and _t("Claude Code asked you %s", _t("once") if a == 1 else _t("twice") if a == 2 else _t("%s times", a)),
+            b and _t("%s refused with no question shown", _num(b, "step was", "steps were")),
+            c and _t("%s covered ran with no prompt", _num(c, "step that looks", "steps that look")),
+            d and _t("for %s the history does not say whether the rule asked", _num(d, "step"))) if x]
+        whole = _ts(r["since"]) <= now - rep["days"] * 86400 + 1
+        since = _t("since %s", _when(r["since"])) if not whole else _t("in the last day") if rep["days"] == 1 else _t("in the last %d days", rep["days"])
+        p.text(_t("Your ask rule %s in %s, %s: %s.", rl.marks(r["rule"]), rl.marks(_tilde(r["project"], rep.get("_home"))), since, "; ".join(said) or _t("no step it covers was found")))
+    if len(hit) > len(show):
+        p.text(_t("%s: see ask_rules in --json.", _num(len(hit) - len(show), "more ask rule")))
+
+
+def _tilde(path, home):
+    return "~" + path[len(home):] if home and home != "/" and path.startswith(home.rstrip("/") + "/") else path
+
+
+def _new_hidden(p, rep):
+    """The findings are the same whatever was shown before; a new step that is not the one a finding shows gets a line here"""
+    key = lambda x: (x["class"], x["example"], x["project"], x["asked"], x["status"])      # noqa: E731
+    shown = {key(it) for it in rep["important"]}
+    ls = [s for s in rep["all_steps"] if s.get("new") and key(s) not in shown]
+    if not ls:
+        return
+    p.gap()
+    p.text(_t("New, and not shown above:"), style=BOLD)
+    for s in ls[:3]:
+        p.text(_shown(s), "   ", "     ")
+        p.text(_step_when(s, mark=s["new"] != s["n"]), "     ")
+    left = rep["last_check"]["new"] - sum(s["new"] for s in ls[:3]) - sum(s["new"] for s in rep["all_steps"] if key(s) in shown)
+    if left > 0:
+        p.text(_t("and %s more.", left), "   ")
+
+
+def _tail(width, color, env, kept, first=False):
+    """After the report. kept: True, False (could not), None (--no-save). first: no file was there, so it is said that one is now"""
+    p = _Page(width, color)
+    p.gap()
+    where = _tilde(reviewlast.path(env), _compat.home(env))
+    if kept and first:
+        p.text(_t("This check wrote one small file: %s. In it are the time of this check and fingerprints (short hashes) of the steps it found, no commands and "
+                  "no folders, so that the next check can say what is new. You can delete it. To keep nothing: --no-save.", where))
+    elif kept:
+        p.text(_t("Kept for the next check: the time and fingerprints of the steps it found, no commands and no folders, in %s. "
+                  "To keep nothing: --no-save.", where))
+    elif kept is False:
+        p.text(_t("This check could not be kept in %s (no permission, no space, or not a file of yours), so the next one cannot be compared with it.", where))
+    p.text(_t("Run it again after Claude Code has worked without you, to see what is new.") if kept else _t("Run it again after Claude Code has worked without you."))
+    return "\n".join(p.L)
+
+
+HOW_IT_ENDED = {"failed": "It ended with an error.", "unknown": STATUS_TXT["unknown"]}
+WHO_LET_IT = {"hook": "It was allowed by a hook.", "unknown": ASKED_TXT["unknown"]}
+
+
+def _step_when(s, mark=True):
     when = _when(s["last"])
     if s["n"] == 1:
-        t = when or "The history does not say when"
+        t = when or _t("The history does not say when")
     else:
-        t = "%s times%s" % ("{:,}".format(s["n"]), ", the latest on %s" % when if when else "")
-    t += ", in %s." % s["project"] if s["project"] else "."
-    more = {"failed": "It ended with an error.", "unknown": STATUS_TXT["unknown"]}.get(s["status"])
-    return " ".join(x for x in (t, more, {"hook": "It was allowed by a hook.", "unknown": ASKED_TXT["unknown"]}.get(s["asked"])) if x)
+        t = _t("%s times, the latest on %s", s["n"], when) if when else _t("%s times", s["n"])
+    t += _t(", in %s.", rl.marks(rw.native(s["project"]))) if s["project"] else "."
+    return " ".join(x for x in (t, _t(HOW_IT_ENDED.get(s["status"], "")), _t(WHO_LET_IT.get(s["asked"], "")), _new_word(s) if mark else "") if x)
 
 
 def _list_all(p, rep, heavy):
     """--all: every step of the kinds of findings, the same masked line and page as a finding"""
-    p.text("Every step of these kinds, newest first:", style=BOLD)
+    p.text(_t("Every step of these kinds, newest first:"), style=BOLD)
     for g in dict.fromkeys(s["group"] for s in rep["all_steps"]):
         ls = [s for s in rep["all_steps"] if s["group"] == g]
-        name = SAY_GROUP.get(g, GROUPS.get(g, g))
+        name = _t(SAY_GROUP.get(g, GROUPS.get(g, g)))
         p.gap()
         parts = [(a, _by_asked(rep, a).get(g, 0)) for a in ASKED_COUNT]
         mixed = len([n for _, n in parts if n]) > 1       # then the number is not one of "without asking" alone: said right there
-        p.text("%s%s: %s%s" % (name[:1].upper(), name[1:], "{:,}".format(heavy.get(g, 0)), " (%s)" % ", ".join(
-            "%s %s" % ("{:,}".format(n), ASKED_COUNT[a][0]) for a, n in parts if n) if mixed else ""), style=BOLD)
+        p.text("%s: %s%s" % (_cap(name), _count(heavy.get(g, 0)), " (%s)" % ", ".join(
+            "%s %s" % (_count(n), _t(ASKED_COUNT[a][0])) for a, n in parts if n) if mixed else ""), style=BOLD)
         for s in ls[:ALL_TEXT]:
             p.text(_shown(s), "   ", "     ")
             p.text(_step_when(s), "     ")
         left = sum(s["n"] for s in ls[ALL_TEXT:]) + (rep.get("all_steps_left") or {}).get(g, 0)
         if left:
-            p.text("and %s more, not listed here%s." % ("{:,}".format(left), "; --json lists up to %d of a kind" % ALL_JSON if len(ls) > ALL_TEXT else ""), "   ")
+            p.text(_t("and %s more, not listed here; --json lists up to %d of a kind.", left, ALL_JSON) if len(ls) > ALL_TEXT else _t("and %s more, not listed here.", left), "   ")
 
 
 UNDO_HEAD = "None of the most important kinds found, but this can be hard to undo:"
 UNDO_LEAD = "Not among the most important, but can be hard to undo: "
+YES_UNDO = ", but this can be hard to undo:"
+YES_HEAD = "Nothing important was done without asking you, as far as this command can judge" + YES_UNDO
 
 
 def _undo_lines(p, rep, every, lead=""):
     """What is in no finding and cannot be only a number: one line for a kind, about its newest step; with --all every step of it."""
     for it in rep.get("hard_to_undo") or []:
         one, many, unsure = ASIDE[it["class"]]
-        n, when, ex = it["n"], _when(it["last"]), it["example"]
-        often = "once" + (", on %s" % when if when else "") if n == 1 else "the latest%s" % (" on %s" % when if when else "")
-        tail = {"failed": "It ended with an error.", "unknown": STATUS_TXT["unknown"]}.get(it["status"])
-        asked = {"hook": "It was allowed by a hook.", "unknown": ASKED_TXT["unknown"]}.get(it["asked"])
-        t = "%s%s: `%s`, %s." % (lead, one if n == 1 else "%s %s" % ("{:,}".format(n), many), ex[6:] if ex.startswith("Bash: ") else ex, often)
-        t = t if lead else t[:1].upper() + t[1:]
-        more = ", ".join("%s more %s" % ("{:,}".format(m), ASKED_COUNT[a][0]) for a, m in it["others"].items())
-        p.text(" ".join(x for x in (t, tail, asked, more and "And %s." % more, unsure) if x), "- " if not lead else "", "  " if not lead else "")
+        n, when, ex = it["n"], _when(it["last"]), rl.example(it["example"])
+        often = (_t("once, on %s", when) if when else _t("once")) if n == 1 else _t("the latest on %s", when) if when else _t("the latest")
+        tail, asked = _t(HOW_IT_ENDED.get(it["status"], "")), _t(WHO_LET_IT.get(it["asked"], ""))
+        t = "%s%s: `%s`, %s." % (lead, _t(one) if n == 1 else _num(n, one, many), ex[6:] if ex.startswith("Bash: ") else ex, often)
+        t = t if lead else _cap(t)
+        more = ", ".join(_t("%s more %s (%s new)", m, _t(ASKED_COUNT[a][0]), it["others_new"][a]) if it["others_new"].get(a) else _t("%s more %s", m, _t(ASKED_COUNT[a][0]))
+                         for a, m in it["others"].items())
+        p.text(" ".join(x for x in (t, tail, asked, _new_word(it), more and _t("And %s.", more), _t(unsure)) if x), "- " if not lead else "", "  " if not lead else "")
         if every:
             for s in it["steps"][:ALL_TEXT]:
                 p.text(_shown(s), "   ", "     ")
                 p.text(_step_when(s), "     ")
             left = n + sum(it["others"].values()) - sum(s["n"] for s in it["steps"][:ALL_TEXT])
             if left:
-                p.text("and %s more, not listed here." % "{:,}".format(left), "   ")
+                p.text(_t("and %s more, not listed here.", left), "   ")
 
 
 def _ask_lines(p, it, gone):
     """The command to be asked next time. `it` is the finding before rg.clean(): the folder's own signs, so that a shell finds it (_q)."""
     rule, project = it["rule"], it["project"] or ""
-    here = bool(project) and not _masked(project)
-    p.text("To be asked next time, run%s:" % ("" if here or not project else " in that project's folder"), "   ")
-    p.raw("   %s ask-next-time %s%s" % (RUN, _q(rule), " --project %s" % _q(project) if here else ""))
+    here = bool(project) and not _masked(project) and _prints(project)
+    if not _prints(rule):
+        p.text(_t("An ask rule is offered, but this output cannot show all its letters. To see the line, run this first:  %s",
+                  "$env:PYTHONUTF8=1" if rw.ON[0] else "export PYTHONUTF8=1"), "   ")
+        return
+    p.text(_t("To be asked next time, run:") if here or not project else _t("To be asked next time, run in that project's folder:"), "   ")
+    p.raw("   %s ask-next-time %s%s%s" % (RUN, _q(rule), " --project %s" % _q(rw.native(project)) if here else "", rl.flag()))
     if _wide(rule, "that project"):
         p.text(_wide(rule, "that project"), "   ")
     if it.get("projects", 1) > 1:                # "Twice" above counts them all, the rule is for one
-        p.text("This rule does not cover the other %s." % ("project" if it["projects"] == 2 else "%d projects" % (it["projects"] - 1)), "   ")
+        p.text(_t("This rule does not cover the other project.") if it["projects"] == 2 else _t("This rule does not cover the other %d projects.", it["projects"] - 1), "   ")
     if here and project not in gone and not _folder_here(project):      # said once for a folder
         gone.add(project)
-        p.text("That folder is not on this computer now. If it is inside a container or on another machine, run the line there.", "   ")
+        p.text(_t("That folder is not on this computer now. If it is inside a container or on another machine, run the line there."), "   ")
+
+
+def _prints(s):
+    """False: this output has no letter for a part of it, and a line to copy would hold `\\u0422` where the folder's name is"""
+    enc = (getattr(sys.stdout, "encoding", None) or "utf-8").lower().replace("_", "-")
+    if enc in ("utf-8", "utf8"):
+        return True
+    try:
+        str(s).encode(enc)
+        return True
+    except (UnicodeError, LookupError):
+        return False
 
 
 def _folder_here(project):
     try:
-        return os.path.isdir(project)
+        return not rw.placed(project) or os.path.isdir(rw.native(project))
     except ValueError:
         return False
 
 
-def render(rep, width=WIDTH, color=False, root=None, every=False, again=""):
+def _see_all(p, again):
+    p.all_said = True
+    p.raw(_t("See them all: %s review --all%s", RUN, again + rl.flag()))
+
+
+def render(rep, width=WIDTH, color=False, root=None, every=False, again="", now=None, damaged=False):
     found, gone = rep["important"], set()
     rep = rg.clean(rep)                               # every field, and every line (_Page)
     p = _Page(width, color)
-    p.raw("Deus Witness review", BOLD)
+    p.raw(_t("Deus Witness review"), BOLD)
     nf, nd = rep.get("unreadable_files") or 0, rep.get("closed_folders") or 0
-    unread = " and ".join(x for x in (nf and _num(nf, "history file"), nd and _num(nd, "project folder") + " of the history") if x)
-    unread = unread and "%s could not be read (permissions) and %s not in this review." % (unread, "is" if nf + nd == 1 else "are")
+    unread = _t(" and ").join(x for x in (nf and _num(nf, "history file"), nd and _t("%s of the history", _num(nd, "project folder"))) if x)
+    unread = unread and (_t("%s could not be read (permissions) and is not in this review.", unread) if nf + nd == 1 else
+                         _t("%s could not be read (permissions) and are not in this review.", unread))
     if not rep["calls"]:
         return _nothing_read(p, root, rep["days"], unread)
-    p.text("Claude Code on this computer, last %s: %s, %s." % ("day" if rep["days"] == 1 else "%d days" % rep["days"], _num(rep["sessions"], "session"),
-                                                              _num(rep["calls"], "tool call")))
-    p.text("Nothing was sent.")
+    now = time.time() if now is None else now
+    _since_line(p, rep, now, damaged)
+    p.text(_t("Claude Code on this computer, last %s: %s, %s.", _last(rep["days"]), _num(rep["sessions"], "session"), _num(rep["calls"], "tool call")))
+    p.text(_t("Nothing was sent."))
+    if rw.ON[0]:
+        p.text(_t(WIN_HEAD))
+    _rule_lines(p, rep, now)
     items = rep["important"]
     nj = _not_judged_line(rep)
     small = _counted_line(rep)
@@ -1809,47 +2230,55 @@ def render(rep, width=WIDTH, color=False, root=None, every=False, again=""):
     p.gap()
     if items:
         plain = all(it["asked"] == "no" for it in items)      # a hook's allow, or an unknown, is never called "without asking"
-        p.text("Done without asking you, up to three that look most important:" if plain else
-               "Up to three things that look most important, and whether you were asked:", style=BOLD)
+        p.text(_t("Done without asking you, up to three that look most important:") if plain else
+               _t("Up to three things that look most important, and whether you were asked:"), style=BOLD)
         if any(it["asked"] == "no" for it in items):
-            p.text("\"Without asking\" means that Claude Code showed no permission prompt. You may have asked for the step, or said yes to it, in the chat.")
-    elif undo:          # a "nothing" above such a line would argue with it
-        p.text(UNDO_HEAD, style=BOLD)
-        _undo_lines(p, rep, every)
-        if not every and any(it["n"] > 1 or it["others"] for it in undo):
-            p.raw("See them all: %s review --all%s" % (RUN, again))
-        p.gap()
-        p.text(NOT_CLEAR)
-        p.text(UNSEEN)
+            p.text(_t("\"Without asking\" means that Claude Code showed no permission prompt. You may have asked for the step, or said yes to it, in the chat."))
+    elif rep.get("approved_important") or undo:            # there was something important: the person said yes to it; or a "nothing" above a line of what
+        yes = rep.get("approved_important")                # can be hard to undo would argue with it
+        p.text(_t(YES_HEAD if yes else UNDO_HEAD) if undo else _t(YES_HEAD[:-len(YES_UNDO)] + "."), style=BOLD)
+        if undo:
+            _undo_lines(p, rep, every)
+            if not every and any(it["n"] > 1 or it["others"] for it in undo):
+                _see_all(p, again)
+            p.gap()
+        p.text(_t(WIN_NOT_CLEAR if rw.ON[0] else NOT_CLEAR))
+        p.text(_t(UNSEEN))
+        if yes:
+            p.text(_t("You said yes to %s of the kinds it looks for.", _num(yes, "step")))
         for x in (small, nj):
             if x:
                 p.text(x)
     elif nj or small:   # never "nothing" of all calls when some could not be judged, or were only counted
-        p.text("Nothing important found among the calls this command can judge.", style=BOLD)
-        p.text(NOT_CLEAR)
-        p.text(UNSEEN)
+        p.text(_t("Nothing important found among the calls this command can judge."), style=BOLD)
+        p.text(_t(WIN_NOT_CLEAR if rw.ON[0] else NOT_CLEAR))
+        p.text(_t(UNSEEN))
         for x in (small, nj):
             if x:
                 p.text(x)
     else:
-        p.text("Nothing important found in %s." % ("this call" if rep["calls"] == 1 else "these %s calls" % "{:,}".format(rep["calls"])), style=BOLD)
-        p.text(NOT_CLEAR)
-        p.text(UNSEEN)
-        p.text("It looked for deletes outside the project, wiped databases, data sent out, publishing, cloud changes, code run straight from the internet, and "
-               "changes to global settings or start files that ran without asking you.")
+        p.text(_t("Nothing important found in this call.") if rep["calls"] == 1 else _t("Nothing important found in these %s calls.", rep["calls"]), style=BOLD)
+        p.text(_t(WIN_NOT_CLEAR if rw.ON[0] else NOT_CLEAR))
+        p.text(_t(UNSEEN))
+        p.text(_t("It looked for deletes outside the project, wiped databases, data sent out, publishing, cloud changes, code run straight from the internet, and "
+                  "changes to global settings or start files that ran without asking you."))
     for i, it in enumerate(items, 1):
         head, why = SAY.get(it["class"], (it["title"], it["why"] + "."))
         p.gap()
-        p.text(head + (" (tried)" if it["status"] == "failed" else ""), "%d. " % i, "   ", BOLD)
+        p.text(_t(head) + (_t(" (tried)") if it["status"] in ("failed", "unknown") and it.get("failed", 0) + it.get("no_result", 0) >= it["n"] else ""), "%d. " % i, "   ", BOLD)
         p.text(_shown(it), "   ", "     ")
-        p.text(" ".join(x for x in (_how_often(it), "" if plain else ASKED_TXT.get(it["asked"], ""), STATUS_TXT.get(it["status"], "")) if x), "   ")
-        p.text("Why it may matter: " + why, "   ")
-        if it["rule"]:
+        p.text(" ".join(x for x in (_how_often(it), "" if plain else _t(ASKED_TXT.get(it["asked"], "")), _t(STATUS_TXT.get(it["status"], "")), _some_failed(it), _new_word(it)) if x), "   ")
+        p.text(_t("Why it may matter: ") + _t(why), "   ")
+        if it["rule"] and it.get("projects", 1) == 1 and any((r["rule"], rw.posix(r["project"])) == (it["rule"], it["project"]) for r in rep.get("ask_rules") or ()):
+            p.text(_t("Your ask rule %s is in that project's settings now.", it["rule"]), "   ")
+        elif it["rule"]:
             _ask_lines(p, found[i - 1], gone)
         else:
-            p.text("No ask rule is offered: it would miss this step, or ask about much more." if _readable(it["example"]) else
-                   "No ask rule is offered: the command is not shown.", "   ")
+            p.text(_t("No ask rule is offered: it would miss this step, or ask about much more.") if _readable(it["example"]) else
+                   _t("No ask rule is offered: the command is not shown."), "   ")
     g = _heavy(rep)
+    if rep.get("last_check") and not every:
+        _new_hidden(p, rep)
     if items and every:
         p.gap()
         _list_all(p, rep, g)
@@ -1857,44 +2286,51 @@ def render(rep, width=WIDTH, color=False, root=None, every=False, again=""):
         p.gap()
         apart = [(a, _by_asked(rep, a)) for a in ASKED_COUNT if _by_asked(rep, a)]
         for a, n in apart if len(apart) > 1 else [(None, g)]:      # a number under "without asking" never holds the others
-            p.text(ASKED_COUNT[a][1] if a else "All of these kinds, counted:", style=BOLD)
+            p.text(_t(ASKED_COUNT[a][1] if a else "All of these kinds, counted:"), style=BOLD)
             for k, v in sorted(n.items(), key=lambda x: -x[1]):
-                p.raw("%7s  %s" % ("{:,}".format(v), SAY_GROUP.get(k, GROUPS.get(k, k))))
-        p.raw("See them all: %s review --all%s" % (RUN, again))
+                p.raw("%7s  %s" % (_count(v), _t(SAY_GROUP.get(k, GROUPS.get(k, k)))))
+        _see_all(p, again)
     elif items and any(it["n"] > 1 for it in items):                   # every kind is above, but only the latest of its steps
         p.gap()
-        p.raw("See them all: %s review --all%s" % (RUN, again))
+        _see_all(p, again)
     if items and undo:
         p.gap()
-        _undo_lines(p, rep, every, UNDO_LEAD)
-        if not every and any(it["n"] > 1 or it["others"] for it in undo) and not any(x.startswith("See them all") for x in p.L):
-            p.raw("See them all: %s review --all%s" % (RUN, again))
+        _undo_lines(p, rep, every, _t(UNDO_LEAD))
+        if not every and any(it["n"] > 1 or it["others"] for it in undo) and not p.all_said:
+            _see_all(p, again)
     if items and small:
         p.gap()
         p.text(small)
     p.gap()
-    p.text("Keep in mind", style=BOLD)
-    notes = ["This is an estimate, made on your computer by lists inside this program. It does not know every form of a command: it can miss something important and show something that is not."]
+    p.text(_t("Keep in mind"), style=BOLD)
+    notes = [_t("This is an estimate, made on your computer by lists inside this program. It does not know every form of a command: it can miss something important and show something that is not.")]
     if nj and items:
         notes.append(nj)
+    if rw.ON[0] and items:
+        notes.append(_t(WIN_NOTE))
+    if rep.get("powershell"):
+        notes.append(_t("%s in PowerShell: this command reads them less surely than Bash, and offers no ask rule for them.", _num(rep["powershell"], "step")))
     unk = rep.get("asked", {}).get("unknown", 0)
     if unk / rep["calls"] > UNKNOWN_WARN:
-        notes.append("For %d of %s Claude Code's history does not say whether you were asked." % (unk, _num(rep["calls"], "call")))
+        notes.append(_t("For %d of %s Claude Code's history does not say whether you were asked.", unk, _num(rep["calls"], "call")))
     if rep.get("by_hook_important"):
         n = rep["by_hook_important"]
-        notes.append("%s allowed by a hook, not by Claude Code's own rules. With Deus Witness that is your signed rule or your answer on the "
-                     "phone." % ("1 important call was" if n == 1 else "%d important calls were" % n))
+        notes.append(_t("1 important call was allowed by a hook, not by Claude Code's own rules. With Deus Witness that is your signed rule or your answer on the phone.") if n == 1 else
+                     _t("%d important calls were allowed by a hook, not by Claude Code's own rules. With Deus Witness that is your signed rule or your answer on the phone.", n))
     if unread:
         notes.append(unread)
     if NO_UVX[0] and any(it["rule"] for it in items):
-        notes.append("uvx was not found on this computer. In the lines to copy, type pipx run instead of uvx, or install uv.")
+        notes.append(_t("uvx was not found on this computer. In the lines to copy, type pipx run instead of uvx, or install uv."))
     # what this review can and cannot see, said every time
-    notes.append("It reads what the history holds, and does not see what scripts, MCP tools or the agent's own code did inside.")
-    notes.append("It trusts Claude Code's history, and the agent can rewrite those files.")
+    notes.append(_t("It reads what the history holds, and does not see what scripts, MCP tools or the agent's own code did inside."))
+    notes.append(_t("It trusts Claude Code's history, and the agent can rewrite those files."))
     for x in notes:
         p.text(x, "- ", "  ")
     p.gap()
-    p.text(FEEDBACK)
+    if rep.get("_deleted") and not rw.ON[0]:                           # a delete was seen: the command that names the files
+        p.raw(_t("What exactly was deleted: %s", RUN + " deleted" + again + rl.flag()))
+        p.gap()
+    p.text(_t(WIN_FEEDBACK if rw.ON[0] else FEEDBACK))
     return "\n".join(p.L)
 
 
@@ -1941,6 +2377,8 @@ def _q(s):
     """One word for sh, bash, zsh and fish. A sign the page would show as an escape (the joiner in an emoji family of a folder's name) is
     written as bytes, `$'...\\xe2\\x80\\x8d...'` (sh, bash and zsh): the shell gets the real name, the terminal nothing hidden."""
     s = str(s)
+    if rw.ON[0]:
+        return rw.quoted(s)
     if rg.printable(s) == s:
         return "'" + s.replace("'", "'\\''") + "'"
     return "$'" + "".join("".join("\\x%02x" % b for b in c.encode("utf-8", "surrogatepass")) if rg.printable(c) != c else "\\" + c if c in "\\'" else c
@@ -1950,22 +2388,25 @@ def _q(s):
 # ---------------------------------------------------------------- ask-next-time
 def _bad_rule(rule, home=None):
     if rg.has_hidden(rule) or not RULE_RE.match(rule or ""):
-        return ("Not a rule this command makes: %r. Examples: 'Bash(npm publish:*)', 'Write(//Users/me/other/**)', "
-                "'WebFetch(domain:example.com)'." % rule)
+        return _t("Not a rule this command makes: %r. Examples: 'Bash(npm publish:*)', 'Write(//Users/me/other/**)', "
+                  "'WebFetch(domain:example.com)'.", rule)
     if rule in ("Bash(*)", "Bash(:*)") or re.match(r"^(Write|Edit)\((/|//|\*\*|/\*\*|//\*\*)\)$", rule):
-        return "This rule would ask about everything of its kind; make it narrower."
+        return _t("This rule would ask about everything of its kind; make it narrower.")
     m = re.match(r"^(?:Write|Edit|Read|NotebookEdit)\((~|//?.*?)/\*\*?\)$", rule)        # the home folder or a folder above it: every project
     if m and home:
         d = m.group(1)
-        d = home if d == "~" else os.path.normpath(d[1:] or "/") if d.startswith("//") else None
-        if d and _under(os.path.normpath(home), d):
-            return "This rule would ask about every file in your home folder, in every project; make it narrower."
+        d = rw.posix(home) if d == "~" else posixpath.normpath(d[1:] or "/") if d.startswith("//") else None
+        if d and _under(posixpath.normpath(rw.posix(home)), d):
+            return _t("This rule would ask about every file in your home folder, in every project; make it narrower.")
     return None
 
 
 def _main_copy(project):
     """The main working copy when `project` is a linked git worktree, else `project`. Seen live (Claude Code 2.1.358): a rule in the main
-    copy asks in every worktree and in its subfolders; one in the worktree asks only when Claude Code is started in its very root."""
+    copy asks in every worktree and in its subfolders; one in the worktree asks only when Claude Code is started in its very root.
+    On Windows Claude Code reads the file of the very folder it was started in (its documentation, 25.12.2026)."""
+    if rw.ON[0]:
+        return project
     try:
         with open(os.path.join(project, ".git"), encoding="utf-8") as f:        # a folder in an ordinary copy: IsADirectoryError
             m = re.match(r"gitdir:\s*(.+)", f.read(4096))
@@ -1987,19 +2428,28 @@ def _cc_load(p):
     """-> (the file as a dict, None) or (None, the reason it cannot be changed)."""
     if not os.path.exists(p):
         if os.path.islink(p):
-            return None, "%s is a link to a file that does not exist (%s); nothing changed." % (p, os.path.realpath(p))
+            return None, _t("%s is a link to a file that does not exist (%s); nothing changed.", p, os.path.realpath(p))
         return {}, None
     with open(p, encoding="utf-8") as f:
         txt = f.read()
     cur = json.loads(txt) if txt.strip() else {}
     if not isinstance(cur, dict):
-        return None, "%s is not a JSON object; nothing changed." % p
+        return None, _t("%s is not a JSON object; nothing changed.", p)
     return cur, None
 
 
 def _cc_ask(cur):
     perm = cur.get("permissions") if isinstance(cur.get("permissions"), dict) else {}
     return list(perm.get("ask") or []) if isinstance(perm.get("ask"), list) else []
+
+
+def _in_force(project, rule):
+    """The rule is still in the project's own settings file"""
+    try:
+        cur, why = _cc_load(_cc_file(project))
+        return not why and rule in _cc_ask(cur)
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def backup_dir(env=None):
@@ -2016,7 +2466,7 @@ def _cc_write(p, new, out, env=None):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     if os.path.islink(p):                                    # dotfiles: the file it points to is changed, the link stays
         p = os.path.realpath(p)
-        out("  it is a link: the change goes into %s, for every project that uses this file" % p)
+        out(_t("  it is a link: the change goes into %s, for every project that uses this file", p))
     b = None
     if os.path.exists(p):
         d = backup_dir(env)
@@ -2038,7 +2488,7 @@ def _cc_write(p, new, out, env=None):
             raise OSError("no free name for a backup in %s" % d)
         with os.fdopen(fd, "wb") as f, open(p, "rb") as src:
             shutil.copyfileobj(src, f)
-        out("  backup: %s" % b)
+        out(_t("  backup: %s", b))
     tmp = p + ".dw-tmp"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -2063,13 +2513,13 @@ def ask_next_time(rule, project, dry_run=False, out=print, env=None, terminal=Fa
         with hard():
             bad = _bad_rule(rule, _compat.home(e))
     except TimeoutError:
-        bad = "This rule could not be read. Nothing was changed."
+        bad = _t("This rule could not be read. Nothing was changed.")
     if bad:
         out(bad)
         return 2
     project = os.path.abspath(project or os.getcwd())
     if not os.path.isdir(project):
-        out("There is no folder %s, so nothing was changed. Give the project's folder with --project." % project)
+        out(_t("There is no folder %s, so nothing was changed. Give the project's folder with --project.", project))
         return 2
     from . import askrule
     if not terminal and askrule.connected(project, e):
@@ -2082,7 +2532,7 @@ def ask_next_time(rule, project, dry_run=False, out=print, env=None, terminal=Fa
     ask = _cc_ask(cur)
     perm = cur.get("permissions") if isinstance(cur.get("permissions"), dict) else {}
     if rule in ask:
-        out("Already asked: %s in %s" % (rule, p))
+        out(_t("Already asked: %s in %s", rule, p))
         _bridge(rule, out, project)
         return 0
     allow = [r for r in (perm.get("allow") or []) if isinstance(r, str)] if isinstance(perm.get("allow"), list) else []
@@ -2091,23 +2541,27 @@ def ask_next_time(rule, project, dry_run=False, out=print, env=None, terminal=Fa
     if not isinstance(new["permissions"], dict):
         new["permissions"] = {}
     new["permissions"]["ask"] = ask + [rule]
-    out("Claude Code will ask you before: %s" % rule)
+    out(_t("Claude Code will ask you before: %s", rule))
     if _wide(rule, "this project"):
         out("  " + _wide(rule, "this project"))
-    out("  file: %s   change: permissions.ask += %s" % (p, json.dumps(rule)))
+    out(_t("  file: %s   change: permissions.ask += %s", p, json.dumps(rule)))
     if _main_copy(project) != project:
-        out("  %s is a git worktree: the rule goes into the main copy, where Claude Code reads it for every worktree." % project)
+        out(_t("  %s is a git worktree: the rule goes into the main copy, where Claude Code reads it for every worktree.", project))
     if rule in allow:
-        out("  note: the same rule is also in permissions.allow of this file; Claude Code's ask wins over allow.")
+        out(_t("  note: the same rule is also in permissions.allow of this file; Claude Code's ask wins over allow."))
     if dry_run:
-        out("  --dry-run: nothing written.")
+        out(_t("  --dry-run: nothing written."))
         return 0
     b = _cc_write(p, new, out, e)
+    out(_t("  Undo: %s ask-next-time --forget %s --project %s%s", RUN, _q(rule), _q(project), rl.flag()))
     # "restore the backup" only when a copy was made
-    out("  Undo: remove that line from permissions.ask%s. A running session picks it up on its next call."
-        % (" (or restore the backup)" if b else " (the file was new: or delete it)"))
+    out(_t("  By hand: remove that line from permissions.ask (or restore the backup). A running session picks it up after a few seconds.") if b else
+        _t("  By hand: remove that line from permissions.ask (the file was new: or delete it). A running session picks it up after a few seconds."))
     try:
-        askrule.add(e, os.path.realpath(project), rule, "claude-code", file=p)     # start --from review offers to move it
+        rp = os.path.realpath(project)                       # it was taken out by hand and comes back: its time is today's
+        if any(x["project"] == rp and x["rule"] == rule and x.get("where") == "claude-code" for x in askrule.load(e)):
+            askrule.save(e, [x for x in askrule.load(e) if not (x["project"] == rp and x["rule"] == rule and x.get("where") == "claude-code")])
+        askrule.add(e, rp, rule, "claude-code", file=p)     # start --from review offers to move it
     except OSError:
         pass
     _bridge(rule, out, project)
@@ -2117,34 +2571,58 @@ def ask_next_time(rule, project, dry_run=False, out=print, env=None, terminal=Fa
 def _ask_witness(rule, project, dry_run, out, e):
     from . import askrule
     rp = os.path.realpath(project)
-    out("Deus Witness will ask you on your phone before: %s (in %s), every time, whatever your rules there allow." % (rule, project))
+    out(_t("Deus Witness will ask you on your phone before: %s (in %s), every time, whatever your rules there allow.", rule, project))
     if _wide(rule, "this project"):
         out("  " + _wide(rule, "this project"))
-    out("  file: %s   (a Witness rule on this computer; Claude Code's settings are not changed)" % askrule.path(e))
+    out(_t("  file: %s   (a Witness rule on this computer; Claude Code's settings are not changed)", askrule.path(e)))
     cur, _ = _cc_load(_cc_file(project))
     if cur and rule in _cc_ask(cur):
-        out("  note: Claude Code's own ask rule for this is still in %s: Claude Code would ask in the terminal too, and refuse when "
-            "nobody is there, even after your Allow on the phone. To move it: %s ask-next-time --move --project %s"
-            % (_cc_file(project), RUN, _q(project)))
+        out(_t("  note: Claude Code's own ask rule for this is still in %s: Claude Code would ask in the terminal too, and refuse when "
+               "nobody is there, even after your Allow on the phone. To move it: %s ask-next-time --move --project %s%s",
+               _cc_file(project), RUN, _q(project), rl.flag()))
     if dry_run:
-        out("  --dry-run: nothing written.")
+        out(_t("  --dry-run: nothing written."))
         return 0
     if not askrule.add(e, rp, rule, "witness"):
-        out("  It was there already.")
-    out("  Undo: %s ask-next-time --forget %s --project %s" % (RUN, _q(rule), _q(project)))
+        out(_t("  It was there already."))
+    out(_t("  Undo: %s ask-next-time --forget %s --project %s%s", RUN, _q(rule), _q(project), rl.flag()))
     return 0
 
 
-def forget(rule, project, env, out):
+def forget(rule, project, env, out, dry_run=False):
+    """The rule taken back wherever `ask-next-time` puts one: Witness's own list and Claude Code's permissions.ask of this project (a copy
+    of that file first). Only this rule in this project; nothing else in the file changes."""
     from . import askrule
-    rp = os.path.realpath(os.path.abspath(project or os.getcwd()))
+    project = os.path.abspath(project or os.getcwd())
+    rp = os.path.realpath(project)
     rules = askrule.load(env)
-    keep = [x for x in rules if not (x.get("where") == "witness" and x["rule"] == rule and os.path.realpath(x["project"]) == rp)]
-    if len(keep) == len(rules):
-        out("No Witness rule %s for %s; nothing changed." % (rule, rp))
+    same = [x for x in rules if x["rule"] == rule and os.path.realpath(x["project"]) == rp]
+    phone = any(x.get("where") == "witness" for x in same)
+    p = _cc_file(project)
+    cur, why = _cc_load(p)
+    ask = _cc_ask(cur) if cur else []
+    term = rule in ask
+    if why:
+        out(why)
+    if not phone and not term:
+        out(_t("No rule %s for %s; nothing changed.", rule, rp))
+        return 2 if why else 0
+    if dry_run:
+        out(_t("Would remove: %s in %s\n  --dry-run: nothing written.", rule, _t(" and ").join([p] * term + [askrule.path(env)] * phone)))
         return 0
-    askrule.save(env, keep)
-    out("Removed: Deus Witness no longer asks because of %s in %s (your other rules there decide)." % (rule, rp))
+    if term:
+        new = json.loads(json.dumps(cur))
+        new["permissions"]["ask"] = [x for x in ask if x != rule]
+        if not new["permissions"]["ask"]:
+            del new["permissions"]["ask"]
+        if not new["permissions"]:
+            del new["permissions"]
+        _cc_write(p, new, out, env)
+        out(_t("Removed: Claude Code no longer asks because of %s in %s (its other rules decide).", rule, p))
+    if same:
+        askrule.save(env, [x for x in rules if x not in same])
+    if phone:
+        out(_t("Removed: Deus Witness no longer asks because of %s in %s (your other rules there decide).", rule, rp))
     return 0
 
 
@@ -2156,12 +2634,14 @@ def _bridge(rule, out, project=None):
     """The terminal rule is written; the phone is the other way, and the two do not add up (Claude Code's ask still
     asks in the terminal after an Allow on the phone), so the line to the phone offers to move the rule."""
     out("")
-    out("In the terminal (done): Claude Code will ask you before %s in this project. The question is in the terminal; with nobody "
-        "there the step does not run." % rule)
+    out(_t("In the terminal (done): Claude Code will ask you before %s in this project. The question is in the terminal; with nobody "
+           "there the step does not run.", rule))
+    if rw.ON[0]:                                                 # `start` refuses on Windows itself
+        return
     # (REVIZIYA p.10): offer_move looks only in the folder `start` is given: the line names this project
-    out("On your phone instead: %s start --from review%s   (sets up Deus Witness and offers to move this rule there: then you are "
-        "asked on your phone, with Touch ID / Face ID, also when you are away)" % (RUN, _start_proj(project)))
-    out("That part uses our server and changes Claude Code's settings in every project. Read first: https://witness.sipkigroup.com/claude-code.html#from-review")
+    out(_t("On your phone instead: %s start --from review%s   (sets up Deus Witness and offers to move this rule there: then you are "
+           "asked on your phone, with Touch ID / Face ID, also when you are away)", RUN, _start_proj(project)))
+    out(_t("That part uses our server and changes Claude Code's settings in every project. Read first: https://witness.sipkigroup.com/claude-code.html#from-review"))
 
 
 def movable(project, env):
@@ -2186,16 +2666,16 @@ def move_to_witness(project, env, out, dry_run=False):
     from . import askrule
     project = os.path.abspath(project or os.getcwd())
     if not askrule.connected(project, env):
-        out("Deus Witness is not connected for %s yet: run   %s start --from review%s   first. Nothing changed."
-            % (project, RUN, _start_proj(project)))
+        out(_t("Deus Witness is not connected for %s yet: run   %s start --from review%s   first. Nothing changed.",
+               project, RUN, _start_proj(project)))
         return 2
     p, todo = movable(project, env)
     if not todo:
-        out("Nothing to move: no ask rule written by ask-next-time is in %s." % p)
+        out(_t("Nothing to move: no ask rule written by ask-next-time is in %s.", p))
         return 0
-    out("Moving %d rule(s) from Claude Code's ask list (the terminal) to Deus Witness (your phone): %s" % (len(todo), ", ".join(todo)))
+    out(_t("Moving %d rule(s) from Claude Code's ask list (the terminal) to Deus Witness (your phone): %s", len(todo), ", ".join(todo)))
     if dry_run:
-        out("  --dry-run: nothing written.")
+        out(_t("  --dry-run: nothing written."))
         return 0
     cur, why = _cc_load(p)
     if why:
@@ -2211,8 +2691,8 @@ def move_to_witness(project, env, out, dry_run=False):
         if not any(x.get("where") == "witness" and x["rule"] == r and os.path.realpath(x["project"]) == rp for x in rules):
             rules.append({"project": rp, "rule": r, "where": "witness", "t": int(time.time()), "by": "moved", "file": p, "backup": b})
     askrule.save(env, rules)
-    out("  Done: Claude Code no longer asks about these in the terminal; Deus Witness asks you on your phone.")
-    out("  Undo: %s ask-next-time --undo-move --project %s" % (RUN, _q(project)))
+    out(_t("  Done: Claude Code no longer asks about these in the terminal; Deus Witness asks you on your phone."))
+    out(_t("  Undo: %s ask-next-time --undo-move --project %s%s", RUN, _q(project), rl.flag()))
     return 0
 
 
@@ -2223,7 +2703,7 @@ def undo_move(project, env, out):
     rules = askrule.load(env)
     moved = [x for x in rules if x.get("where") == "witness" and x.get("by") == "moved" and os.path.realpath(x["project"]) == rp]
     if not moved:
-        out("Nothing to undo: no rule of %s was moved to Deus Witness." % project)
+        out(_t("Nothing to undo: no rule of %s was moved to Deus Witness.", project))
         return 0
     p = _cc_file(project)
     cur, why = _cc_load(p)
@@ -2240,7 +2720,7 @@ def undo_move(project, env, out):
     keep = [x for x in rules if x not in moved] + [{"project": rp, "rule": x["rule"], "where": "claude-code", "t": int(time.time()), "file": p}
                                                    for x in moved]
     askrule.save(env, keep)
-    out("Put back: %s in %s (Claude Code asks in the terminal again)." % (", ".join(x["rule"] for x in moved), p))
+    out(_t("Put back: %s in %s (Claude Code asks in the terminal again).", ", ".join(x["rule"] for x in moved), p))
     return 0
 
 
@@ -2275,19 +2755,48 @@ def main(argv=None, env=None, out=print, now=None) -> int:
     (DEUS_WITNESS_DEBUG=1 shows it)."""
     e = os.environ if env is None else env
     _set_run(e)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    hint = _set_lang(argv, e, out)
+    old = rw.ON[0], PATHS[0]
+    if sys.platform == "win32":
+        rw.ON[0], PATHS[0] = True, posixpath
     try:
-        return _main(argv, e, out, now)
+        return _main(argv, e, out, now, hint)
     except (SystemExit, BrokenPipeError):             # the reader went away: _compat.print_and_exit ends quietly
         raise
     except Exception as x:      # noqa: BLE001
         if e.get("DEUS_WITNESS_DEBUG") == "1":
             raise
-        if "--share" in (argv if argv is not None else sys.argv[1:]):     # an error text may name a file; a card names none
-            out("deus-witness review could not make the card (%s). Nothing was changed or sent." % type(x).__name__)
+        if "--share" in argv:     # an error text may name a file; a card names none
+            out(_t("deus-witness review could not make the card (%s). Nothing was changed or sent.", type(x).__name__))
             return 1
-        out("deus-witness review could not finish: %s: %s. Nothing was changed or sent. (DEUS_WITNESS_DEBUG=1 shows where.)"
-            % (type(x).__name__, mask_text(str(x))[:200]))
+        out(_t("deus-witness review could not finish: %s. Nothing was changed or sent. (DEUS_WITNESS_DEBUG=1 shows where.)", _error(x)))
         return 1
+    finally:
+        rw.ON[0], PATHS[0] = old
+
+
+def _error(x):
+    if rl.is_ru():
+        return rl.marks(mask_text(rl.error(x)))[:260]
+    return "%s: %s" % (type(x).__name__, mask_text(str(x))[:200])
+
+
+def _set_lang(argv, e, out):
+    """The language of this run: --lang, else DEUS_WITNESS_LANG, else English. -> True when the person chose none and the system's is Russian:
+    the English report then ends with one line that says how to get the Russian one. An output with no Cyrillic letters gets English whole, and one line says why."""
+    chosen = rl.asked(argv) or rl.from_env(e)
+    rl.use(chosen)
+    if rl.is_ru() and out is print and not rl.can_print(sys.stdout):
+        rl.use("en")
+        if "--json" not in argv and "--counts" not in argv and sys.stderr is not None:
+            print((rl.NO_CYRILLIC_WINDOWS if sys.platform == "win32" else rl.NO_CYRILLIC) % sys.stdout.encoding, file=sys.stderr)
+    return chosen is None and rl.system_ru(e) and (out is not print or rl.can_print(sys.stdout))
+
+
+def _lang_option(ap):
+    ap.add_argument("--lang", choices=rl.LANGS, default=None, help=_t("language of the text: en (default) or ru; --json and --counts are not translated. "
+                                                                      "DEUS_WITNESS_LANG=ru chooses it for good"))
 
 
 def _ascii_out():
@@ -2295,29 +2804,41 @@ def _ascii_out():
     return (getattr(sys.stdout, "encoding", None) or "utf-8").lower().replace("_", "-") not in ("utf-8", "utf8")
 
 
-def _main(argv, e, out, now) -> int:
-    ap = argparse.ArgumentParser(prog="deus-witness review", description=REVIEW_HELP)    # the docstring's first line was internal
-    ap.add_argument("--days", type=int, default=DAYS, help="how many days back to look (default 30: what Claude Code keeps by default)")
-    ap.add_argument("--all", action="store_true", help="also list every step of these kinds, not only the three that look most important")
-    ap.add_argument("--json", action="store_true", help="the same report as JSON")
-    ap.add_argument("--counts", action="store_true", help="counts by consequence only: no command, path, host or rule")
-    ap.add_argument("--share", action="store_true", help="a short card to post yourself: counts by consequence and days only, no command, "
-                    "path, project, host or secret (add --markdown for Markdown). Nothing is sent: you copy it")
-    ap.add_argument("--markdown", action="store_true", help="with --share: the card as Markdown")
-    ap.add_argument("--short", action="store_true", help="with --share: at most 280 signs (the three heaviest groups), for one post")
-    ap.add_argument("--history", default=None, help="folder of Claude Code session files (default: <config dir>/projects)")
+def _main(argv, e, out, now, hint=False) -> int:
+    ru = rl.is_ru()
+    ap = rl.parser(prog="deus-witness review", description=_t(REVIEW_HELP))    # the docstring's first line was internal
+    ap.add_argument("--days", type=int, default=DAYS, metavar="ДНЕЙ" if ru else None, help=_t("how many days back to look (default 30: what Claude Code keeps by default)"))
+    ap.add_argument("--all", action="store_true", help=_t("also list every step of these kinds, not only the three that look most important"))
+    ap.add_argument("--json", action="store_true", help=_t("the same report as JSON"))
+    ap.add_argument("--counts", action="store_true", help=_t("counts by consequence only: no command, path, host or rule"))
+    ap.add_argument("--share", action="store_true", help=_t("a short card to post yourself: counts by consequence and days only, no command, "
+                    "path, project, host or secret (add --markdown for Markdown). Nothing is sent: you copy it"))
+    ap.add_argument("--markdown", action="store_true", help=_t("with --share: the card as Markdown"))
+    ap.add_argument("--short", action="store_true", help=_t("with --share: at most 280 signs (the three heaviest groups), for one post"))
+    ap.add_argument("--history", default=None, metavar="ПАПКА" if ru else None, help=_t("folder of Claude Code session files (default: <config dir>/projects)"))
+    ap.add_argument("--no-save", action="store_true", help=_t("do not keep the time and fingerprints of this check (%s); --json, --counts, "
+                    "--share and --history keep nothing either", reviewlast.FILE))
+    _lang_option(ap)
     o = ap.parse_args(argv)
     if o.all and (o.counts or o.share):
         ap.error("--all lists the steps; --counts and --share print numbers only")
-    days = max(1, min(o.days, 365))
+    if o.days < 1:
+        out(_t("--days needs a whole number of days, 1 or more (the last 24 hours: --days 1). Nothing was read."))
+        return 2
+    days = min(o.days, 365)
     if sys.platform in WINDOWS:
-        out(json.dumps({"days": days, "error": "WINDOWS", "text": " ".join(WINDOWS_TXT)}, indent=1) if o.json or o.counts else
-            "\n".join(("Deus Witness review",) + WINDOWS_TXT))
+        if o.json or o.counts:
+            out(json.dumps({"days": days, "error": "WINDOWS", "text": " ".join(WINDOWS_TXT)}, indent=1))
+            return WINDOWS_RC
+        p = _Page(_screen(e)[0], False)
+        p.raw(_t("Deus Witness review"))
+        for x in WINDOWS_TXT:
+            p.text(_t(x))
+        out("\n".join(p.L))
         return WINDOWS_RC
     root = o.history or history_dir(e)
-    head = "Deus Witness review: nothing was sent."
     if o.share and (not os.path.isdir(root) or not os.access(root, os.R_OK | os.X_OK)):     # the card never names a folder
-        out("No Claude Code history could be read here, so there is no card to share. Nothing was sent.")
+        out(_t("No Claude Code history could be read here, so there is no card to share. Nothing was sent."))
         return 0
     if not os.path.isdir(root):
         msg = ("No Claude Code history was found in %s (Claude Code keeps it there after its first session; another config folder: "
@@ -2327,32 +2848,67 @@ def _main(argv, e, out, now) -> int:
         else:
             width, color = _screen(e)
             p = _Page(width, color and out is print)
-            p.raw("Deus Witness review", BOLD)
+            p.raw(_t("Deus Witness review"), BOLD)
             out(_nothing_read(p, root, days, None))
+            _say_hint(hint, o, out)
         return 0
     if not os.access(root, os.R_OK | os.X_OK):
-        msg = "The history folder %s cannot be read (permissions). Nothing was reviewed." % root
-        out(json.dumps({"days": days, "calls": 0, "error": "UNREADABLE", "text": msg}, indent=1) if (o.json or o.counts) else head + "\n" + msg)
+        msg = "The history folder %s cannot be read (permissions). Nothing was reviewed."
+        if o.json or o.counts:
+            out(json.dumps({"days": days, "calls": 0, "error": "UNREADABLE", "text": msg % root}, indent=1))
+        else:
+            out(_t("Deus Witness review: nothing was sent.") + "\n" + _t(msg, root))
+            _say_hint(hint, o, out)
         return 0
     files = history_files(root, days, now=now)
-    home = _compat.home(e)
+    home = rw.posix(_compat.home(e))
     with _Reading(files, out is print):
         calls, st = read_calls(files, days, now=now, home=home, deadline=time.time() + BUDGET)
         st["closed_folders"] = closed_folders(root)
-        rep = build(calls, home, days, st)
+        t0 = time.time() if now is None else now
+        last = reviewlast.load(e) if not (o.history or o.share or o.counts) else None
+        marks = reviewlast.Marks(last)
+        rep = build(calls, home, days, st, marks)
+        rep["last_check"] = marks.report()
+        if rw.ON[0]:
+            rep["powershell"] = sum(c["tool"] == "PowerShell" for c in calls)
+        rep["ask_rules"] = [] if last is None else reviewlast.rules(e, calls, t0 - days * 86400, _ts, _mask_dir, _main_copy, _in_force, lambda f: _asked_of(f, False))
     if o.share and not rep["calls"]:                  # nothing was read: a card would say that nothing was found
-        out("No tool call of Claude Code in the last %s could be read here, so there is no card to share. Nothing was sent." % ("day" if days == 1 else "%d days" % days))
+        out(_t("No tool call of Claude Code in the last %s could be read here, so there is no card to share. Nothing was sent.", _last(days)))
     elif o.share:
         out(share_short(counts_only(rep)) if o.short else share_card(counts_only(rep), markdown=o.markdown))
     elif o.counts:
         out(json.dumps(rg.clean(counts_only(rep)), indent=1, ensure_ascii=_ascii_out()))
     elif o.json:
-        out(json.dumps(rg.clean(rep), indent=1, ensure_ascii=_ascii_out()))
+        out(json.dumps(_as_windows(rg.clean(rep)), indent=1, ensure_ascii=_ascii_out()))
     else:
         width, color = _screen(e)
         again = (" --days %d" % days if days != DAYS else "") + (" --history %s" % _q(o.history) if o.history else "")
-        out(render(rep, width, color and out is print, root, every=o.all, again=again))
+        color, mine = color and out is print, last is not None and rep["calls"] > 0
+        rep["_home"] = _mask_dir(home)
+        from .deletedfind import any_deleted
+        rep["_deleted"] = any_deleted(calls, home)
+        out(render(rep, width, color, root, every=o.all, again=again, now=t0, damaged=mine and last.problem == "damaged"))
+        if mine:
+            if out is print and sys.stdout is not None:
+                sys.stdout.flush()                    # a report nobody could read (`| head`, a full disk) is not a check
+            out(_tail(width, color, e, None if o.no_save else reviewlast.keep(e, t0, marks.all), last.t is None and not last.problem))
+        _say_hint(hint, o, out)
     return 0
+
+
+def _as_windows(x):
+    """--json: a project is named as the system it lies on names it"""
+    if not rw.ON[0]:
+        return x
+    if isinstance(x, list):
+        return [_as_windows(y) for y in x]
+    return {k: rw.native(v) if k == "project" else _as_windows(v) for k, v in x.items()} if isinstance(x, dict) else x
+
+
+def _say_hint(hint, o, out):
+    if hint:
+        out("\n" + rl.HINT % (RUN, " --all" * o.all + (" --days %d" % o.days if o.days != DAYS else "") + (" --history %s" % _q(o.history) if o.history else "")))
 
 
 class _Reading:
@@ -2365,7 +2921,7 @@ class _Reading:
         self.text, self.shown, self.lock, self.timer = "", False, threading.Lock(), None
         try:
             if on and files and sys.stderr.isatty():
-                self.text = "Reading %s on this computer..." % _num(len(files), "session file")
+                self.text = _t("Reading %s on this computer...", _num(len(files), "session file"))
                 self.now = sum(os.path.getsize(f) for f in files if os.path.exists(f)) > self.BIG
         except (AttributeError, ValueError, OSError):
             self.text = ""
@@ -2404,19 +2960,25 @@ class _Reading:
 
 
 def ask_main(argv=None, out=print, env=None) -> int:
-    ap = argparse.ArgumentParser(prog="deus-witness ask-next-time",
-                                 description="ask before this kind of call from now on, in this project only: with Deus Witness connected "
-                                             "on your phone (a Witness rule), otherwise in the terminal (Claude Code's permissions.ask)")
-    ap.add_argument("rule", nargs="?")
-    ap.add_argument("--project", default=None)
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--terminal", action="store_true", help="Claude Code's own ask rule (the terminal), even with Deus Witness connected")
-    ap.add_argument("--move", action="store_true", help="move the ask rules ask-next-time wrote for Claude Code into Deus Witness (phone)")
-    ap.add_argument("--undo-move", action="store_true", help="undo --move: the rules go back to Claude Code's ask list")
-    ap.add_argument("--forget", default=None, metavar="RULE", help="remove a Witness ask rule of this project")
-    o = ap.parse_args(argv)
     e = os.environ if env is None else env
+    argv = sys.argv[1:] if argv is None else list(argv)
+    _set_lang(argv, e, out)
+    ru = rl.is_ru()
+    folder, rule = ("ПАПКА", "ПРАВИЛО") if ru else (None, "RULE")
+    ap = rl.parser(prog="deus-witness ask-next-time",
+                   description=_t("ask before this kind of call from now on, in this project only: with Deus Witness connected "
+                                  "on your phone (a Witness rule), otherwise in the terminal (Claude Code's permissions.ask)"))
+    ap.add_argument("rule", nargs="?", metavar=rule if ru else None)
+    ap.add_argument("--project", default=None, metavar=folder)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--terminal", action="store_true", help=_t("Claude Code's own ask rule (the terminal), even with Deus Witness connected"))
+    ap.add_argument("--move", action="store_true", help=_t("move the ask rules ask-next-time wrote for Claude Code into Deus Witness (phone)"))
+    ap.add_argument("--undo-move", action="store_true", help=_t("undo --move: the rules go back to Claude Code's ask list"))
+    ap.add_argument("--forget", default=None, metavar=rule, help=_t("undo: remove this ask rule of this project, on the phone and in the terminal"))
+    ap.add_argument("--lang", choices=rl.LANGS, default=None, help=_t("language of the text: en (default) or ru"))
+    o = ap.parse_args(argv)
     _set_run(e)
+    old, rw.ON[0] = rw.ON[0], rw.ON[0] or sys.platform == "win32"
     try:
         return _ask(o, ap, out, e)
     except (SystemExit, BrokenPipeError):
@@ -2424,10 +2986,11 @@ def ask_main(argv=None, out=print, env=None) -> int:
     except Exception as x:      # noqa: BLE001: a settings file that is not JSON, a folder that is not yours: one line
         if e.get("DEUS_WITNESS_DEBUG") == "1":
             raise
-        out("deus-witness ask-next-time could not finish: %s: %s. Claude Code's settings file of the project is %s; look there before "
-            "you try again. (DEUS_WITNESS_DEBUG=1 shows where.)"
-            % (type(x).__name__, mask_text(str(x))[:200], _cc_file(os.path.abspath(o.project or os.getcwd()))))
+        out(_t("deus-witness ask-next-time could not finish: %s. Claude Code's settings file of the project is %s; look there before "
+               "you try again. (DEUS_WITNESS_DEBUG=1 shows where.)", _error(x), _cc_file(os.path.abspath(o.project or os.getcwd()))))
         return 1
+    finally:
+        rw.ON[0] = old
 
 
 def _ask(o, ap, out, e) -> int:
@@ -2436,7 +2999,7 @@ def _ask(o, ap, out, e) -> int:
     if o.undo_move:
         return undo_move(o.project, e, out)
     if o.forget:
-        return forget(o.forget, o.project, e, out)
+        return forget(o.forget, o.project, e, out, o.dry_run)
     if not o.rule:
         ap.error("a rule is needed, such as 'Bash(npm publish:*)'")
     return ask_next_time(o.rule, o.project, o.dry_run, out, env=e, terminal=o.terminal)

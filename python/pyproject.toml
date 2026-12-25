@@ -4,13 +4,18 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deus-witness"
-version = "0.2.128"
-description = "See what your AI agent did without asking: one local command over your Claude Code history. Also a hook and MCP proxy that ask you before a step runs."
+version = "0.2.129"
+description = "See which files Claude Code deleted and what it did without asking: two commands that read its history on your computer and send nothing. A separate hook and MCP proxy ask you through our server."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-classifiers = ["Development Status :: 4 - Beta", "Intended Audience :: Developers", "Programming Language :: Python :: 3"]
+keywords = ["claude-code", "claude-code-history", "session-history", "audit", "agent-audit", "ai-agent", "human-in-the-loop", "mcp", "hooks", "ask-rules", "local-first"]
+classifiers = ["Development Status :: 4 - Beta", "Intended Audience :: Developers", "Environment :: Console",
+               "Operating System :: MacOS", "Operating System :: POSIX :: Linux",
+               "Programming Language :: Python :: 3", "Programming Language :: Python :: 3.10", "Programming Language :: Python :: 3.11",
+               "Programming Language :: Python :: 3.12", "Programming Language :: Python :: 3.13",
+               "Topic :: Security", "Topic :: Software Development :: Quality Assurance"]
 dependencies = ["mcp>=1.7,<2", "httpx>=0.27", "cbor2>=5.6", "cryptography>=42", "pyyaml>=6",   # pyyaml reads skill / subagent frontmatter (projagents)
                 # a Mac with an Intel processor: the newer ones have no wheel for it, uv and pip would ask for a Rust compiler
                 "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'", "cbor2<6; sys_platform == 'darwin' and platform_machine == 'x86_64'"]
@@ -24,6 +29,9 @@ tee = ["dcap-qvl>=0.7,<0.8"]                          # optional second TDX quot
 Homepage = "https://witness.sipkigroup.com"
 Documentation = "https://witness.sipkigroup.com/dl/docs/quickstart.html"
 Source = "https://github.com/sipkigroup/witness"
+Issues = "https://github.com/sipkigroup/witness/issues"
+Changelog = "https://github.com/sipkigroup/witness/releases"
+"Report a wrong finding" = "https://github.com/sipkigroup/witness/issues/new/choose"
 
 [project.scripts]
 deus-witness-mcp = "deus_witness.proxy:main"

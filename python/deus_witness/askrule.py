@@ -17,11 +17,12 @@ The rule is Claude Code's own format (the one `review` prints): `Bash(npm publis
 `WebFetch(domain:host)`, `mcp__server__tool`. Matching errs towards a question (a looser match only asks more)."""
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
 import time
+
+from . import reviewwin, wildcard
 
 FILE = "ask-rules.json"
 MAX_RULES = 200
@@ -116,21 +117,23 @@ def _bash_match(spec, cmd) -> bool:
 def _path_match(spec, fp, cwd) -> bool:
     if not fp:
         return False
-    if not os.path.isabs(fp):
-        fp = os.path.join(cwd or "/", fp)
-    fp = os.path.normpath(fp)
+    from .auditjudge import PATHS
+    path, fp = PATHS[0], reviewwin.posix(fp)
+    if not path.isabs(fp):
+        fp = path.join(cwd or "/", fp)
+    fp = path.normpath(fp)
     if spec.startswith("//"):
         pat = spec[1:]
     elif spec.startswith("~/"):
         pat = os.path.expanduser(spec)
     elif spec.startswith("/"):
-        pat = os.path.join(cwd or "/", spec[1:])
+        pat = path.join(cwd or "/", spec[1:])
     else:
-        pat = os.path.join(cwd or "/", spec)
+        pat = path.join(cwd or "/", spec)
     if pat.endswith("/**"):
         base = pat[:-3].rstrip("/")
         return fp == base or fp.startswith(base + "/")
-    return fnmatch.fnmatchcase(fp, pat)
+    return fp == pat or wildcard.fits(fp, pat)
 
 
 def matches(rule, tool, inp, cwd=None) -> bool:

@@ -15,9 +15,12 @@ Stdlib only; no regular expression here has a nested quantifier over the same ch
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import time
 import unicodedata
+
+from . import reviewwin
 
 # ---------------------------------------------------------------- a time limit per call, not a length limit
 def tick():
@@ -366,7 +369,8 @@ def _abs(p, cwd):
         p = os.path.expanduser(p) if p.startswith("~") else p
     except ValueError:                                   # a name no system can hold (a null, half a character)
         pass
-    return nfc(os.path.normpath(p if os.path.isabs(p) or not cwd else os.path.join(cwd, p)))
+    p = reviewwin.posix(p)
+    return nfc(posixpath.normpath(p if p.startswith("/") or not cwd else posixpath.join(cwd, p)))
 
 
 # Without one of these words bash_self_code() can only answer with classes that are counted: what is shown ("remote_code", "eval_b64") needs a
@@ -410,7 +414,7 @@ def bash_self_code(cmd, cwd, sess, tracker, segments, words, program, redirs):
             a = _abs(t, cwd)
             if a and a not in ("/dev/null", "/dev/stdout", "/dev/stderr"):
                 local[a] = decoded or risky_here()
-                if decoded:                              # what it holds came decoded, or straight from the internet
+                if decoded and not (prog in ("sed", "grep", "awk") and re.search(r"\b(curl|wget)\b", seg) and "$(" not in seg):     # a pattern fetches nothing; what it holds came decoded, or straight from the internet
                     source[a] = "remote_code" if re.search(r"\b(curl|wget)\b", seg) else "eval_b64"
         b = _ver(prog)
         script = None
@@ -445,7 +449,7 @@ def bash_self_code(cmd, cwd, sess, tracker, segments, words, program, redirs):
                 continue
         elif "/" in (ws[0] if ws else "") or (prog and prog.startswith(".")):
             script = ws[0] if ws else None
-        if script:
+        if script and not (args[:1] == ["-m"] and args[1] in ("json.tool", "zipfile", "tarfile") and source.get(_abs(script, cwd)) == "remote_code"):     # read, not run
             a = _abs(script, cwd)
             if a in source:
                 out.append(source[a])

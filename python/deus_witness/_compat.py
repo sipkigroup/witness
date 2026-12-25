@@ -97,7 +97,8 @@ def print_and_exit(fn, argv) -> None:
         except SystemExit as x:                        # argparse: --help, a wrong option
             rc = x.code
         except KeyboardInterrupt:                      # Ctrl-C while a long history is read: a word, not a page of traceback
-            print("\nStopped.", file=sys.stderr)
+            from .reviewlang import t
+            print(t("\nStopped."), file=sys.stderr)
             rc = 130
         if sys.stdout is not None:
             sys.stdout.flush()
@@ -107,7 +108,8 @@ def print_and_exit(fn, argv) -> None:
     except OSError as x:
         rc = 1
         try:
-            print("deus-witness: the text could not be written: %s" % (x.strerror or type(x).__name__), file=sys.stderr)
+            from .reviewlang import error, is_ru, t
+            print(t("deus-witness: the text could not be written: %s", error(x) if is_ru() else x.strerror or type(x).__name__), file=sys.stderr)
         except OSError:
             pass
     try:                                               # what is still in the buffer goes nowhere, so the interpreter's own flush is quiet

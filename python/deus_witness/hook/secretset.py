@@ -44,7 +44,7 @@ KEY_DIRS = re.compile(r"(^|/)(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.azure|\.pass
 # a URL with a user part: scheme://USER[:PASS]@host -- USER:PASS always a credential; USER alone when it looks like a token
 _URL_USER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,15}://([^/@\s\"']+)@[^\s\"']+")
 _TOKENISH = re.compile(r"^(gh[pousr]_|github_pat_|glpat-|glptt-|gldt-|x-access-token|x-token-auth|oauth2|xox[abpr]-|sk-|AKIA|ATATT)|^[A-Za-z0-9_\-.%]{24,}$")
-_AUTH_HEADER = re.compile(r"(?im)^\s*extraheader\s*=.*\b(authorization|private-token|job-token)\b|^\s*\[http[^\]]*\][^\[]*?extraheader\s*=.*authorization")
+_AUTH_HEADER = re.compile(r"(?im)^[^\S\n]*extraheader\s*=.*\b(authorization|private-token|job-token)\b|^[^\S\n]*\[http[^\]]*\][^\[]*?extraheader\s*=.*authorization")
 
 
 def cred_text(text) -> bool:
