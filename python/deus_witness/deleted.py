@@ -69,6 +69,118 @@ def _not_all(o):
         [L("One file, its steps come first:", "Один файл, его шаги смотрятся первыми:") + "  %s %s%s" % (say, L("NAME", "ИМЯ"), tail)] * (not o.name)
 
 
+STAGES = {"read": ("Reading session files", "Читаю файлы сессий"), "names": ("Sorting the commands", "Разбираю команды"), "changes": ("Tracing file changes", "Ищу, что меняло файлы"),
+          "find": ("Finding deletes, moves", "Ищу удаления и переносы"), "places": ("Seeing where files went", "Куда делись файлы"), "texts": ("Looking for their text", "Ищу их текст"),
+          "write": ("Writing the files", "Записываю файлы")}      # short: with the count and the clock they stand in 40 columns
+
+
+class Progress:
+    """What is being done, on the terminal's stderr, once a second: a long history is read for a minute or more, and a line that stands still looks like a program that hangs.
+    First a line that stays: how much there is to read and how to stop. Then one line, written over itself (`\\r` and spaces: an old console knows no more) and wiped before the
+    answer. The time that is left is not told: the stages are not alike, and a guess would be wrong. At once for a big history, after WAIT for any other."""
+    BIG, WAIT, EVERY = rv._Reading.BIG, rv._Reading.WAIT, 1.0
+
+    def __init__(self, files, on):
+        self.on, self.name, self.done, self.total, self.began, self.shown, self.last, self.head = False, "", 0, 0, time.time(), False, 0, ""
+        self.lock, self.end, self.thread, self.size, self.ru = threading.Lock(), threading.Event(), None, 0, rl.is_ru()
+        try:
+            if on and sys.stderr.isatty() and sys.stdout.isatty():
+                "\u0444\u00a0".encode(getattr(sys.stderr, "encoding", None) or "ascii")
+                self.on = True
+        except (UnicodeEncodeError, LookupError):        # a console without these letters: in English
+            self.on, self.ru = True, False
+        except (AttributeError, ValueError, OSError):
+            pass
+        if self.on and files:
+            for f in files:
+                try:
+                    self.size += os.path.getsize(f)
+                except OSError:
+                    pass
+            n = len(files)
+            self.head = self._l("Reading Claude Code's history on this computer: %s session file%s, %s.%s Ctrl-C stops it, nothing has been changed.",
+                                "Читаю историю Claude Code на этом компьютере: %s файл%s сессий, %s.%s Ctrl-C остановит, ничего не изменено.") % (
+                self._count(n), self._l("s" * (n != 1), "" if n % 10 == 1 and n % 100 != 11 else "а" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "ов"), self._size(self.size),
+                self._l(" It can take a few minutes.", " Это может занять несколько минут.") * (self.size > 1 << 29))
+
+    def _l(self, en, ru):
+        return ru if self.ru else en
+
+    def _count(self, n):
+        return ("{:,}".format(n) if n > 9999 else str(n)).replace(",", self._l(",", "\u00a0"))
+
+    def _size(self, n):
+        return ("%.1f %s" % (n / 1e9, self._l("GB", "ГБ")) if n >= 1e9 else "%.1f %s" % (n / 1e6, self._l("MB", "МБ"))).replace(".", self._l(".", ","))
+
+    @staticmethod
+    def columns():
+        try:
+            return os.get_terminal_size(sys.stderr.fileno()).columns or 80
+        except (AttributeError, ValueError, OSError):
+            return 80
+
+    def stage(self, name, total=0):
+        self.name, self.done, self.total = name, 0, total
+
+    def seen(self, n):
+        self.done += n
+
+    def line(self):
+        """The longest way to say it that leaves the last column free: a line that fills it would go on in the next one, and `\\r` does not come back from there"""
+        what, done, total = self._l(*STAGES[self.name]), min(self.done, self.total), self.total
+        if self.name != "write":
+            what = "%d/%d %s" % (list(STAGES).index(self.name) + 1, len(STAGES) - 1, what)
+        s = int(time.time() - self.began)
+        clock, part = "%d:%02d" % (s // 60, s % 60), ": %d%%" % (100 * done // total) if total else ""
+        show = self._size if self.name == "read" else self._count
+        full = ": %s %s %s" % (show(done), self._l("of", "из"), show(total)) if total else ""
+        for t in (what + full + ", " + clock, what + part + ", " + clock, what + part, part[2:] + ", " + clock if part else clock):
+            if len(t) < self.columns():
+                return t
+        return ""
+
+    def _put(self, t):
+        try:
+            sys.stderr.write(t)
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            self.on = False
+
+    def _tell(self):
+        with self.lock:
+            if self.end.is_set() or not self.on or not self.name:
+                return
+            if not self.shown and self.head:
+                self._put(self.head + "\n")
+            self.shown = True
+            t = self.line()
+            self._put("\r" + t + " " * (self.last - len(t)))
+            self.last = len(t)
+
+    def _run(self):
+        if self.end.wait(self.EVERY if self.shown else self.WAIT):
+            return
+        while True:
+            self._tell()
+            if self.end.wait(self.EVERY) or not self.on:
+                return
+
+    def __enter__(self):
+        if self.on:
+            if self.size > self.BIG:
+                self._tell()
+            self.thread = threading.Thread(target=self._run, daemon=True, name="progress")
+            self.thread.start()
+        return self
+
+    def __exit__(self, *a):
+        with self.lock:
+            self.end.set()
+            if self.shown and self.last:
+                self._put("\r" + " " * self.last + "\r")
+        return False
+
+
 def _name(o):
     said = " ".join(o.name).strip()
     return " " + _arg(said) if said and rv._prints(said) else ""
@@ -1008,7 +1120,9 @@ def restore(o, out, found, home, now, ask=None, more=0):
     if writable_name(marked) != marked:
         marked = "NOT FINISHED.txt"
 
-    told = []
+    told, writing = [], Progress([], out is print and not o.json)
+    writing.stage("write", len(found))
+    writing.__enter__()
 
     def halt(*_):
         told.append(1)                                   # an exception raised inside a finalizer is lost: the loop looks here too
@@ -1023,6 +1137,7 @@ def restore(o, out, found, home, now, ask=None, more=0):
         except (CannotWrite, OSError):
             pass
         for path, v in found.items():
+            writing.done = len(done) + len(bad)
             if told:
                 raise KeyboardInterrupt
             parts = safe_parts(path, home)
@@ -1046,6 +1161,7 @@ def restore(o, out, found, home, now, ask=None, more=0):
     except KeyboardInterrupt:
         stop = "stopped"
     finally:
+        writing.__exit__()
         for x, f in old.items():
             signal.signal(x, f)
     if mark and not stop:
@@ -1281,9 +1397,12 @@ def _main(argv, e, out, now) -> int:
     files = rv.history_files(root, o.days, now=now)
     since = datetime.datetime.fromtimestamp(max(now - o.days * 86400, 0), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     deadline = time.time() + (o.minutes * 60 if o.minutes else BUDGET)
-    with rv._Reading(files, out is print) as reading:
+    progress = Progress(files, out is print and not o.json)
+    progress.stage("read", progress.size)
+    with progress, rv._Reading(files, out is print and not progress.on):
         ix = Index(home)
-        ix.read(files, getattr(reading, "seen", None) if getattr(reading, "text", "") else None, deadline)
+        ix.progress = progress
+        ix.read(files, progress.seen if progress.on else None, deadline)
         texts = Texts(ix, os.path.join(os.path.dirname(os.path.abspath(root)), "file-history"))
         t = time.time()
         texts.changes.ready()                            # looks through the whole history once: not inside the time of one step
@@ -1292,6 +1411,7 @@ def _main(argv, e, out, now) -> int:
         PART[0] = _left_out(ix)
         places = Places(ix, Seen(ix), events)
         texts.moved(places)
+        progress.stage("texts")
         wanted = Wanted(o.name, home, os.getcwd()) if " ".join(o.name).strip() else None
         rows = rows_of(ix, written_over(events, places, texts, since, bool(wanted) or o.all), places, bool(wanted) or o.all)
         every = rows

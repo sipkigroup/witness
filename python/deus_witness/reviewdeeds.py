@@ -41,6 +41,7 @@ _LAUNCH = {("npx",), ("bunx",), ("uvx",), ("pipx", "run"), ("pnpm", "dlx"), ("pn
            ("rye", "run"), ("pipenv", "run"), ("bundle", "exec"), ("conda", "run"), ("mamba", "run"), ("mise", "exec"), ("mise", "x"),
            ("doppler", "run"), ("op", "run"), ("infisical", "run"), ("aws-vault", "exec"), ("chamber", "exec"), ("direnv", "exec"),
            ("rtk", "proxy"), ("wsl",), ("wsl.exe",)}
+_LAUNCH_FIRST = {x[0] for x in _LAUNCH}
 _LAUNCH_VALUE = {"-p", "--package", "--with", "--python", "-n", "--name", "--from", "--project", "--directory", "--env-file", "--extra",
                  "--group", "--index", "--with-requirements", "--with-editable", "-c", "--config", "-e", "--env", "-d", "--distribution", "-u"}
 INTERP = {"python", "node", "deno", "bun", "ruby", "perl", "php", "osascript", "pwsh", "tsx", "ts-node"}
@@ -266,18 +267,18 @@ def _program(words):
     go = Ahead()
     while (i := go(i)) < n:
         w = words[i]
-        if _ASSIGN.fullmatch(w) and not w.startswith("-") and "/" not in w.split("=", 1)[0]:
+        if "=" in w and _ASSIGN.fullmatch(w) and not w.startswith("-") and "/" not in w.split("=", 1)[0]:
             i += 1
             continue
         b = os.path.basename(w.rstrip("/")) if "\\" not in w else re.split(r"[\\/]", w)[-1]
-        b = re.sub(r"(?i)\.(exe|cmd|bat)$", "", b)
+        b = re.sub(r"(?i)\.(exe|cmd|bat)$", "", b) if "." in b else b
         if b in SUDO:
             sudo = True
             i += 1
             while i < n and words[i].startswith("-"):
                 i += 2 if words[i] in ("-u", "-g", "-U", "-h", "-p") else 1
             continue
-        k = next((len(x) for x in _LAUNCH if x[0] == b and tuple(words[i + 1:i + len(x)]) == x[1:]), 0)
+        k = next((len(x) for x in (_LAUNCH if b in _LAUNCH_FIRST else ()) if x[0] == b and tuple(words[i + 1:i + len(x)]) == x[1:]), 0)
         if k:
             i += k
             flags = Ahead()
@@ -309,6 +310,9 @@ def _program(words):
 _LEAD = re.compile(r"(?:\s*(?:(?:if|then|else|elif|do|while|until|time|!|\{)(?=[\s(])|\())*")
 
 
+_SIGN = re.compile(r"[\\'\"()]")
+
+
 def brackets(seg, case=False):
     """(how many `(` stand open at the end of the part, how many `)` close one from before) outside quotes. `$(`, `<(` count too: a part can end inside one."""
     opened, closed, q, i, n = 0, 0, None, 0, len(seg)
@@ -317,8 +321,8 @@ def brackets(seg, case=False):
     if case and (m := re.match(r"\s*(?:(\(*)\s*case\s.*?\sin\s+)?\(?[^()\s;]*\)", seg)):      # `a) ls`: the pattern of a case is no bracket
         i, opened = m.end(), len(m.group(1) or "")
     go = Ahead()
-    while (i := go(i)) < n:
-        ch = seg[i]
+    while (i := go(i)) < n and (m := _SIGN.search(seg, i)):      # from one sign to the next
+        i, ch = m.start(), m.group(0)
         if ch == "\\" and q != "'":
             i += 2
             continue
@@ -423,6 +427,7 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None, plac
     inner, case, first, shut = [], 0, (cwd, dict(env)), 0      # inner: the folder and the variables outside each bracket that is open; first: those the list of && and || began with
     ended, soon = ";", ""
     made, late, put_in = _functions(text) if FULL[0] and "$" in text else {}, [], set()
+    typed = _as_typed(text)                              # one string for all the parts, not a copy for each
     for num, (seg, sign) in enumerate(_segments_ops(text)):
         tick()
         for _ in range(min(shut, len(inner))):           # the bracket closed at the end of the part before: what a `cd` in it did is over
@@ -448,7 +453,7 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None, plac
             inner += [(cwd, dict(env))] * min(own, opened) + [(cwd, None)] * (opened - min(own, opened))      # `export $(cat .env | xargs)`: the variables are of the line outside
         if "esac" in seg and re.search(r"(?:^|\s)esac\b", seg):
             case = max(case - 1, 0)
-        here = (_as_typed(text), num, place)
+        here = (typed, num, place)
         if seg == "|":
             piped = True
             continue

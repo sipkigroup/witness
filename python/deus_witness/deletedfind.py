@@ -43,6 +43,7 @@ _TIME = re.compile(rb'"timestamp"\s*:\s*"([0-9T:.\-]{19,30}Z?)"')
 _ACTS = re.compile(r"(?i)\b(?:rm|unlink|rmdir|shred|trash|trash-put|mv|move|rimraf|del|erase|rd|ri|remove-item|move-item|rsync|robocopy|rmtree|removedirs|remove|"
                    r"rmsync|rmdirsync|unlinksync|send2trash|rename|renamesync|rm_rf|rm_r|delete|ren|rename-item|deletefile|deletedirectory)\b|\s-delete\b|\bgit\b[^\n]{0,400}?\b(?:rm|clean|reset|checkout|restore|stash|worktree)\b")
 _RUNS = re.compile(r"(?:^|[\s;&|(/])(?:[\w.\-~/$@+]+\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl)|(?:ba|z|da|k)?sh\s+[^\s-]\S*|source\s+\S+|\./[\w.\-/]+)(?=$|[\s;&|)\"'])")
+_GIT = re.compile(r"(?i)git")
 _MCP_ACT = re.compile(r"(?i)(?:^|_|-)(delete|remove|trash|move|rename)(?:_|-|$)")
 _MCP_WRITES = re.compile(r"(?i)write|edit|create|update|patch|insert|replace|append|save|format|delete|remove|trash|move|rename")
 
@@ -119,7 +120,70 @@ def _changed(f):
         return ""
 
 
+class Words:
+    """Which of many texts hold a name: the same answer as `name in text` asked of each of them. A long history has a hundred thousand lines, and thousands of names are asked for;
+    all its different words together are short. A piece of a name between two signs always lies in one word of the text."""
+    RUN = re.compile(r"\w+")
+
+    def __init__(self, texts=()):
+        self.texts, self.of, self.all, self.got, self.near = {}, collections.defaultdict(list), None, {}, {}
+        for n, t in texts:
+            self.add(n, t)
+
+    def add(self, n, text):
+        """n: grows from one text to the next"""
+        self.texts[n] = text
+        for w in set(self.RUN.findall(text)):
+            self.of[w].append(n)
+
+    def having(self, name):
+        """-> [the numbers of the texts with this name in them], in order"""
+        if name not in self.got:
+            runs = sorted((m.span() for m in self.RUN.finditer(name)), key=lambda x: x[0] - x[1])
+            if not runs:
+                self.got[name] = [n for n, t in self.texts.items() if name in t]
+                return self.got[name]
+            out = None
+            for i, j in runs[:3]:
+                if out is not None and (len(out) < 300 or j - i < 2):
+                    break                                # few enough to be read
+                got = self._words(name[i:j], i > 0, j < len(name))
+                out = got if out is None else out & got
+            self.got[name] = sorted(out) if runs[0] == (0, len(name)) else [n for n in sorted(out) if name in self.texts[n]]
+        return self.got[name]
+
+    def _words(self, piece, begins, ends):
+        """-> {the texts with a word that has this piece in it; begins, ends: a sign stands before, after it in the name, so the word begins, ends there too}"""
+        if begins and ends:
+            return set(self.of.get(piece, ()))
+        if (piece, begins, ends) in self.near:
+            return self.near[piece, begins, ends]
+        if self.all is None:                             # two lists: a search in letters of one byte is several times faster
+            self.all = ["\n" + "\n".join(w for w in self.of if w.isascii() is a) + "\n" for a in (True, False)]
+        out, look = [], "\n" * begins + piece + "\n" * ends
+        for words in self.all if piece.isascii() else self.all[1:]:
+            at = words.find(look)
+            while at >= 0:
+                end = words.index("\n", at + begins)
+                out.append(self.of[words[words.rindex("\n", 0, at + begins) + 1:end]])
+                at = words.find(look, end)
+        if len(self.near) > 400:                         # many names of one project have one piece; not all of them are kept
+            self.near.clear()
+        got = self.near[piece, begins, ends] = set().union(*out)
+        return got
+
+
+class Quiet:
+    """Where the work stands, for deleted.Progress: a stage, and how much of it is done. This one tells nobody"""
+    done = 0
+
+    def stage(self, name, total=0):
+        self.done = 0
+
+
 class Index:
+    progress = Quiet()
+
     def __init__(self, home=""):
         self.home, self.calls, self.by_id = home, [], {}
         self.left_out = ""                               # the time of the newest step or file that was not looked at: the time ran out
@@ -128,7 +192,7 @@ class Index:
         self._same(home)
         self.snaps = collections.defaultdict(list)       # session -> places of its file-history lines
         self.by_sess = collections.defaultdict(list)
-        self.by_path, self._sorted, self.scripts, self._links, self._fold, self._flow = None, None, {}, None, None, {}
+        self.by_path, self._sorted, self.scripts, self._links, self._fold, self._flow, self._words = None, None, {}, None, None, {}, None
         self.stats, self.odd = collections.Counter(), set()      # odd: the steps something in us could not read
         self._fh = collections.OrderedDict()
 
@@ -335,12 +399,20 @@ class Index:
                     self.by_path[self._through(c.path, c.ts)].append(c)
         return self.by_path
 
+    def words(self):
+        """Which lines hold a name: the numbers in `calls` of the lines a shell got"""
+        if self._words is None:
+            self._words = Words((i, c.text) for i, c in enumerate(self.calls) if c.tool in SHELL and c.text)
+        return self._words
+
     def links(self):
         """[(link, what it leads to, from when, until when)] of `ln -s` in the history; until a command removes the link itself"""
         if self._links is None:
             self._links = []
             times = [c.ts for c in self.calls]           # no `key=` in bisect: Python 3.9 has none
-            for c in self.calls:
+            gone = {}
+            for i, c in enumerate(self.calls):
+                self.progress.done = i
                 if c.tool not in SHELL or not c.text or not re.search(r"\bln\s", c.text) or self.answer(c)["status"] not in ("ran", "unknown"):
                     continue
                 try:
@@ -350,13 +422,24 @@ class Index:
                             continue
                         link = self.norm(a[1], k.cwd)
                         to = self.norm(a[0], posixpath.dirname(link))
-                        end = next((d.ts for d in self.calls[bisect.bisect_right(times, c.ts):] if d.tool in SHELL and d.text and posixpath.basename(link) in d.text and
-                                    any(x["kind"] == "name" and x["path"] and self.norm(x["path"]) == link for k2 in self.cmds(d) for x in program_items(k2, self.home))), "~")
+                        named = self.words().having(posixpath.basename(link))
+                        end = next((d.ts for d in map(self.calls.__getitem__, named[bisect.bisect_left(named, bisect.bisect_right(times, c.ts)):]) if self._names_gone(d, link, gone)), "~")
                         if link != to:
                             self._links.append((link, to, c.ts, end))
                 except Exception:      # noqa: BLE001
                     self.skip(c)
         return self._links
+
+    def _names_gone(self, d, link, gone):
+        """Does a program of this line remove or move this very name? gone: the line -> all such names of it, read once for all the links"""
+        def every():
+            return (self.norm(x["path"]) for k in self.cmds(d) for x in program_items(k, self.home) if x["kind"] == "name" and x["path"])
+        if d.id not in gone:
+            try:
+                gone[d.id] = set(every())
+            except Exception:      # noqa: BLE001          a program of it cannot be read: those before it still count, and then the error is of this link, as it was
+                return link in every()
+        return link in gone[d.id]
 
     def _through(self, p, ts):
         """The path without the links above it, as they were then"""
@@ -913,7 +996,7 @@ class Seen:
     """What Claude had seen in a folder before it was deleted: files it read or wrote there, and what `ls`, `find` and Glob had printed."""
 
     def __init__(self, ix):
-        self.ix, self.memo, self.looks = ix, {}, {}
+        self.ix, self.memo, self.looks, self.numbers, self.times = ix, {}, {}, None, []
         self.wrote = {}
 
     def _listing(self, c):
@@ -971,27 +1054,43 @@ class Seen:
             if t:
                 got[p] = t[-1]
         if call.sess not in self.wrote:                  # what a command wrote with `>`
-            self.wrote[call.sess] = [(self.ix.norm(w, k.cwd), c.ts) for c in self.ix.by_sess[call.sess] if c.tool in SHELL and ">" in c.text and _INTO.search(c.text) for k in self.ix.cmds(c)
+            wrote = [(self.ix.norm(w, k.cwd), c.ts) for c in self.ix.by_sess[call.sess] if c.tool in SHELL and ">" in c.text and _INTO.search(c.text) for k in self.ix.cmds(c)
                                      if ">" in k.seg and "\0" not in (k.cwd or "") for w in (_redirs(k.seg) if k.into is None else k.into) if "$" not in w and not w.startswith("&")]
-        for p, t in self.wrote[call.sess]:
-            if p.startswith(pre) and t <= call.ts and t > got.get(p, ""):      # also one that had been deleted before, and was made anew
+            self.wrote[call.sess] = sorted((p, i, t) for i, (p, t) in enumerate(wrote))      # by their names: the files of one folder stand together
+        wrote, i, inside = self.wrote[call.sess], bisect.bisect_left(self.wrote[call.sess], (pre,)), []
+        while i < len(wrote) and wrote[i][0].startswith(pre):
+            inside.append((wrote[i][1], wrote[i][0], wrote[i][2]))
+            i += 1
+        for _, p, t in sorted(inside):
+            if t <= call.ts and t > got.get(p, ""):      # also one that had been deleted before, and was made anew
                 got[p] = t
         base = posixpath.basename(folder)
-        looked = 0
         if call.sess not in self.looks:
             looks = [c for c in self.ix.by_sess[call.sess] if c.tool == "Glob" or c.tool in SHELL and re.search(r"\b(?:ls|find|fd|rg|tree|ls-files)\b" if not rw.ON[0] else r"(?i)\b(?:ls|find|fd|rg|tree|ls-files|dir|gci|get-childitem)\b", c.text)]
-            self.looks[call.sess] = looks, [c.ts for c in looks]      # no `key=` in bisect: the one file runs on Python 3.9 too
-        looks, times = self.looks[call.sess]
-        for c in reversed(looks[:bisect.bisect_left(times, call.ts)]):
-            if looked >= 60:
-                break
-            if c.tool == "Glob" or (base in c.text or (c.cwd + "/").startswith(pre) or pre.startswith(c.cwd + "/")):
-                looked += 1
-                for p, d in self._listing(c):
-                    if p.startswith(pre):
-                        got.setdefault(p, c.ts)
-                        if d:
-                            dirs.add(p)
+            if self.numbers is None:
+                self.numbers, self.times = {c.id: i for i, c in enumerate(self.ix.calls)}, [c.ts for c in self.ix.calls]      # no `key=` in bisect: the one file runs on Python 3.9 too
+            at = collections.defaultdict(list)           # None: every Glob, a folder: the numbers of the lines that ran in it
+            for c in looks:
+                at[None if c.tool == "Glob" else c.cwd].append(self.numbers[c.id])
+            self.looks[call.sess] = {self.numbers[c.id] for c in looks}, at
+        looks, at = self.looks[call.sess]
+        end = bisect.bisect_left(self.times, call.ts)
+        last, named = set(), self.ix.words().having(base)
+        for i in range(bisect.bisect_left(named, end) - 1, -1, -1):      # the last 60 of all are among the last 60 of each kind
+            if named[i] in looks:
+                last.add(named[i])
+                if len(last) >= 60:
+                    break
+        for cwd, n in at.items():
+            if cwd is None or (cwd + "/").startswith(pre) or pre.startswith(cwd + "/"):
+                i = bisect.bisect_left(n, end)
+                last.update(n[max(0, i - 60):i])
+        for c in (self.ix.calls[i] for i in sorted(last, reverse=True)[:60]):
+            for p, d in self._listing(c):
+                if p.startswith(pre):
+                    got.setdefault(p, c.ts)
+                    if d:
+                        dirs.add(p)
         got = {p: t for p, t in got.items() if (deep or "/" not in p[len(pre):]) and (not only or any(fits(posixpath.basename(p).lower(), o.lower()) for o in only))}
         return got, dirs
 
@@ -1033,7 +1132,9 @@ class Places:
         steps = []
         for i, e in enumerate(events):
             steps += [((e["call"].ts, x.get("nth", 0), j), e, x) for j, x in enumerate(e["items"])]
-        for c in ix.calls:
+        ix.progress.stage("places", len(ix.calls))
+        for i, c in enumerate(ix.calls):
+            ix.progress.done = i // 2                    # one half of it; the steps themselves are the other
             if c.tool not in SHELL or not c.text or not ("mkdir" in c.text or re.search(r"\bcp\b", c.text) or rw.ON[0] and win.MAKES.search(c.text)) or ix.answer(c)["status"] not in ("ran", "failed"):
                 continue
             ran = ix.answer(c)["status"] == "ran"
@@ -1065,7 +1166,8 @@ class Places:
             else:
                 up = posixpath.dirname(re.split(r"[*?\[]", x["path"])[0] + "x") if x["kind"] == "glob" else x["path"]
                 self.rules.append((at[:2], up.rstrip("/") + "/", posixpath.basename(x["path"]) if x["kind"] == "glob" and not x["tree"] else "*"))
-        for at, e, x in sorted(steps, key=lambda s: s[0]):
+        for i, (at, e, x) in enumerate(sorted(steps, key=lambda s: s[0])):
+            ix.progress.done = len(ix.calls) // 2 + i * len(ix.calls) // (2 * len(steps))
             try:
                 self._step(at[:2], e, x)
             except Exception:      # noqa: BLE001
@@ -1480,9 +1582,14 @@ def _numbered(text, args):
     return re.sub(r"\$\{?([1-9])\}?(?!\w)", lambda m: args[int(m.group(1)) - 1] if int(m.group(1)) <= len(args) and re.fullmatch(r"[\w./~+@-]+", args[int(m.group(1)) - 1]) else m.group(0), text)
 
 
+@functools.lru_cache(maxsize=256)
+def _acts(text):
+    return bool(_ACTS.search(text))
+
+
 def script_items(path, text, args, cwd, home):
     """-> [(item, line number, the line)] of a script's text"""
-    if not _ACTS.search(text):
+    if not _acts(text):
         return []
     told = win.script_text(path, text, home) if rw.ON[0] else None
     if re.search(r"\.(py|js|mjs|cjs|ts|rb|pl)$", path) or re.match(r"#!.*\b(python|node|ruby|perl)", text):
@@ -1507,20 +1614,35 @@ def script_items(path, text, args, cwd, home):
 
 
 # ---------------------------------------------------------------- all of it
+def _act_lines(words):
+    """-> ({the lines _ACTS finds by one word}, {the lines with `git`, where it has to look for the rest}): each different word is asked once, not each line"""
+    acts, git = set(), set()
+    for w, n in words.of.items():
+        if _ACTS.fullmatch(w):
+            acts.update(n)
+        elif _GIT.fullmatch(w):
+            git.update(n)
+    return acts, git
+
+
 def find(ix, since, text_of=None, deadline=None, name=""):
     """-> [event, ...] newest first. event: {call, project, items, status, asked, script}. text_of(path, call) -> the text of a script as the history holds
     it, or None. Every command is read by its own; one that cannot be read is counted in ix.stats. name: what a person asks for: the lines with this word come first."""
     out, made, home = [], Made(ix), ix.home
+    acts, git = _act_lines(ix.words())
+    number = {c.id: i for i, c in enumerate(ix.calls)}
     ix.paths()                                           # looks through the whole history once: never inside the time of one step, which would then lose its neighbours
     order = [c for x in sorted(ix.by_sess.values(), key=lambda x: x[-1].ts, reverse=True) for c in x if c.ts >= since]      # the newest session first: time may run out
     if name:
         order.sort(key=lambda c: name not in (c.text or str(c.inp)).casefold())
-    for c in order:
+    ix.progress.stage("find", len(order))
+    for i, c in enumerate(order):
+        ix.progress.done = i
         if c.inp is not None:
             if not _MCP_ACT.search(c.tool.split("__")[-1]):
                 continue
             got = c
-        elif c.tool not in SHELL or not c.text or not (_ACTS.search(c.text) or _RUNS.search(c.text) or rw.ON[0] and win.RUNS.search(c.text)):
+        elif c.tool not in SHELL or not c.text or not (number[c.id] in acts or number[c.id] in git and _ACTS.search(c.text) or _RUNS.search(c.text) or rw.ON[0] and win.RUNS.search(c.text)):
             continue
         else:
             got = None

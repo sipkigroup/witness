@@ -21,6 +21,7 @@ import collections
 import copy
 import datetime
 import errno
+import functools
 import hashlib
 import os
 import re
@@ -30,7 +31,7 @@ import unicodedata
 from . import review as rv, reviewdeeds as rd
 from .auditjudge import _segments_ops, _redirs, git_sub
 from . import restorewin, reviewwin as rw
-from .deletedfind import _ACTS, SHELL, _open_plain, _quoted, listed
+from .deletedfind import _ACTS, SHELL, Words, _open_plain, _quoted, listed
 from .deletedwin import fits
 from .wildcard import in_quotes, only_brackets
 
@@ -133,6 +134,7 @@ def _into(k):
 
 
 _FOLDERS = re.compile(r"(?i)\b(?:rsync|ditto|robocopy)\b|^(?:(?!\bgit\b)[^\n])*\bgit\b[^\n]*\b(?:checkout|restore|reset|stash)\b", re.M)      # writes into a folder without naming the files
+_FOLDER_WORDS = re.compile(r"(?i)\b(?:rsync|ditto|robocopy|checkout|restore|reset|stash)\b")      # one of them stands in every line that _FOLDERS finds
 _ANY = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)?|\$\w+|\$.?|`[^`]*`?|\{\}|[*?]+|\[[^\[\]/]*\]")
 _PUTS = re.compile(r"(?i)>|\b(?:tee|cp|mv|install|ln|dd|rsync|ditto|truncate|curl|wget|g?sed|perl|ruby|[gm]?awk|sort|set-content|add-content|out-file|copy|copy-item|move-item|tee-object|sc|ac)\b")
 
@@ -145,9 +147,6 @@ def _aimed(text):
 
 _GLUED = re.compile(r"\w['\"](?:['\"]\w|\.\w)|['\"][^'\"\n]{0,200}['\"]['\"\\]|\\[^\w\s'\"\\]|\\ |\\['\"]|\w['\"]\s['\"]\w")
 _SIGNS = dict.fromkeys(map(ord, "\\'\""))
-
-
-_BIT = re.compile(r"\w+")
 
 
 def _longest(rx, s):
@@ -167,7 +166,8 @@ class Changes:
         self.ix, self.memo, self.new = ix, {}, {}
         self.calls = [c for c in ix.calls if c.tool in SHELL and c.text or c.inp is not None]
         self.vague, self.shapes, self.hands, self.whole_folders = None, {}, {}, set()
-        self.root, self.spelled, self.glued = None, {}, []      # glued: (number of the call, its text without quotes), where a word is put together of quoted parts
+        self.few = {}                                    # name -> self.whole_folders with it
+        self.root, self.spelled, self.glued = None, {}, None      # glued: the lines without their quotes, where a word is put together of quoted parts
         self.times, self.wild = [c.ts for c in self.calls], [None] * len(self.calls)
 
     def _path(self, w, k):
@@ -366,7 +366,12 @@ class Changes:
     def _unseen(self):
         """The numbers of the calls that wrote into a file whose name they do not show"""
         if self.vague is None:
-            self.vague = [i for i, c in enumerate(self.calls) if c.text and _PUTS.search(c.text) and re.search(r"[$`*]|\bxargs\b|\{\}", c.text) and any(e[1] == "unknown" for e in self._effects(c))]
+            self.ix.progress.stage("changes", len(self.calls))
+            self.vague = []
+            for i, c in enumerate(self.calls):
+                self.ix.progress.done = i
+                if c.text and re.search(r"[$`*]|\bxargs\b|\{\}", c.text) and _PUTS.search(c.text) and any(e[1] == "unknown" for e in self._effects(c)):
+                    self.vague.append(i)
         return self.vague
 
     @staticmethod
@@ -413,27 +418,28 @@ class Changes:
         thousands of files: they are not all compared with each other."""
         names = {os.path.basename(x) for p in self.ix.paths() for x in (p, os.path.dirname(p))} - {""}
         names |= {x for c in self.calls if c.text and "<<" in c.text for w in _aimed(c.text) for x in w.rstrip("/").split("/")[-2:] if x}
-        keys = names | {_longest(_WORD, x) for x in names} - {""}      # of `my plan.md` the word plan.md: only the lines with it are asked for the whole name
-        bits, self.bits = {_longest(_BIT, _flat(x)) for x in names} - {""}, collections.defaultdict(list)
-        self.keys, self.known_bits = keys, bits
+        self.keys = keys = names | {_longest(_WORD, x) for x in names} - {""}      # of `my plan.md` the word plan.md: only the lines with it are asked for the whole name
+        self.known_bits, self.glued = {_longest(Words.RUN, _flat(x)) for x in names} - {""}, Words()
+        self.numbers = {c.id: i for i, c in enumerate(self.calls)}
         self.names, self.root, self.named, self.whole = names, collections.defaultdict(list), collections.defaultdict(list), []
+        words = self.ix.words()
+        folders = {self.ix.calls[i].id for w, n in words.of.items() if _FOLDER_WORDS.fullmatch(w) for i in n}
         for i, c in enumerate(self.calls):
+            self.ix.progress.done = len(self.calls) + i
             self.root[rv.git_root(c.cwd) if c.cwd else ""].append(i)
             if c.inp is not None or not c.text:
                 self.whole.append(i)                     # looked at for every file
                 continue
-            if _FOLDERS.search(c.text):
+            if c.id in folders and _FOLDERS.search(c.text):
                 self.whole_folders.add(i)
             if _GLUED.search(c.text):
-                flat = _flat(c.text)
-                for w in bits.intersection(_BIT.findall(flat)):
-                    self.bits[w].append(len(self.glued))
-                self.glued.append((i, flat))
+                self.glued.add(i, _flat(c.text))
             for w in keys.intersection(_WORD.findall(c.text)):
                 self.named[w].append(i)
 
     def ready(self):
         if self.root is None:
+            self.ix.progress.stage("names", 2 * len(self.calls))      # the links first, then the names
             self._index()
         self._unseen()
 
@@ -445,11 +451,16 @@ class Changes:
                 got = self.named.get(name, [])
             else:                                        # a name with a space, or of a file only a command wrote
                 word = _longest(_WORD, name)
-                got = [i for i in (self.named.get(word, ()) if word in self.keys else range(len(self.calls))) if self.calls[i].text and name in self.calls[i].text]
-            bit = _longest(_BIT, bare)
-            more = {self.glued[j][0] for j in (self.bits.get(bit, ()) if bit in self.known_bits else range(len(self.glued))) if bare in self.glued[j][1]}
-            self.spelled[name] = sorted(more.union(got)) if more else got
+                got = [i for i in self.named.get(word, ()) if name in self.calls[i].text] if word in self.keys else [self.numbers[self.ix.calls[i].id] for i in self.ix.words().having(name)]
+            bit = _longest(Words.RUN, bare)
+            more = [i for i in self.glued.of.get(bit, ()) if bare in self.glued.texts[i]] if bit in self.known_bits else self.glued.having(bare)
+            self.spelled[name] = sorted({*more, *got}) if more else got
         return self.spelled[name]
+
+    def _folders_with(self, name):
+        if name not in self.few:
+            self.few[name] = self.whole_folders.intersection(self._with(name))
+        return self.few[name]
 
     def named_by(self, name):
         if self.root is None:
@@ -477,7 +488,7 @@ class Changes:
                 self._index()
             out, near = [], self._with(os.path.basename(path))
             folder = os.path.basename(os.path.dirname(path))
-            for i in {*near, *(self.whole_folders.intersection(self._with(folder)) if folder else ())}:
+            for i in {*near, *(self._folders_with(folder) if folder else ())}:
                 c = self.calls[i]
                 for e in self._effects(c) + self._new(c):
                     if (e[1] in _HANDS or len(e) > 4) and self._hits(e, path, self.ix.home) and self.ix.answer(c)["status"] in ("ran", "failed"):
@@ -526,7 +537,7 @@ class Changes:
         far, up = set(), os.path.dirname(path)
         while len(up) > 1 and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
             if up in self.root:
-                far.update(self.whole_folders.intersection(self._with(os.path.basename(up))))
+                far.update(self._folders_with(os.path.basename(up)))
             up = os.path.dirname(up)
         far = sorted(far)
         best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(far, "named")] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
@@ -587,7 +598,7 @@ class Texts:
         self.copies = collections.defaultdict(list)      # the first 16 signs of sha256(path) -> [(session, file name)]
         self.was = {}                                    # path -> [(where it lay before, when it was moved)]
         self._heredocs, self._body, self.copied, self.might = None, {}, set(), {}
-        self.changes, self.sizes = Changes(ix), {}
+        self.changes, self.sizes, self.told = Changes(ix), {}, {}
         ix.anew = self.changes.anew
         try:
             for s in os.scandir(copies) if copies else ():
@@ -607,10 +618,14 @@ class Texts:
     # ---------------------------------------------------------------- what the history holds of one path
     def _copy_time(self, sess, name):
         for place in reversed(self.ix.snaps.get(sess, ())):
-            d = self.ix.line(place)
-            for v in ((d.get("snapshot") or {}).get("trackedFileBackups") or {}).values():
-                if isinstance(v, dict) and v.get("backupFileName") == name and isinstance(v.get("backupTime"), str):
-                    return v["backupTime"][:24]
+            if place not in self.told:                   # the same few lines are asked for every file: the times of the copies in each, read once
+                got = {}
+                for v in ((self.ix.line(place).get("snapshot") or {}).get("trackedFileBackups") or {}).values():
+                    if isinstance(v, dict) and isinstance(v.get("backupTime"), str) and isinstance(v.get("backupFileName"), str):
+                        got.setdefault(v["backupFileName"], v["backupTime"][:24])
+                self.told[place] = got
+            if name in self.told[place]:
+                return self.told[place][name]
         return ""
 
     def _written_by_shell(self, path):
@@ -911,7 +926,7 @@ class Texts:
     def script(self, path, call):
         """-> (text, where it is from) of a script when it ran: "history", or "disk" (the file as it is now, not changed since), "disk-later"; (None, "")."""
         v = self.at(self.ix.norm(path), call.ts, blame=False)
-        if v.all and isinstance(v.data, bytes) and _ACTS.search(v.data.decode("utf-8", "replace")):      # who may have changed it: asked only of a script that deletes
+        if v.all and isinstance(v.data, bytes) and _deletes(v.data):      # who may have changed it: asked only of a script that deletes
             v = self.at(self.ix.norm(path), call.ts)
         if v.all and not isinstance(v.data, bytes):
             return None, ""
@@ -927,6 +942,12 @@ class Texts:
                 ran = datetime.datetime.fromisoformat(call.ts[:19] + "+00:00").timestamp()
                 return data.decode("utf-8", "replace"), "disk" if st.st_mtime <= ran + 1 else "disk-later"
         return (v.data.decode("utf-8", "replace"), "history") if v.all else (None, "")
+
+
+@functools.lru_cache(maxsize=256)
+def _deletes(data):
+    """Does the text of a script hold a word that deletes: the same script runs many times"""
+    return bool(_ACTS.search(data.decode("utf-8", "replace")))
 
 
 def _mark(path):

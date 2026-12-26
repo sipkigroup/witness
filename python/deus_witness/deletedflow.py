@@ -27,6 +27,7 @@ _NO_MATCH = re.compile(r"(?m)^(?:\S{1,200}:[ \t]*)?(?:line )?(?:\d+: )?no match(
 _NAMES_IT = {"cp", "mv", "rm", "rmdir", "mkdir", "cd", "pushd", "touch", "ln", "ls", "cat", "unlink"}
 _WORKS = {"cp", "mv", "ditto", "install"}
 _SPELLED = {"mv": "mv|Move-Item|move", "cp": "cp|Copy-Item|copy", "rm": "rm|Remove-Item|del", "mkdir": "mkdir|New-Item|md", "cd": "cd|Set-Location"}
+_AFTER = (":", ".exe") + tuple(x + ":" for x in " \t\n\r\f\v\x1c\x1d\x1e\x1f")      # what may stand after a program's name in its error
 _CMD_SAYS_NO = re.compile(r"(?i)^(?:The system cannot find|Access is denied|The process cannot access|A duplicate file name|Could Not Find|The syntax of the command)", re.M)      # cmd.exe names no program
 _ENDS = {"exit", "return", "break", "continue", "logout"}
 _QUIET = re.compile(r"2>|&>|>&|\|&")
@@ -217,7 +218,7 @@ class _Run:
         self.cut = any(not x[0] for x in found)          # bash with failglob also leaves the rest of the line
         self.loop = 0                                    # inside a loop one error is of one turn of it
         self.count = {}
-        self.calls = set()
+        self.calls, self.progs, self.low, self.no = set(), {}, None, None
         tokens = _tokens(parts)
         for k, x in tokens:
             if k == "cmd":
@@ -231,8 +232,13 @@ class _Run:
         self.list(_Tree(tokens).root, "sure", want, top=True)
 
     # ---------------------------------------------------------------- what one command can have answered
+    def _prog(self, text):
+        if text not in self.progs:
+            self.progs[text] = self._prog_of(text)
+        return self.progs[text]
+
     @staticmethod
-    def _prog(text):
+    def _prog_of(text):
         text = re.sub(r"\$\([^()]*\)", "_", text).rstrip()
         while text.endswith(")") and text.count(")") > text.count("("):
             text = text[:-1].rstrip()
@@ -243,7 +249,16 @@ class _Run:
         return name, args
 
     def _errors_of(self, prog):
+        if self.low is None:                             # letters of one alphabet, where to compare without capitals is to compare the small ones; "" for any other text
+            self.low = self.said[:200000].lower() if self.said.isascii() else ""
+        if ": " not in self.said or self.low and not any(x + y in self.low for x in _SPELLED.get(prog, prog).lower().split("|") for y in _AFTER):
+            return []                                    # most of what is printed names no such program: no need to look line by line
         return re.findall(r"(?mi)^(?:.*[\s/:])?(?:%s)(?:\.exe)?(?::\d+)?\s?: \S.*$" % _SPELLED.get(prog, re.escape(prog)), self.said[:200000])
+
+    def _cmd_says_no(self):
+        if self.no is None:
+            self.no = bool(_CMD_SAYS_NO.search(self.said[:200000]))
+        return self.no
 
     def can(self, node):
         """The answers this node can have given by itself"""
@@ -261,7 +276,7 @@ class _Run:
                 return frozenset((F,))
             if prog in _LOUD and self.known and not _QUIET.search(text) and not any(re.fullmatch(r"-[a-zA-Z]*[ni][a-zA-Z]*|--no-clobber|--interactive\S*|--update=none\S*", a) for a in args):
                 said = self._errors_of(prog)
-                if not said and _CMD_SAYS_NO.search(self.said[:200000]):
+                if not said and self._cmd_says_no():
                     return BOTH
                 if not said:
                     return frozenset((T,))
@@ -420,12 +435,16 @@ def of(place, out, status, memo):
     while place is not None:
         text, num, up = place
         k = text, up is None
+        part = up and ("part", up[0], up[1])
+        if up is not None and part not in memo:
+            memo[part] = _segments_ops(up[0])[up[1]][0]      # what this text stands in: the same for each of its programs
+        above = memo[part] if up is not None else ""
         if k not in memo:
-            strict = up is not None and bool(re.search(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*e", _segments_ops(up[0])[up[1]][0]))
+            strict = up is not None and bool(re.search(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*e", above))
             memo[k] = verdicts(text, out, status if up is None or status not in ("ran", "failed") else "inner", strict)
         got = memo[k]
         v = _both(v, got[num] if num < len(got) else "maybe")
-        if up is not None and re.match(r"[\s({!]*trap\s", _segments_ops(up[0])[up[1]][0]):
+        if up is not None and re.match(r"[\s({!]*trap\s", above):
             v = _both(v, "maybe")
         place = up
     return v
