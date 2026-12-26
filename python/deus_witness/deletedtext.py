@@ -28,14 +28,15 @@ import stat
 import unicodedata
 
 from . import review as rv, reviewdeeds as rd
-from .auditjudge import _redirs, git_sub
+from .auditjudge import _segments_ops, _redirs, git_sub
+from . import restorewin, reviewwin as rw
 from .deletedfind import _ACTS, SHELL, _open_plain, _quoted, listed
-from .wildcard import fits, in_quotes, only_brackets
+from .deletedwin import fits
+from .wildcard import in_quotes, only_brackets
 
 MAX_COPY = 8 * 1024 * 1024                               # a bigger copy is not read into memory: it is known by its place and written piece by piece
 PIECE = 1024 * 1024
 _BACKUP = re.compile(r"^([0-9a-f]{16})@v(\d{1,6})$")
-_MAYBE_RUN = re.compile(r"\|\||(?:^|[\s;&|(])(?:if|while|until|for|case|function)\s|\w\(\)")
 _TARGET = re.compile(r"(?:>|\btee(?:\s+-\w+)*)\s*(?:'([^'\n]{1,1000})'|\"([^\"\n]{1,1000})\"|([^\s'\"<>;&|()]{1,1000}))")
 
 
@@ -92,6 +93,29 @@ _ONTO = {"cp", "mv", "ln", "install", "rsync", "scp", "ditto"}
 _NAMED_ONLY = {"tee", "touch", "truncate", "curl", "wget", "dd"} | set(_IN_PLACE)
 
 
+_HANDS = ("to", "into", "given")                         # it has this very file, or its folder, in its hands
+_READS = set("""pytest unittest py_compile compileall mypy pyright pyflakes flake8 pylint pycodestyle bandit semgrep tsc jest vitest mocha ava tap playwright cypress shellcheck hadolint yamllint markdownlint
+htmlhint stylelint eslint coverage tox nox nosetests lint typecheck test check verify serve http.server json.tool preview less view look open xdg-open start code subl mate firefox chrome qlmanage""".split())
+_CHANGES_ALL = {"--fix", "--write", "-w", "-i", "--in-place", "--fix-only", "--unsafe-fixes", "--update-snapshot", "-u"}
+
+
+def _only_reads(prog, args):
+    """A program known only to look at the files it is given: a test, a linter that was not told to mend, a viewer; also behind `python3 -m`, npx, `uv run`, `npm run`"""
+    p = prog.lower()
+    if _CHANGES_ALL & set(args):
+        return False
+    if p in ("node", "deno") and "--check" in args or p in rd.SHELLS and any(re.fullmatch(r"-\w*n\w*", x) for x in args[:2]):
+        return True
+    first = [x for x in args if not x.startswith("-")][:2]
+    if p in ("ruff", "biome", "go", "cargo", "deno", "dotnet", "swift", "gradle"):
+        return first[:1] in (["check"], ["lint"], ["vet"], ["test"], ["build"], ["run"], ["clippy"])
+    if p in ("prettier", "black", "isort", "gofmt", "clang-format"):
+        return bool({"--check", "--diff", "-l", "--list-different", "-d"} & set(args))
+    if p in _READS or p in _LOOKS:
+        return True
+    return p in ("python", "python3", "npx", "uv", "uvx", "npm", "pnpm", "yarn", "bun", "bunx", "poetry", "pipx", "hatch", "rye") and any(x in _READS for x in first)
+
+
 _BY_PATTERN = re.compile(r"(?:\b(?:g?sed|perl|cp|mv|rsync|prettier|black|ruff|tar|patch)\b|>)[^\n]*[*$]|\{\}|\bgit\b[^\n]*\b(?:checkout|restore|reset|stash|pull|merge|rebase|switch|apply)\b|"
                          r"\b(?:prettier|black|ruff|gofmt|patch)\b")
 
@@ -103,14 +127,47 @@ _WRITES_IN = re.compile(r"""open\([^\n]*['"][rb]*[wax+]|\.write|write_text|write
 _QUOTED = re.compile(r"'([\w./~@+ -]{1,300}\.\w{1,10})'|\"([\w./~@+ -]{1,300}\.\w{1,10})\"")
 
 
+def _into(k):
+    """The files a program of the line writes into, with the variables of the line put in"""
+    return k.into if k.into is not None else _redirs(k.seg) if ">" in k.seg else []
+
+
+_FOLDERS = re.compile(r"(?i)\b(?:rsync|ditto|robocopy)\b|^(?:(?!\bgit\b)[^\n])*\bgit\b[^\n]*\b(?:checkout|restore|reset|stash)\b", re.M)      # writes into a folder without naming the files
+_ANY = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)?|\$\w+|\$.?|`[^`]*`?|\{\}|[*?]+|\[[^\[\]/]*\]")
+_PUTS = re.compile(r"(?i)>|\b(?:tee|cp|mv|install|ln|dd|rsync|ditto|truncate|curl|wget|g?sed|perl|ruby|[gm]?awk|sort|set-content|add-content|out-file|copy|copy-item|move-item|tee-object|sc|ac)\b")
+
+
+def _aimed(text):
+    """What a text with a heredoc may write into, by its look: the index of the names, checked word by word afterwards"""
+    out = [next(g for g in m.groups() if g) for m in _TARGET.finditer(text)]
+    return out + [w for ln in text.split("\n") if "<<" in ln and ">" in ln and len(ln) < 4000 and re.search(r"[\\'\"]", ln) for w in _redirs(ln)]
+
+
+_GLUED = re.compile(r"\w['\"](?:['\"]\w|\.\w)|['\"][^'\"\n]{0,200}['\"]['\"\\]|\\[^\w\s'\"\\]|\\ |\\['\"]|\w['\"]\s['\"]\w")
+_SIGNS = dict.fromkeys(map(ord, "\\'\""))
+
+
+_BIT = re.compile(r"\w+")
+
+
+def _longest(rx, s):
+    return max(rx.findall(s) or [""], key=len)
+
+
+def _flat(s):
+    """Without the signs a shell spells a name with"""
+    return s.translate(_SIGNS)
+
+
 class Changes:
     """Which command, after a text was known and before the file went, could have changed it? A program that is known only to look is not blamed; one that writes to what its
     line names is judged by those names; any other program (a build, a formatter, a script, a test) may have written anywhere in its project."""
 
     def __init__(self, ix):
-        self.ix, self.memo = ix, {}
+        self.ix, self.memo, self.new = ix, {}, {}
         self.calls = [c for c in ix.calls if c.tool in SHELL and c.text or c.inp is not None]
-        self.root = None
+        self.vague, self.shapes, self.hands, self.whole_folders = None, {}, {}, set()
+        self.root, self.spelled, self.glued = None, {}, []      # glued: (number of the call, its text without quotes), where a word is put together of quoted parts
         self.times, self.wild = [c.ts for c in self.calls], [None] * len(self.calls)
 
     def _path(self, w, k):
@@ -135,7 +192,7 @@ class Changes:
                         got[i] = (*e[:3], "name", *e[4:])
                     elif plain:
                         got[i] = (*e[:3], "plain", *e[4:])
-            self.memo[c.id] = got
+            self.memo[c.id] = [e for e in got if e[0] >= len(cmds) or self.ix.how(c, cmds[e[0]]) != "never"]
         return self.memo[c.id]
 
     def _read(self, c):
@@ -147,37 +204,49 @@ class Changes:
         cmds = self.ix.cmds(c)
         if not cmds and c.text.strip():
             out.append((0, "any", root, ()))
+            if _PUTS.search(c.text):
+                out.append((0, "unknown", root, None))
         for n, k in enumerate(cmds):
             here = k.cwd if k.cwd and "\0" not in k.cwd else None
-            for w in _redirs(k.seg) if ">" in k.seg else ():
-                w = w.strip("'\"")
+            for w in _into(k):
                 if not w or w.startswith("&") or w == "/dev/null":
                     continue
-                out.append((n, "unknown", root, None) if "$" in w or "`" in w else (n, "to", self._path(w, k) or root, None))
+                out.append((n, "unknown", root, (w, k.cwd)) if "$" in w or "`" in w else (n, "to", self._path(w, k) or root, None))
             p, a = k.prog, [x for x in k.args if x]
             code = rd.inline_code(k) or "" if p in rd.INTERP else ""
             if code and _WRITES_IN.search(code):         # code given on the line itself that writes: the files it names are named
                 out += [(n, "to", self._path(w, k) or root, None) for w in dict.fromkeys(x for m in _QUOTED.finditer(code) for x in m.groups() if x)]
             wide = (n, "any", root if here is None or rd._under(here, root) else rv.git_root(here), tuple(self._path(x, k) for x in a[:80] if "/" in x and "$" not in x and len(x) < 1000))
-            if p in _IN_PLACE and (p not in ("ruby", "perl", "awk", "gawk") or not any(re.search(r"\.(rb|pl|awk)$", x) for x in a)):
+            if p.lower() in ("add-content", "ac", "set-content", "sc", "out-file", "clear-content", "tee-object"):      # PowerShell: the first word that belongs to no flag
+                to = [x for i, x in enumerate(a) if not x.startswith("-") and (not i or a[i - 1].lower() not in ("-value", "-encoding", "-inputobject", "-width", "-variable"))]
+                out += [(n, "unknown", root, (x, k.cwd)) if "$" in x else (n, "to", self._path(x, k) or root, None) for x in to[:1]]
+            elif p in _IN_PLACE and (p not in ("ruby", "perl", "awk", "gawk") or not any(re.search(r"\.(rb|pl|awk)$", x) for x in a)):
                 if any(re.fullmatch(_IN_PLACE[p], x) for x in a):
                     names = [x for x in a if not x.startswith("-")]
-                    out += [(n, "unknown", root, None) if re.search(r"[$`]|\{\}", x) else (n, "to", self._path(x, k) or root, None) for x in names]
-                    if len(names) < 2:                   # `xargs sed -i s/a/b/`: the files come from elsewhere
+                    if names and p != "sort" and not any(re.match(r"-\w*[ef]$|--expression|--file", x) for x in a):
+                        out += [(n, "to", self._path(names[0], k) or root, None)] * ("$" not in names[0])      # `s/a/$B/` is no file; a name in its place would be
+                        names = names[1:]
+                    out += [(n, "unknown", root, (x, k.cwd)) if re.search(r"[$`]|\{\}", x) else (n, "to", self._path(x, k) or root, None) for x in names]
+                    if not names:                        # `xargs sed -i s/a/b/`: the files come from elsewhere
                         out.append((n, "unknown", root, None))
-                elif p in ("perl", "ruby") and rd.inline_code(k):
-                    out.append(wide)
+                elif p in ("perl", "ruby"):
+                    out += [wide] * bool(rd.inline_code(k)) + self._given(n, k, a, root)
             elif p in _NAMED_ONLY:
                 if p not in ("touch", "dd") or p == "dd":
-                    out += [(n, "unknown", root, None) if "$" in x else (n, "to", self._path(x.split("=", 1)[-1] if p == "dd" else x, k) or root, None) for x in a if not x.startswith("-") and "://" not in x]
+                    aim = [x[3:] for x in a if x.startswith("of=")] if p == "dd" else [y for x, y in zip(a, a[1:]) if x in ("-o", "-O", "--output", "--output-document")] if p in ("curl", "wget") else a
+                    out += [(n, "to", self._path(x.split("=", 1)[-1] if p == "dd" else x, k) or root, None) for x in a if not x.startswith("-") and "://" not in x and "$" not in x]
+                    out += [(n, "unknown", root, (x, k.cwd)) for x in aim if "$" in x and not x.startswith("-")]
                     if p in ("curl", "wget") and any(re.fullmatch(r"-[a-zA-Z]*O|--remote-name", x) for x in a) or p == "wget" and "-O" not in a:
                         out += [(n, "to", self._path(x.rsplit("/", 1)[-1].split("?")[0] or "index.html", k) or root, None) for x in a if "://" in x]
             elif p in _ONTO:
                 pos = [x for x in a if not x.startswith("-")]
                 if len(pos) > 1 and not re.match(r"[\w.@-]+:", pos[-1]):
                     names = None if any(re.search(r"[*?$`]|/\.?$|^\.$", x) for x in pos[:-1]) or p in ("rsync", "ditto") else tuple(os.path.basename(x) for x in pos[:-1])
-                    out.append((n, "unknown", root, None) if "$" in pos[-1] or "{}" in pos[-1] else
-                               (n, "unknown", self._path(pos[-1], k) or root, None) if any(re.search(r"[*?$`]", x) for x in pos[:-1]) else (n, "into", self._path(pos[-1], k) or root, names))      # which files a pattern took is not said: beside none of them
+                    vague = [x for x in pos[:-1] if re.search(r"[*?$`]", x)]
+                    if "$" not in pos[-1] and vague:
+                        out += [(n, "unknown", self._path(pos[-1], k) or root, (pos[-1].rstrip("/") + "/" + os.path.basename(x.rstrip("/")), k.cwd)) for x in vague]
+                    out.append((n, "unknown", root, (pos[-1], k.cwd)) if "$" in pos[-1] or "{}" in pos[-1] else
+                               (n, "into", self._path(pos[-1], k) or root, tuple(os.path.basename(x) for x in pos[:-1] if x not in vague)) if vague else (n, "into", self._path(pos[-1], k) or root, names))      # which files a pattern took is not said: beside none of them
             elif p == "git":
                 sub, a_, at = git_sub(k.args)
                 if sub not in _GIT_LOOKS:
@@ -192,21 +261,132 @@ class Changes:
                 i = next(i for i, x in enumerate(a) if x in ("-exec", "-execdir", "-ok"))
                 q = os.path.basename(a[i + 1]) if i + 1 < len(a) else ""
                 if q not in _LOOKS and not (q in _IN_PLACE and not any(re.fullmatch(_IN_PLACE[q], x) for x in a[i + 2:])):
-                    out += [(n, "any", self._path(r, k) or root, ()) for r in rd._find_roots(a)]
+                    rules = tuple(a[j + 1] for j, x in enumerate(a[:i]) if x in ("-name", "-iname") and a[j - 1] not in ("!", "-not"))
+                    out += [(n, "rule" if rules else "any", self._path(r, k) or root, rules) for r in rd._find_roots(a)]
             elif p == "xargs":
                 r = rd._after_xargs(a)
                 q = os.path.basename(r[0]) if r else ""
                 if q and q not in _LOOKS and not (q in _IN_PLACE and not any(re.fullmatch(_IN_PLACE[q], x) for x in r[1:])):
                     out.append(wide)
+                    out += [(n, "rule", self._path(r_, u) or root, tuple(u.args[j + 1] for j, x in enumerate(u.args[:-1]) if x in ("-name", "-iname") and u.args[j - 1] not in ("!", "-not")))
+                            for u in k.up if u.prog == "find" and not _only_reads(q, r[1:]) for r_ in rd._find_roots(u.args)]
+                    before = len(out)
+                    if q in _IN_PLACE or q in _ONTO or q in _NAMED_ONLY:      # `ls src/*.py | xargs sed -i ...`: the files are named by what stands before it
+                        for u in k.up:
+                            if u.prog == "find":
+                                rules = tuple(u.args[j + 1] for j, x in enumerate(u.args[:-1]) if x in ("-name", "-iname") and u.args[j - 1] not in ("!", "-not"))
+                                out += [(n, "rule", self._path(r, u) or root, rules) for r in rd._find_roots(u.args)] if rules else []
+                            elif u.prog in ("ls", "echo", "printf"):
+                                out += [(n, "to", self._path(x, u) or root, None) for x in u.args if not x.startswith("-") and "$" not in x and re.search(r"[./*]", x)]
+                        if len(out) == before:           # the names came from a list this reader does not see
+                            to = r[-1] if q in _ONTO and len(r) > 1 and "{}" not in r[-1] else None
+                            out.append((n, "unknown", root, (to.rstrip("/") + "/$x", k.cwd) if to else None))
             elif p in ("sh", "bash", "zsh", "dash", "eval") and any(re.fullmatch(r"-[a-z]*c", x) for x in a[:3]):
                 pass                                     # what it was given to run is in the list by itself
             elif p in _FORMATS or p in ("eslint", "ruff", "stylelint") and "--fix" in a:
                 out.append(wide)
                 out += [(n, "to", self._path(x, k) or root, None) for x in a if not x.startswith("-") and re.search(r"\.\w+$", x) and "$" not in x]
+                out += self._given(n, k, a, root)
+            elif rw.ON[0] and re.match(r"(?i)(?:get|test|select|measure|sort|where|format|compare|resolve|split|join|convertto|convertfrom|write|true)\b", p):
+                pass                                     # PowerShell: only looks
             elif p not in _LOOKS and p != "find" and not re.fullmatch(r"[\w.-]+\(\)|[{}()]|function|done|fi|esac|in|case|for|while|if|then|do|else", p):
                 if a[:1] not in (["--version"], ["-V"], ["--help"], ["-h"]):
-                    out.append(wide)
+                    out += [wide] + self._given(n, k, a, root)
         return out
+
+    def perhaps_after(self, path, since, sess):
+        """The last command after that moment (time, number of the program) that wrote into a file it does not name, and that can have been this one -> as one()"""
+        for i in reversed(self._unseen()):
+            c = self.calls[i]
+            if c.ts < since[0]:
+                break
+            if c.sess != sess:
+                continue
+            near = os.path.dirname(path) == self.ix.norm(rd.norm_path(c.cwd or "")) or _flat(os.path.basename(path)) in _flat(c.text)      # `"$f"` alone says nothing: a file beside it, or one the line names
+            n = next((e[0] for e in self._effects(c) if near and (c.ts, e[0]) > since and self._can_be(e, path)), None)
+            if n is not None and self.ix.answer(c)["status"] in ("ran", "failed"):
+                return c, n, False, True
+        return None
+
+    def _given(self, n, k, a, root):
+        """[(n, "given", root, paths)]: a script or a program that was given files by name, `python3 fix.py docs/a.md`: what it does with them the line does not say, only what
+        is known to read alone is left out. The script itself is no such file"""
+        if _only_reads(k.prog, a):
+            return []
+        own = None
+        words, script = [], k.prog in rd.INTERP or k.prog in rd.SHELLS or k.prog in ("deno", "bun", "tsx", "ts-node", "source", ".")
+        for i, x in enumerate(a[:400]):
+            if script and (x == "-" or x in ("-c", "-e", "-m", "--eval", "-p", "-pe", "-ne")):
+                script = False                           # the code came in, or stands in the next word
+                if x != "-":
+                    words.append(None)
+                continue
+            if words and words[-1] is None:
+                words[-1] = ""
+                continue
+            if re.match(r"--?[\w-]+=|[A-Za-z_]\w*=", x):
+                x = x.split("=", 1)[1]
+            elif x.startswith("-"):
+                continue
+            elif script:
+                script, own = False, (os.path.dirname(x), os.path.splitext(x)[1])
+                continue
+            if own and "$" in k.top and (os.path.dirname(x), os.path.splitext(x)[1]) == own:      # `for f in a b; do node test/$f.mjs; done`: each of them is a script of its own
+                continue
+            words.append(x)
+        home = self.ix.home
+        got = {self._path(x, k) for x in words if x and len(x) < 1000 and not re.search(r"[$`\n]|://", x)} - {None, "/", home, root}
+        got = tuple(p for p in got if not rd._under(root or "/", p) and not rd._under(home, p))
+        return [(n, "given", root, got)] if got else []
+
+    def _can_be(self, e, path):
+        """A file whose name is in a variable: can it have been this one? By what is seen of the name: its folder, its ending"""
+        if e[1] != "unknown":
+            return False
+        if e[3] is None:
+            return rd._under(path, e[2] or "")
+        rx, far = self._shape(*e[3])
+        return bool(rx.match(path)) and (far or rd._under(path, e[2] or ""))
+
+    def _shape(self, w, cwd):
+        """-> (what the name can be, is its folder written from the top)"""
+        k = w, cwd
+        if k not in self.shapes:
+            home, at = self.ix.home, "" if "\0" in (cwd or "") else rd.norm_path(cwd or "")
+            w = rd.plain(rw.posix(w) if rw.ON[0] else w)
+            w = home + w[1:] if w.startswith("~/") else w
+            far = w.startswith("/")
+            bits = _ANY.split(re.sub(r"(?:^|(?<=/))\./", "", w))
+            rx = ".*".join(map(re.escape, bits))
+            if not far and bits[0]:                      # begins with letters: it stands in the folder of the line
+                rx = (re.escape(at.rstrip("/")) if at else ".*") + "/" + rx
+            self.shapes[k] = re.compile((r"(?:/private)?" if far else "") + rx + r"(?:/[^/]*)?\Z" * w.endswith("/") + r"\Z", re.S), far
+        return self.shapes[k]
+
+    def _unseen(self):
+        """The numbers of the calls that wrote into a file whose name they do not show"""
+        if self.vague is None:
+            self.vague = [i for i, c in enumerate(self.calls) if c.text and _PUTS.search(c.text) and re.search(r"[$`*]|\bxargs\b|\{\}", c.text) and any(e[1] == "unknown" for e in self._effects(c))]
+        return self.vague
+
+    @staticmethod
+    def _likely(e, c, path):
+        """It writes to a file whose name is in a variable, and the line gives this name to a variable, a function or a shell: `sh -c 'sort "$1" > "$2"' _ a.md b.md`"""
+        name = os.path.basename(path)
+        if e[1] == "rule":
+            return True
+        if e[1] != "unknown" or not c.text or name not in c.text and _flat(name) not in _flat(c.text[:20000]):
+            return False
+        rx = re.compile(r"(?<![\w.-])%s(?![\w-]|\.\w)" % re.escape(_flat(name)))
+        for seg, _ in _segments_ops(c.text[:20000]):
+            seg = _flat(seg)
+            if not rx.search(seg):
+                continue
+            words = rd._strip_head(seg).split(None, 1)
+            prog = os.path.basename(words[0]) if words else ""
+            if re.match(r"\s*(?:for|select)\s", seg) or "=" in prog and rx.search(rd._strip_head(seg)) or prog in ("sh", "bash", "zsh", "dash", "set", "xargs") or re.search(r"(?:^|[\s;(])%s\s*\(\s*\)|function\s+%s\b" % ((re.escape(prog),) * 2), c.text[:20000]):
+                return True
+        return False
 
     @staticmethod
     def _hits(e, path, home):
@@ -220,6 +400,10 @@ class Changes:
                 return False
             rel = path[len(at.rstrip("/")) + 1:]
             return names is None or rel.split("/")[0] in names
+        if kind == "given":
+            return any(n == path or rd._under(path, n) for n in names)
+        if kind == "rule":
+            return bool(at) and rd._under(path, at) and any(fits(os.path.basename(path), n) for n in names)
         if at and at not in ("/", home) and rd._under(path, at):
             return True
         return kind == "any" and any(n and (n == path or n not in ("/", home) and rd._under(path, n)) for n in names or ())
@@ -228,28 +412,78 @@ class Changes:
         """One pass: which calls ran in which project, and which name a file or its folder that the history knows. A long history has a hundred thousand calls and
         thousands of files: they are not all compared with each other."""
         names = {os.path.basename(x) for p in self.ix.paths() for x in (p, os.path.dirname(p))} - {""}
-        names |= {x for c in self.calls if c.text and "<<" in c.text for m in _TARGET.finditer(c.text) for x in next(g for g in m.groups() if g).rstrip("/").split("/")[-2:] if x}
+        names |= {x for c in self.calls if c.text and "<<" in c.text for w in _aimed(c.text) for x in w.rstrip("/").split("/")[-2:] if x}
+        keys = names | {_longest(_WORD, x) for x in names} - {""}      # of `my plan.md` the word plan.md: only the lines with it are asked for the whole name
+        bits, self.bits = {_longest(_BIT, _flat(x)) for x in names} - {""}, collections.defaultdict(list)
+        self.keys, self.known_bits = keys, bits
         self.names, self.root, self.named, self.whole = names, collections.defaultdict(list), collections.defaultdict(list), []
         for i, c in enumerate(self.calls):
             self.root[rv.git_root(c.cwd) if c.cwd else ""].append(i)
             if c.inp is not None or not c.text:
                 self.whole.append(i)                     # looked at for every file
                 continue
-            for w in names.intersection(_WORD.findall(c.text)):
+            if _FOLDERS.search(c.text):
+                self.whole_folders.add(i)
+            if _GLUED.search(c.text):
+                flat = _flat(c.text)
+                for w in bits.intersection(_BIT.findall(flat)):
+                    self.bits[w].append(len(self.glued))
+                self.glued.append((i, flat))
+            for w in keys.intersection(_WORD.findall(c.text)):
                 self.named[w].append(i)
 
+    def ready(self):
+        if self.root is None:
+            self._index()
+        self._unseen()
+
     def _with(self, name):
-        """The numbers of the calls whose text holds this name"""
-        if name in self.names and _WORD.fullmatch(name):
-            return self.named.get(name, [])
-        if name not in self.named:                       # a name with a space, or of a file only a command wrote
-            self.named[name] = [i for i, c in enumerate(self.calls) if c.text and name in c.text]
-        return self.named[name]
+        """The numbers of the calls whose text holds this name, in any spelling of the shell: my\\ plan.md, "my plan".md, 'my pl'"an.md\""""
+        if name not in self.spelled:
+            bare = _flat(name)
+            if name in self.names and _WORD.fullmatch(name):
+                got = self.named.get(name, [])
+            else:                                        # a name with a space, or of a file only a command wrote
+                word = _longest(_WORD, name)
+                got = [i for i in (self.named.get(word, ()) if word in self.keys else range(len(self.calls))) if self.calls[i].text and name in self.calls[i].text]
+            bit = _longest(_BIT, bare)
+            more = {self.glued[j][0] for j in (self.bits.get(bit, ()) if bit in self.known_bits else range(len(self.glued))) if bare in self.glued[j][1]}
+            self.spelled[name] = sorted(more.union(got)) if more else got
+        return self.spelled[name]
 
     def named_by(self, name):
         if self.root is None:
             self._index()
         return self._with(name)
+
+    def _new(self, c):
+        """[(number of the program, "to", path)]: what only makes a file, and changes nothing in one that is there"""
+        if c.id not in self.new:
+            self.new[c.id] = [(n, "to", self._path(w, k), None) for n, k in enumerate(self.ix.cmds(c) if c.tool in SHELL else ()) if k.prog.lower() in ("touch", "new-item", "ni", "ln") and self.ix.how(c, k) != "never"
+                              for w in [x for x in k.args if x and not x.startswith("-")][-1 if k.prog == "ln" else 0:] if "$" not in w]
+        return self.new[c.id]
+
+    def anew(self, path, since, until):
+        """The last command that made this file or wrote into it between two moments, each (time, number of the program) -> (call, number), or None. One list of the ways for
+        everybody: what may have changed a text (one) and what lies there again after a delete are read from the same words."""
+        got = self._hands_on(path)
+        i = bisect.bisect_left(got, (*until, -1)) - 1
+        return (self.calls[got[i][2]], got[i][1]) if i >= 0 and got[i][:2] > since else None
+
+    def _hands_on(self, path):
+        """[(time, number of the program, number of the call)] of every command that made this file or wrote into it by name: read once for a path"""
+        if path not in self.hands:
+            if self.root is None:
+                self._index()
+            out, near = [], self._with(os.path.basename(path))
+            folder = os.path.basename(os.path.dirname(path))
+            for i in {*near, *(self.whole_folders.intersection(self._with(folder)) if folder else ())}:
+                c = self.calls[i]
+                for e in self._effects(c) + self._new(c):
+                    if (e[1] in _HANDS or len(e) > 4) and self._hits(e, path, self.ix.home) and self.ix.answer(c)["status"] in ("ran", "failed"):
+                        out.append((c.ts, e[0], i))
+            self.hands[path] = sorted(out)
+        return self.hands[path]
 
     def one(self, path, since, until, last=None, first=None):
         """-> (the call, number of its program, does the line name the file or write over the whole project by its nature), or None. since, until: times;
@@ -272,26 +506,39 @@ class Changes:
                     if not self.wild[numbers[n]]:
                         continue
                 mine, end = first is not None and c is first[0], last is not None and c is last[0]
-                got = [e for e in self._effects(c) if (not mine or e[0] > first[1]) and (not end or e[0] < last[1]) and (not strong or e[1] in ("to", "into") or len(e) > 4) and self._hits(e, path, self.ix.home)]
+                got = [e for e in self._effects(c) if (not mine or e[0] > first[1]) and (not end or e[0] < last[1]) and (self._can_be(e, path) if strong == "unseen" else (not strong or e[1] in _HANDS or len(e) > 4 or self._likely(e, c, path)) and self._hits(e, path, self.ix.home))]
                 if not got:
                     continue
                 a = self.ix.answer(c)
                 if a["status"] == "refused" or not mine and not end and c.ts <= since and (a["ts"] or c.ts) <= since:
                     continue
-                return numbers[n], c, got[0][0], any(e[1] in ("to", "into") or len(e) > 4 for e in got)
+                return numbers[n], c, got[0][0], any(e[1] in _HANDS or len(e) > 4 or self._likely(e, c, path) for e in got)
             return None
         ups, up = [], path
         while len(up) > 1:
             up = os.path.dirname(up)
             if up in self.root and up not in ("/", self.ix.home):
                 ups.append(self.root[up])
-        near = [os.path.basename(path), os.path.basename(os.path.dirname(path))]
-        best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
+        near, up = [os.path.basename(path)], os.path.dirname(path)
+        while len(up) > 1 and len(near) < 7 and (len(near) < 2 or up not in self.root):      # and the folders above it: `./fmt.sh docs`
+            near.append(os.path.basename(up))
+            up = os.path.dirname(up)
+        far, up = set(), os.path.dirname(path)
+        while len(up) > 1 and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
+            if up in self.root:
+                far.update(self.whole_folders.intersection(self._with(os.path.basename(up))))
+            up = os.path.dirname(up)
+        far = sorted(far)
+        best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(far, "named")] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
+        if best is None:
+            best = seek(self._unseen(), "unseen")
+            if best:
+                return (*best[1:3], best[3], not best[3])
         if best is None:
             best = max((x for x in [seek(r, "") for r in ups] if x), key=lambda x: x[0], default=None)
         if best is None:                                 # run elsewhere, on this project by its name
             best = seek(self._with(os.path.basename(rv.git_root(os.path.dirname(path)))), "") if len(path.split("/")) > 3 else None
-        return best and best[1:]
+        return best and (*best[1:], False)
 
 
 class Stored:
@@ -305,7 +552,7 @@ class Stored:
         return self.size
 
     def pieces(self):
-        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise OSError("not a file")
@@ -317,11 +564,14 @@ class Stored:
 
 
 class Version:
-    __slots__ = ("state", "data", "ts", "src", "later", "have", "total", "maybe", "proof", "size_was", "was", "base")
+    __slots__ = ("state", "data", "ts", "src", "later", "have", "total", "maybe", "proof", "size_was", "was", "base", "might", "over", "note")
 
     def __init__(self, state="none", data=None, ts="", src="", later=0, have=0, total=0):
         self.state, self.data, self.ts, self.src, self.later, self.have, self.total = state, data, ts, src, later, have, total
-        self.maybe = None                                # (call, number of the program in its line) that may have changed the file after this text
+        self.maybe = None                                # (call, number of the program in its line, does it name the file, does it write into a file it does not name): may have changed it after this text
+        self.might = None                                # (another file, call, number of the program): a line that does not always run may have put it in its place
+        self.note = ""                                   # "undone": git took the changes back after it; "anew": the file was deleted after it, and made anew
+        self.over = None                                 # (another file, when, perhaps, call): this is the text from before that one was put over it
         self.was, self.base = "", None                   # the name the file had when this text was seen; when it was last surely known (_at)
         self.proof, self.size_was = "", None             # "copy" | "size" | "picture": why it is called whole; the size a listing shows, when it is another one
 
@@ -333,10 +583,12 @@ class Version:
 class Texts:
     def __init__(self, ix, copies=None):
         self.ix, self.dir, self.memo = ix, copies, {}
+        self.places = None
         self.copies = collections.defaultdict(list)      # the first 16 signs of sha256(path) -> [(session, file name)]
         self.was = {}                                    # path -> [(where it lay before, when it was moved)]
-        self._heredocs, self._body, self.copied = None, {}, set()
+        self._heredocs, self._body, self.copied, self.might = None, {}, set(), {}
         self.changes, self.sizes = Changes(ix), {}
+        ix.anew = self.changes.anew
         try:
             for s in os.scandir(copies) if copies else ():
                 if s.is_dir(follow_symlinks=False):
@@ -349,7 +601,7 @@ class Texts:
 
     def moved(self, places):
         """What was moved or copied where (deletedfind.Places): the text of a file is known under the name it had, and a file put over another one takes its place."""
-        self.was, self.copied = places.was, places.copies
+        self.was, self.copied, self.might, self.places = places.was, places.copies, places.might, places
         self.memo.clear()                                # what was asked before that did not know it
 
     # ---------------------------------------------------------------- what the history holds of one path
@@ -367,20 +619,18 @@ class Texts:
             self._heredocs = collections.defaultdict(dict)
             for c in self.ix.calls:
                 if c.tool in SHELL and "<<" in c.text and (">" in c.text or "tee" in c.text):
-                    for m in _TARGET.finditer(c.text):
-                        self._heredocs[next(g for g in m.groups() if g).rstrip("/").rsplit("/", 1)[-1]][c.id] = c
+                    for w in _aimed(c.text):
+                        self._heredocs[w.rstrip("/").rsplit("/", 1)[-1]][c.id] = c
         return [(c, body, n) for c in self._heredocs.get(os.path.basename(path), {}).values() for p, body, n in self._bodies(c) if p == path]
 
     def _bodies(self, c):
         if c.id not in self._body:
             out = self._body[c.id] = []
             quoted = re.search(r"<<-?\s?['\"\\]", c.text)
-            plain = rd._heredocs(c.text)[0]
             for n, k in enumerate(self.ix.cmds(c)):
                 if k.prog in ("cat", "tee") and k.body is not None and "\0" not in (k.cwd or "") and (quoted or not re.search(r"[$`\\]", k.body)):
-                    to = [w.strip("'\"") for w in _redirs(k.seg)] if k.prog == "cat" else [a for a in k.args if not a.startswith("-")]
-                    mark = re.search(r"<@HD\d+@", k.seg)
-                    if mark is None or _MAYBE_RUN.search(plain[:plain.find(mark.group(0))]):
+                    to = _into(k) if k.prog == "cat" else [a for a in k.args if not a.startswith("-")]
+                    if self.ix.how(c, k) != "sure":
                         continue                         # behind an `if`, a `||`, in a loop or a function: it may not have been written, or not once
                     if ">>" in k.seg or "-a" in k.args or "<<-" in k.seg or k.prog == "cat" and [a for a in k.args if a != "-"]:
                         continue
@@ -389,6 +639,9 @@ class Texts:
 
     def _copies_of(self, path):
         """The history may spell /tmp and /var as the Mac does, /private/tmp and /private/var"""
+        if rw.ON[0]:                                     # `C:\\...`, and some start Claude Code from a folder spelled `c:\\...`
+            n = rw.native(path)
+            return [x for p in (n, n[:1].lower() + n[1:]) for x in self.copies.get(_mark(p), ())]
         both = [path] + ["/private" + path] * path.startswith(("/tmp/", "/var/"))
         return [x for p in both for x in self.copies.get(_mark(p), ())]
 
@@ -421,8 +674,15 @@ class Texts:
             return self.memo[k]
         try:
             v = self._at(path, before, last, blame)
-            if _d < 40 and self.was:
+            if _d < 40 and (self.was or self.might):
                 v = self._put_over(path, before, last, blame, v, _d)
+            if blame and self.places is not None and v.state != "none" and not v.over and not (v.maybe and v.maybe[2]):
+                gone, end = self.places.gone_since(path, v.ts), (before, last[1] if last else 1 << 30)
+                it = self.changes.anew(path, gone, end) if gone and gone < end else None
+                if it and not any(c is it[0] and n == it[1] for _, c, n in self.was.get(path, ())):                                   # deleted after this text, and made anew: what was in it then is not known
+                    v = copy.copy(v)
+                    v.maybe, v.proof = (*it, True, False), ""
+                    v.state = "text" if v.state == "whole" else v.state
         except Exception:      # noqa: BLE001
             self.ix.skip(path)
             v = Version()
@@ -431,8 +691,19 @@ class Texts:
 
     def _put_over(self, path, before, last, blame, own, _d):
         """Another file was moved or copied to this place after the last text known here: then the text is that one's."""
-        got = self.was.get(path, ())
         end = (before, last[1] if last else 1 << 30)
+        v, since = self._came(path, before, last, blame, own, _d, end)
+        got = [x for x in self.might.get(path, ()) if since < (x[1].ts, x[2]) < end and x[0] != path] if blame else []
+        if got:                                          # a line that may not have run could have put another file there: said, and the proven text stays
+            v = copy.copy(v)
+            v.might = max(got, key=lambda x: (x[1].ts, x[2]))
+            if v.state == "whole":
+                v.state, v.proof = "text", ""
+        return v
+
+    def _came(self, path, before, last, blame, own, _d, end):
+        """-> (the text of what surely was moved or copied there last, or what is known of the place itself; since when)"""
+        got, over = self.was.get(path, ()), None
         for old, c, n in sorted(got, key=lambda x: (x[1].ts, x[2]), reverse=True):
             if (c.ts, n) >= end or old == path:
                 continue
@@ -440,16 +711,24 @@ class Texts:
                 break                                    # what is known here is newer
             o = self.at(old, c.ts, (c, n), _d + 1, blame)
             if o.state == "none" or o.state == "part" and own.state == "part" and own.have > o.have:
+                over = over or (old, c.ts, False, c)     # surely put here, and what was in it is not known: anything older is the text from before it
                 continue
             v = copy.copy(o)
+            v.over = over or o.over
             name = os.path.basename(old)
             v.was = o.was or (("=" if (path, c.id, n) in self.copied else "") + name if name != os.path.basename(path) else "")      # `=`: a copy, not another name
             later = self.changes.one(path, c.ts, before, last, (c, n)) if blame else None
             if later is not None:
-                v.maybe = later
+                if later[2] or not v.maybe or later[3] >= v.maybe[3] and not v.maybe[2]:      # a build that ran after the copy does not hide the command that is known to have written into the file
+                    v.maybe = later
                 v.state, v.proof = ("text", "") if v.state == "whole" else (v.state, v.proof)
-            return v
-        return own
+            return v, (c.ts, n)
+        b = own.base
+        if over and own.state != "none":
+            own = copy.copy(own)
+            own.over = over
+            own.state, own.proof = ("text", "") if own.state == "whole" else (own.state, own.proof)
+        return own, ("", -1) if not b else (b[1][0].ts, b[1][1]) if b[1] else (b[0], -1)
 
     def _at(self, path, before, last, blame=True):
         cur, best, later, parts, total = None, None, 0, [], 0      # cur: the text now, when sure; best: (bytes, when, from); parts: [(first line, lines, when)]
@@ -535,16 +814,23 @@ class Texts:
                     v.state, v.proof = "whole", best[2]
                 else:
                     size = self._size(path, base[0], before)
-                    if size == len(best[0]):
+                    ends = best[0].count(b"\n") if rw.ON[0] and isinstance(best[0], bytes) and b"\r" not in best[0] else 0
+                    if ends > 3 and size == len(best[0]) + ends:      # one byte more for every line: the file had the line ends of Windows (3 could be the mark of UTF-8)
+                        v.data = best[0].replace(b"\n", b"\r\n")
+                        v.state, v.proof = "whole", "size"
+                    elif size == len(best[0]):
                         v.state, v.proof = "whole", "size"
                     elif size is not None:
                         v.size_was = size
             return v
         if parts and parts[0][0] in ("picture", "damaged"):
             total -= isinstance(parts[0][1], bytes) and parts[0][0] == "damaged" and parts[0][1].endswith(b"\n")      # the end of the last line is not a line
-            return Version("part", parts[0][1], parts[0][2], parts[0][0], later, total, total)
+            v = Version("part", parts[0][1], parts[0][2], parts[0][0], later, total, total)
+        elif parts:
+            v = self._joined(parts, total, later)
         if parts:
-            return self._joined(parts, total, later)
+            v.maybe = self.changes.one(path, min(p[2] for p in parts), before, last) if blame else None
+            return v
         return Version(later=later)
 
     def _size(self, path, since, before):
@@ -552,7 +838,7 @@ class Texts:
         up, got = os.path.dirname(path), None
         for s in {c.sess for c in self.ix.paths().get(path, ())} | {c.sess for c, _, _ in self._written_by_shell(path)}:
             for c in self.ix.by_sess[s]:
-                if since <= c.ts < before and c.tool in SHELL and re.search(r"\bls\b", c.text):
+                if since <= c.ts < before and c.tool in SHELL and re.search(r"\bls\b" if not rw.ON[0] else r"(?i)\b(?:ls|dir|gci|get-childitem)\b", c.text):
                     if c.id not in self.sizes:
                         self.sizes[c.id] = listed(self.ix, c)
                     n = self.sizes[c.id].get(path)
@@ -632,7 +918,7 @@ class Texts:
         if v.all and not v.later and not v.maybe:
             return v.data.decode("utf-8", "replace"), "history"
         try:
-            st = os.lstat(path)
+            path, st = rw.native(path), os.lstat(rw.native(path)) if rw.placed(path) else None
         except (OSError, ValueError):
             st = None
         if st is not None and stat.S_ISREG(st.st_mode):
@@ -659,6 +945,22 @@ class NoRoom(OSError):
 _FULL = {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.ENODEV, errno.ENXIO}
 
 
+def writable_name(p):
+    """The name itself; where names of files cannot hold its letters (a Linux with LC_ALL=C and no UTF-8, or latin-1), each such letter as #U and its number, as unzip does"""
+    try:
+        os.fsencode(p)
+        return p
+    except UnicodeEncodeError:
+        out = []
+        for ch in p:
+            try:
+                os.fsencode(ch)
+                out.append(ch)
+            except UnicodeEncodeError:
+                out.append(ch if unicodedata.category(ch) == "Cs" else "#U%04x" % ord(ch))      # half a letter: safe_parts takes it out, everywhere
+        return "".join(out)
+
+
 def _short(p, most=180):
     """A name no longer than disks take (255 bytes, with room for a number): its ending stays."""
     if len(os.fsencode(p)) <= most:
@@ -677,10 +979,12 @@ def safe_parts(path, home):
     rel = path[len(home):] if home and path.startswith(home + "/") else "/outside-home" + (path if path.startswith("/") else "/" + path)
     out = []
     for p in rel.split("/"):
+        p = writable_name(p)
         p = "".join("_" if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") or ch in '\\:' else ch for ch in p)
         if p in ("", "."):
             continue
-        out.append("_" * len(p) if set(p) == {"."} else _short(p))
+        p = "_" * len(p) if set(p) == {"."} else _short(p)
+        out.append(restorewin.name(p) if rw.ON[0] else p)
     return (out or ["file"])[-40:]
 
 
@@ -693,7 +997,7 @@ def new_folder(path):
     """Makes the folder, which must not exist. Its parent must. Never a link, never one that is there already."""
     path = os.path.abspath(path)
     try:
-        os.mkdir(path, 0o700)
+        restorewin.new_folder(path) if rw.ON[0] else os.mkdir(path, 0o700)
     except FileExistsError:
         raise CannotWrite("exists") from None
     except (FileNotFoundError, NotADirectoryError):
@@ -701,13 +1005,23 @@ def new_folder(path):
     except PermissionError:
         raise CannotWrite("rights") from None
     except (OSError, ValueError) as x:
-        raise CannotWrite("full" if getattr(x, "errno", None) in _FULL else "long" if getattr(x, "errno", None) == errno.ENAMETOOLONG else type(x).__name__) from None
+        raise CannotWrite("full" if getattr(x, "errno", None) in _FULL else "long" if getattr(x, "errno", None) == errno.ENAMETOOLONG else "name" if rw.ON[0] and getattr(x, "errno", None) == errno.EINVAL else type(x).__name__) from None
     return path
 
 
 def write_new(root, parts, data):
     """One file under `root`, which this run made. Every folder is opened from the one above it without following links; the file is made new or not at all,
     and a file that could not be written to its end is taken away again. data: bytes, or Stored. -> the parts it was written under (a name taken already gets a number)."""
+    if rw.ON[0]:
+        try:
+            got = restorewin.write_new(root, parts, data.pieces if isinstance(data, Stored) else lambda: (data,))
+        except OSError as x:
+            if x.errno in _FULL:
+                raise NoRoom(x.errno, "no room") from None
+            raise
+        if got is None:
+            raise CannotWrite("name")
+        return got
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     at, done = None, []
     try:

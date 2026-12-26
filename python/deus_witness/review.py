@@ -2262,6 +2262,10 @@ def render(rep, width=WIDTH, color=False, root=None, every=False, again="", now=
         p.text(_t(UNSEEN))
         p.text(_t("It looked for deletes outside the project, wiped databases, data sent out, publishing, cloud changes, code run straight from the internet, and "
                   "changes to global settings or start files that ran without asking you."))
+    gone_too = _t("Files deleted or moved: %s", RUN + " deleted" + again + rl.flag()) if rep.get("_deleted") else ""      # a delete was seen: the command that names the files
+    if gone_too and not items:                        # "nothing important" and a folder that is gone: the person must not read it as "nothing was deleted"
+        p.gap()
+        p.raw(gone_too)
     for i, it in enumerate(items, 1):
         head, why = SAY.get(it["class"], (it["title"], it["why"] + "."))
         p.gap()
@@ -2327,8 +2331,8 @@ def render(rep, width=WIDTH, color=False, root=None, every=False, again="", now=
     for x in notes:
         p.text(x, "- ", "  ")
     p.gap()
-    if rep.get("_deleted") and not rw.ON[0]:                           # a delete was seen: the command that names the files
-        p.raw(_t("What exactly was deleted: %s", RUN + " deleted" + again + rl.flag()))
+    if gone_too and items:
+        p.raw(gone_too)
         p.gap()
     p.text(_t(WIN_FEEDBACK if rw.ON[0] else FEEDBACK))
     return "\n".join(p.L)
@@ -2921,7 +2925,7 @@ class _Reading:
         self.text, self.shown, self.lock, self.timer = "", False, threading.Lock(), None
         try:
             if on and files and sys.stderr.isatty():
-                self.text = _t("Reading %s on this computer...", _num(len(files), "session file"))
+                self.text = _t("Reading %s on this computer, it can take a minute...", _num(len(files), "session file"))
                 self.now = sum(os.path.getsize(f) for f in files if os.path.exists(f)) > self.BIG
         except (AttributeError, ValueError, OSError):
             self.text = ""

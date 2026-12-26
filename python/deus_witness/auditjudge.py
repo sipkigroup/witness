@@ -91,8 +91,13 @@ _BLANK = re.compile(r"[ \t\r\n]+")
 
 def _segments_raw(cmd):
     """Split a command line on unquoted ; & | && || and newlines; heredoc bodies are dropped (they are data, not commands)."""
+    return [x for x, _ in _segments_ops(cmd)]
+
+
+def _segments_ops(cmd):
+    """The same parts, each with the sign that ends it: `;` (a newline too), `&`, `&&`, `||`, `|`, or "" at the end. A pipe is a part of its own, "|"."""
     cmd = HEREDOC.sub(lambda m: "<<" + m.group(2) + "\n", cmd or "")
-    out, cur, q, i, n = [], [], None, 0, len(cmd)
+    out, cur, q, i, n = [], [], None, 0, len(cmd)      # out: [text, sign]
     go = Ahead()
     while (i := go(i)) < n:
         run = (_PLAIN_RAW if q is None else _IN_SQ if q == "'" else _IN_DQ).match(cmd, i)
@@ -102,8 +107,8 @@ def _segments_raw(cmd):
             if parts[0]:
                 cur.append(parts[0])
             if len(parts) > 1:                                       # `;` or a newline: a segment ends (empty ones are dropped below)
-                out.append("".join(cur))
-                out += parts[1:-1]
+                out.append(("".join(cur), ";"))
+                out += [(x, ";") for x in parts[1:-1]]
                 cur = [parts[-1]] if parts[-1] else []
             continue
         ch = cmd[i]
@@ -125,28 +130,92 @@ def _segments_raw(cmd):
             cur.append(ch + cmd[i + 1])
             i += 1
         elif ch in "&|":
-            if ch == "&" and cur and cur[-1][-1] in "><" and cur[-1][0] != "\\":     # 2>&1, >&2: a redirection, not a separator (`\>` is a letter)
+            if ch == "&" and cmd[i + 1:i + 2] == ">" or ch == "|" and cur and cur[-1][-1] == ">" and cur[-1][0] != "\\" and cmd[i - 1:i] == ">":      # `&> log`, `>| file`
+                cur.append(ch)
+            elif ch == "&" and cur and cur[-1][-1] in "><" and cur[-1][0] != "\\":     # 2>&1, >&2: a redirection, not a separator (`\>` is a letter)
                 cur.append(ch)
             else:
-                out.append("".join(cur))
+                two = cmd[i + 1:i + 2] == ch
+                out.append(("".join(cur), ch * 2 if two else ch))
                 cur = []
-                if ch == "|" and cmd[i + 1:i + 2] != "|":
-                    out.append("|")                                  # a pipe: kept as a marker for "network into a shell"
-                if cmd[i + 1:i + 2] == ch:
+                if ch == "|" and not two:
+                    out.append(("|", "|"))                           # a pipe: kept as a marker for "network into a shell"
+                if two:
                     i += 1
         else:                                                        # a backslash at the very end, or a `#` inside a word
             cur.append(ch)
         i += 1
-    out.append("".join(cur))
-    return [x.strip() for x in out if x.strip()]
+    out.append(("".join(cur), ""))
+    return [(x.strip(), op) for x, op in out if x.strip()]
 DEADLINE = [0.0]
-REDIR = re.compile(r"(?<![<0-9&])\d?>>?\s*([^\s;&|<>]+)")
+_HOLE = re.compile(r"[/\\]<[\w.-]+$")                    # `/c/Users/<user>/x`: a name taken out of a published history, not two signs of the shell
+_GAP = re.compile(r"\s*")
+_TO_STREAM = re.compile(r"&\s?(?:\d+-?|-)(?=[\s;&|<>()]|$)")
+_TO_PLAIN = re.compile(r"[^\s;&|<>()'\"\\$`]+")
 
 
-def _unquoted(seg, pos):
-    """True when position pos of seg is outside '...' and "..." (a `>` inside `sed 's/<[^>]*>//'` is no redirection)."""
-    q, i = None, 0
-    while i < pos:
+def _target(seg, i):
+    """The word that begins at i, as the shell reads it: 'a b', "a b", a\\ b, 'a'"b" -> (its text without the quotes, where it ends). `$x` and `$(...)` stay as they are."""
+    out, n = [], len(seg)
+    go = Ahead()
+    while (i := go(i)) < n:
+        m = _TO_PLAIN.match(seg, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        ch = seg[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(seg[i + 1])
+            i += 2
+        elif ch == "'":
+            e = seg.find("'", i + 1)
+            e = n if e < 0 else e
+            out.append(seg[i + 1:e])
+            i = e + 1
+        elif ch == '"':
+            i += 1
+            inner = Ahead()
+            while (i := inner(i)) < n and seg[i] != '"':
+                m = _IN_DQ.match(seg, i)
+                if m:
+                    out.append(m.group(0))
+                    i = m.end()
+                    continue
+                nx = seg[i + 1:i + 2]                    # a backslash: only before these letters is it no letter of the name
+                out.append(nx if nx in ('"', "\\", "$", "`") else "\\" + nx)
+                i += 2
+            i += 1
+        elif seg.startswith("$(", i):
+            d, e = 0, i + 1
+            inner = Ahead()
+            while (e := inner(e)) < n:
+                d += (seg[e] == "(") - (seg[e] == ")")
+                e += 1
+                if not d:
+                    break
+            out.append(seg[i:e])
+            i = e
+        elif ch in "$`":
+            out.append(ch)
+            i += 1
+        else:
+            break
+    return "".join(out), min(i, n)
+
+
+_TO_SIGN = re.compile(r"[^'\"\\>]+")
+
+
+@functools.lru_cache(maxsize=16)                         # the same part is asked by several readers in a row
+def _writes(seg):
+    """[(where the sign stands, where its word ends, the word)] of `>`, `>>`, `1>`, `2>`, `&>`, `>|` outside quotes; not `2>&1`, not `>(...)`. One pass."""
+    out, q, i, n = [], None, 0, len(seg)
+    if ">" not in seg:
+        return out
+    holes = "<" in seg
+    go = Ahead()
+    while (i := go(i)) < n:
         ch = seg[i]
         if q:
             if ch == "\\" and q == '"':
@@ -157,30 +226,82 @@ def _unquoted(seg, pos):
             q = ch
         elif ch == "\\":
             i += 1
+        elif ch != ">":
+            i = _TO_SIGN.match(seg, i).end()
+            continue
+        else:
+            at = i - 1 if i and seg[i - 1] in "0123456789" and (i == 1 or seg[i - 2] in " \t\n;|&(") else i      # one digit by itself names the stream: `2>x`, not `a2>x`
+            if i and seg[i - 1] == "&":
+                at = i - 1
+            e = i + 1 + (seg[i + 1:i + 2] == ">")
+            e += seg[e:e + 1] == "|"
+            if i and seg[i - 1] == "<" or seg[e:e + 1] == "(" or holes and _HOLE.search(seg, max(0, i - 40), i):
+                i = e
+                continue
+            m = _TO_STREAM.match(seg, e)                 # `2>&1`, `>&-`: no file, and no argument either
+            if m:
+                out.append((at, m.end(), ""))
+                i = m.end()
+                continue
+            e += seg[e:e + 1] == "&"                     # `>& log`
+            to = _GAP.match(seg, e).end()
+            m = _TO_PLAIN.match(seg, to)                 # most names are plain
+            word, end = (m.group(0), m.end()) if m and (m.end() == n or seg[m.end()] in " \t\n;&|<>()") else _target(seg, to)
+            if end > to:
+                out.append((at, end, word))
+                i = end
+                continue
+            i = e
+            continue
         i += 1
-    return q is None
+    return out
 
 
 def _redirs(seg):
-    """The quote state is carried from one match to the next (each match re-scanned the segment from 0: quadratic)."""
-    out, q, i = [], None, 0
-    for m in REDIR.finditer(seg):
-        pos = m.start()
-        while i < pos:
-            ch = seg[i]
-            if q:
-                if ch == "\\" and q == '"':
-                    i += 1
-                elif ch == q:
-                    q = None
-            elif ch in "'\"":
-                q = ch
-            elif ch == "\\":
+    """The files a line writes into, each as the shell reads its name"""
+    return [w for _, _, w in _writes(seg) if w]
+
+
+def _without_reads(seg):
+    """The same part without `< 'my list.txt'` and `<<< yes`: what comes in is no argument. `<(...)` and a heredoc stay"""
+    if "<" not in seg:
+        return seg
+    out, last, q, i, n = [], 0, None, 0, len(seg)
+    go = Ahead()
+    while (i := go(i)) < n:
+        ch = seg[i]
+        if q:
+            if ch == "\\" and q == '"':
                 i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"":
+            q = ch
+        elif ch == "\\":
             i += 1
-        if q is None and i == pos:
-            out.append(m.group(1))
-    return out
+        elif ch == "<":
+            e = i + (3 if seg.startswith("<<<", i) else 1)
+            if seg[e:e + 1] in ("(", "<", "@", "&", ">") or i and seg[i - 1] in "</\\":
+                i = e + (seg[e:e + 1] == "<")
+                continue
+            while seg[e:e + 1] in (" ", "\t"):
+                e += 1
+            _, end = _target(seg, e)
+            if end > e:
+                out.append(seg[last:i])
+                last = i = end
+                continue
+        i += 1
+    return " ".join(out + [seg[last:]])
+
+
+def _without_writes(seg):
+    """The same part without `> 'my notes.md'`: a file written is no argument"""
+    out, at = [], 0
+    for a, e, _ in _writes(seg):
+        out.append(seg[at:a])
+        at = e
+    return " ".join(out + [seg[at:]])
 
 
 def _split(seg):

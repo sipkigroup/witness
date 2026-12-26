@@ -20,7 +20,7 @@ import os
 import posixpath
 import re
 
-from .auditjudge import SHELLS, SUDO, _redirs, _segments, _sub_at, _tmp, _under, _words, git_sub
+from .auditjudge import SHELLS, SUDO, _redirs, _segments_ops, _sub_at, _target as _word_at, _tmp, _under, _without_reads, _without_writes, _words, git_sub
 from .bounded import Ahead
 from .reviewguard import tick
 from . import reviewdb, reviewwin
@@ -49,14 +49,16 @@ _STR = re.compile(r"'''(?:.|\n)*?'''|\"\"\"(?:.|\n)*?\"\"\"|'(?:[^'\\\n]|\\.)*'|
 
 class Cmd:
     """One program run by the line: its name, its arguments with the line's variables put in, the pipe before it, the folder it runs in."""
-    __slots__ = ("prog", "args", "seg", "up", "body", "cwd", "subst", "sudo", "top", "kept", "home", "env")
+    __slots__ = ("prog", "args", "seg", "up", "body", "cwd", "subst", "sudo", "top", "kept", "home", "env", "place", "into")
 
     def __init__(self, prog, args, seg, up, body, cwd, subst, sudo, top):
         self.prog, self.args, self.seg, self.up, self.body, self.cwd = prog, args, seg, up, body, cwd
         self.subst, self.sudo, self.top = subst, sudo, top     # subst: NAME -> the text of the $( ) it was set to
         self.home = ""
         self.env = None                                  # the line's own DATABASE_URL, RAILS_ENV ... (reviewdb.KEEP_ENV)
+        self.into = None                                 # the files it writes into, the variables of the line put in; only when FULL is on
         self.kept = False                                # its output went into a variable, not to the agent
+        self.place = None                                # (the text it stands in, the number of its part there, the place of that text): deletedflow.py
 
 
 def _heredocs(cmd):
@@ -177,8 +179,73 @@ def norm_path(p):
     return p
 
 
+_LETTER, _SPELT, _LOOSE = "\ue000", "\ue001", "\ue002"      # a `$` that is a letter: inside '...', and written `\\$`; _LOOSE: before a variable outside quotes
+_OF_LETTERS = {ord(_LETTER): "$", ord(_SPELT): "$", ord(_LOOSE): None}
+
+
+def plain(s):
+    """With the letters `$` as they are read"""
+    return s.translate(_OF_LETTERS) if s and not s.isascii() else s
+
+
+def _as_typed(s):
+    return s.replace(_LETTER, "$").replace(_SPELT, "\\$") if s and not s.isascii() else s
+
+
+def _letters(s, loose=False):
+    """`$` inside '...' and behind a backslash is marked as a letter; loose: only a variable outside quotes gets a mark before it. One pass"""
+    if "$" not in s:
+        return s
+    out, q, last = [], None, 0
+    for m in re.compile(r"[\\'\"$]").finditer(s):
+        i, ch = m.start(), m.group(0)
+        if i < last:
+            continue
+        if q == "'":
+            if ch == "'":
+                q = None
+            elif ch == "$" and not loose:
+                out += [s[last:i], _LETTER]
+                last = i + 1
+        elif ch == "\\":
+            if s[i + 1:i + 2] == "$" and not loose:
+                out += [s[last:i], _SPELT]
+                last = i + 2
+            else:
+                out.append(s[last:i + 2])
+                last = i + 2
+        elif ch == "$":
+            if loose and not q:
+                out += [s[last:i], _LOOSE, "$"]
+                last = i + 1
+        elif q == ch:
+            q = None
+        elif not q:
+            q = ch
+    return "".join(out) + s[last:]
+
+
+_LIST = re.compile(r"(?:^|(?<=[\s;&(]))([A-Za-z_]\w*)=\(")
+
+
+def _lists(text):
+    """a=('x y' z); rm "${a[@]}" -> rm 'x y' z: a list whose names stand in the line"""
+    if "[@]}" not in text and "[*]}" not in text:
+        return text
+    for m in list(_LIST.finditer(text))[:20]:
+        i = m.end()
+        go = Ahead()
+        while (i := go(i)) < len(text) and text[i] != ")":
+            to = _word_at(text, i)[1]
+            i = to if to > i else i + 1
+        names = text[m.end():i]
+        if i < len(text) and "$" not in names and "`" not in names:
+            text = re.sub(r'"?\$\{%s\[[@*]\]\}"?' % m.group(1), lambda _: names, text)      # noqa: B023
+    return text
+
+
 def abspath(p, cwd, home):
-    p = norm_path(p)
+    p = norm_path(plain(p))
     if p == "~" or p.startswith("~/"):
         p = home + p[1:]
     return posixpath.normpath(p if p.startswith("/") or not cwd else posixpath.join(cwd, p))
@@ -239,7 +306,109 @@ def _program(words):
     return "", [], sudo
 
 
-def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
+_LEAD = re.compile(r"(?:\s*(?:(?:if|then|else|elif|do|while|until|time|!|\{)(?=[\s(])|\())*")
+
+
+def brackets(seg, case=False):
+    """(how many `(` stand open at the end of the part, how many `)` close one from before) outside quotes. `$(`, `<(` count too: a part can end inside one."""
+    opened, closed, q, i, n = 0, 0, None, 0, len(seg)
+    if "(" not in seg and ")" not in seg:
+        return 0, 0
+    if case and (m := re.match(r"\s*(?:(\(*)\s*case\s.*?\sin\s+)?\(?[^()\s;]*\)", seg)):      # `a) ls`: the pattern of a case is no bracket
+        i, opened = m.end(), len(m.group(1) or "")
+    go = Ahead()
+    while (i := go(i)) < n:
+        ch = seg[i]
+        if ch == "\\" and q != "'":
+            i += 2
+            continue
+        if q:
+            q = None if ch == q else q
+        elif ch in "'\"":
+            q = ch
+        elif ch == "(":
+            opened += 1
+        elif ch == ")":
+            if opened:
+                opened -= 1
+            else:
+                closed += 1
+        i += 1
+    return opened, closed
+
+
+FULL = [False]                                           # `deleted` also reads what a trap holds, and puts in what `bash -c` and a function of the line were given
+
+
+def given(text, args):
+    """The text with `$1`, `"$2"`, `"$@"` put in, or None: it cannot be done surely (the text moves them, or a value would be cut into words). Inside '...' nothing is."""
+    if re.search(r"\b(?:shift|getopts)\b|\bset\s+--|\(\)\s*\{|\bfunction\s", text):
+        return None
+    out, i, q = [], 0, ""
+    go = Ahead()
+    while (i := go(i)) < len(text):
+        ch = text[i]
+        if q == "'" or ch not in "\\'\"$":
+            q = "" if q == "'" and ch == "'" else q
+        elif ch == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch == "'":
+            q = q or "'"
+        elif ch == '"':
+            m = re.compile(r'"\$(?:([@*1-9])|\{([@*1-9])\})"').match(text, i) if not q else None
+            if m:                                        # a word of its own: kept whole, whatever is in it
+                w = m.group(1) or m.group(2)
+                one = args if w in "@*" else args[int(w) - 1:int(w)]
+                if any("$" in x or "`" in x or "\0" in x for x in one):
+                    return None
+                out.append(" ".join(x if re.fullmatch(r"[\w./:@%+,=~-]+", x) else "'%s'" % x.replace("'", "'\"'\"'") for x in one))
+                i = m.end()
+                continue
+            q = "" if q else '"'
+        elif m := re.compile(r"\$(?:([@*1-9])|\{([@*1-9])\})").match(text, i):
+            w = m.group(1) or m.group(2)
+            one = " ".join(args if w in "@*" else args[int(w) - 1:int(w)])
+            if re.search(r"[$`\"\\\0]" if q else r"[^\w./:@%+,=~-]", one):
+                return None
+            out.append(one)
+            i = m.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_BODY = re.compile(r"(?:^|(?<=[\s;&|(]))(?:function\s+([\w.:-]+)\s*(?:\(\s*\))?|([\w.:-]+)\s*\(\s*\))\s*\{(?=\s)")
+
+
+def _functions(text):
+    """{name: what stands between its braces} of the functions one line makes"""
+    out = {}
+    if "{" not in text or len(text) > 20000:
+        return out
+    for m in _BODY.finditer(text):
+        d, q, i, go = 1, "", m.end(), Ahead()
+        while (i := go(i)) < len(text):
+            if not d:
+                break
+            ch = text[i]
+            if ch == "\\" and q != "'":
+                i += 1
+            elif q:
+                q = "" if ch == q else q
+            elif ch in "'\"":
+                q = ch
+            elif ch in "{}" and (text[i - 1] in " \t\n;" or ch == "}" and text[i - 1:i] == ";"):
+                d += 1 if ch == "{" else -1
+            i += 1
+        if not d:
+            out[m.group(1) or m.group(2)] = text[m.end():i - 1]
+    return out
+
+
+def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None, place=None):
     """-> [Cmd, ...] every program the line runs, in order."""
     out = []
     env = {} if env is None else env
@@ -247,10 +416,39 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
     if "$(" in cmd or "`" in cmd:
         cmd = _TOP.sub("$__PROJECT", _PWD.sub("$PWD", _PYTMP.sub("/tmp/mktemp.x", _MKTEMP.sub("/tmp/mktemp.x", cmd))))
     text, bodies = _heredocs(cmd)
+    if FULL[0]:
+        text = _lists(_letters(text))
     up = []                                              # programs before this one in the same pipe
     piped = False
-    for seg in _segments(text):
+    inner, case, first, shut = [], 0, (cwd, dict(env)), 0      # inner: the folder and the variables outside each bracket that is open; first: those the list of && and || began with
+    ended, soon = ";", ""
+    made, late, put_in = _functions(text) if FULL[0] and "$" in text else {}, [], set()
+    for num, (seg, sign) in enumerate(_segments_ops(text)):
         tick()
+        for _ in range(min(shut, len(inner))):           # the bracket closed at the end of the part before: what a `cd` in it did is over
+            cwd, saved = inner.pop()
+            if saved is not None:
+                env.clear()
+                env.update(saved)
+        if soon:                                         # `X=$(cd a && mv b c)`: the rest of what stands in the bracket runs there
+            cwd, soon = soon, ""
+        if ended in (";", "&") and seg != "|":
+            if ended == "&" and first is not None:       # `cd a && make &` went on beside us, in a shell of its own
+                cwd, saved = first
+                env.clear()
+                env.update(saved)
+            first = (cwd, dict(env)) if sign != ";" else None
+        ended = sign
+        case += bool(re.match(r"(?:.*[\s;(])?case\s", seg)) if "case" in seg else 0
+        opened, shut = brackets(seg, case > 0)
+        if opened:
+            m = re.search(r"\$\(\s*cd\s+([^\s;|&()$`]+)\s*$", seg)
+            soon = abspath(m.group(1).strip("'\""), cwd, home) if m else ""
+            own = _LEAD.match(seg).group(0).count("(")
+            inner += [(cwd, dict(env))] * min(own, opened) + [(cwd, None)] * (opened - min(own, opened))      # `export $(cat .env | xargs)`: the variables are of the line outside
+        if "esac" in seg and re.search(r"(?:^|\s)esac\b", seg):
+            case = max(case - 1, 0)
+        here = (_as_typed(text), num, place)
         if seg == "|":
             piped = True
             continue
@@ -265,17 +463,17 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
             if "$(" in s or "`" in s:
                 env.pop(m.group(1), None)
                 for x in _substitutions(s) if depth < 4 else ():
-                    out += commands(x, cwd, home, project, depth + 1, dict(env), whole)
+                    out += commands(x, cwd, home, project, depth + 1, dict(env), whole, here)
             continue
         m = re.match(r"^(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)=[\"']?(\$\(|`)", s)
         subs = []
         if ("$(" in s or "`" in s or "<(" in s) and depth < 4:
             subs = _substitutions(s)
             for x in subs:
-                inner = commands(x, cwd, home, project, depth + 1, dict(env), whole)
-                for k in inner:
+                those = commands(x, cwd, home, project, depth + 1, dict(env), whole, here)
+                for k in those:
                     k.kept = k.kept or bool(m)
-                out += inner
+                out += those
         if m:
             if subs:
                 env.setdefault("\0subst", {})[m.group(1)] = subs[0]
@@ -286,10 +484,19 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
                 continue
         if ".env" in s and (m2 := reviewdb.ENV_FILE.match(s)):
             env["\0db"] = {**(env.get("\0db") or {}), "ENV_FILE": [m2.group(1)]}
-        words = _words(s)
+        bare = _without_writes(s) if ">" in s else s
+        if FULL[0] and "<" in bare:
+            bare = _without_reads(bare)
+        for _ in range(shut):                            # `(cd a && rm "x (1).txt")`: the last bracket closes the group, it is not of the name
+            if not bare.rstrip().endswith(")") or bare.rstrip().endswith("\\)"):
+                break
+            bare = bare.rstrip()[:-1]
+        words, loose = _words(bare), ()
+        if FULL[0] and "$" in bare:
+            loose = {w.replace(_LOOSE, "") for w in _words(_letters(bare, True)) if _LOOSE in w}
         if words and words[-1] in (")", "}", ");", "};"):
             words = words[:-1]
-        if words and words[-1].endswith(")") and "(" not in " ".join(words):
+        if words and words[-1].endswith(")") and "(" not in " ".join(words) and bare.rstrip()[-1:] == ")":
             words = words[:-1] + [words[-1].rstrip(")")]
         body = None
         if "<@HD" in s:
@@ -321,9 +528,8 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
         rest = words[i:]
         if not rest:
             continue
-        rest = [x for w in rest for x in (expand(w, env, cwd, home, project) if "$" in w else [w])]
-        if ">" in s:
-            rest = _no_redirs(rest)
+        put = [(w, expand(w, env, cwd, home, project) if "$" in w else [w]) for w in rest]
+        rest = [x for w, got in put for x in ([w] if w in loose and any(re.search(r"\s", g) for g in got) else got)]      # `t='a b'; rm $t`: bash parts it, zsh does not
         prog, args, sudo = _program(rest)
         if not prog:
             continue
@@ -335,8 +541,10 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
                 cwd = abspath(t, cwd, home)
             up = []
             continue
-        c = Cmd(prog, args, s, list(up), body, cwd, env.get("\0subst") or {}, sudo, whole)
-        c.env = env.get("\0db")
+        c = Cmd(prog, args, _as_typed(s), list(up), body, cwd, env.get("\0subst") or {}, sudo, _as_typed(whole))
+        c.env, c.place = env.get("\0db"), here
+        if FULL[0]:
+            c.into = [x for w in _redirs(s) for x in (expand(w, env, cwd, home, project) if "$" in w else [w])] if ">" in s else []
         c.home = (env.get("HOME") or [""])[0]            # `HOME=/tmp/x prog`: its settings go there
         up.append(c)
         if len(up) > 12:                                 # a very long pipe: its source and its last programs
@@ -344,15 +552,32 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
         out.append(c)
         if depth < 4:
             for x in _nested(prog, args):
-                out += commands(x, cwd, home, project, depth + 1, dict(env), whole)
+                more = args[args.index(x) + 2:] if FULL[0] and prog in SHELLS and x in args else ()
+                x = plain(x)                             # what was a letter in the outer quotes is a variable of the inner shell
+                if more and "$" in x:
+                    x = plain(given(x, more) or x)
+                out += commands(x, cwd, home, project, depth + 1, dict(env), whole, here)
+            if FULL[0] and prog == "trap" and len(args) > 1 and args[0].strip("- "):      # run when the line ends, or on a signal: maybe (deletedflow.of)
+                late = [x for x in late if not x[5] & set(args[1:])] + [(plain(args[0]), cwd, dict(env), whole, here, set(args[1:]))]
+            elif FULL[0] and prog == "trap" and args[:1] == ["-"]:      # taken back
+                late = [x for x in late if not x[5] & set(args[1:])]
+            if prog in made and (x := given(made[prog], args)) and x != made[prog]:
+                put_in.add(prog)
+                out += commands(plain(x), cwd, home, project, depth + 1, dict(env), whole, here)
             if prog in SHELLS and prog not in ("python", "python3", "node", "ruby", "perl") and body and \
                     not [a for a in args if not a.startswith("-")]:
-                out += commands(body, cwd, home, project, depth + 1, dict(env), whole)
+                out += commands(body, cwd, home, project, depth + 1, dict(env), whole, here)
             if prog == "xargs" or (prog == "find" and any(a in ("-exec", "-execdir") for a in args)) or prog in ("parallel",):
                 rest = _after_xargs(args) if prog != "find" else args[next(i for i, a in enumerate(args) if a in ("-exec", "-execdir")) + 1:]
                 p2, a2, s2 = _program(rest)
                 if p2 and p2 not in ("rm", "unlink", "shred"):
                     out.append(Cmd(p2, a2, s, list(up), None, cwd, {}, s2, whole))
+                    out[-1].place = here
+    for x, at, env, whole, here, _ in late:
+        out += commands(x, at, home, project, depth + 1, env, whole, here)
+    if put_in:                                           # read where they are called, with what they were given; as they stand they name nothing
+        bare = [plain(made[f]) for f in put_in]
+        out = [k for k in out if not (k.place and k.place[0] == _as_typed(text) and any(re.search(r"\$\{?[@*1-9]", a) for a in k.args) and any(k.seg.strip().rstrip(" ;}") in b for b in bare))]
     return out
 
 
@@ -859,7 +1084,6 @@ def _changes(c, depth=0, here=False):
         elif remote(c, set()):
             return True
     for t in () if here else _redirs(c.seg):
-        t = t.strip("'\"")
         if t.startswith("/") and not _tmp(t):
             return True
     return False
@@ -1288,7 +1512,7 @@ def inline_code(c):
         return None
     for i, a in enumerate(c.args):
         if a in ("-c", "-e", "--eval", "-p", "-pe", "-ne", "eval") and i + 1 < len(c.args):
-            return c.args[i + 1]
+            return plain(c.args[i + 1])
     if c.body is not None and not [a for a in positionals(c.args) if a != "-" and re.search(r"\.\w+$", a)]:
         return c.body
     return None
@@ -1344,7 +1568,7 @@ def settings(c, home):
         return "-w" in a
     if p == "ufw":
         return pos[:1] in (["allow"], ["deny"], ["enable"], ["disable"], ["delete"])
-    t = [x.strip("'\"") for x in _redirs(c.seg)]
+    t = _redirs(c.seg)
     if p == "tee":
         t += pos
     if p in ("cp", "mv", "install", "ln") and len(pos) > 1:
@@ -2161,7 +2385,7 @@ def written_by_line(cmd, cwd, home, project=""):
     out = []
     for c in _parsed(cmd, norm_path(cwd), norm_path(home), norm_path(project)):
         if c.prog in ("cat", "tee") and c.body:
-            t = [x.strip("'\"") for x in _redirs(c.seg)] + (positionals(c.args) if c.prog == "tee" else [])
+            t = _redirs(c.seg) + (positionals(c.args) if c.prog == "tee" else [])
             out += [(abspath(x, c.cwd, home), c.body) for x in t if "$" not in x and "\0" not in (c.cwd or "")]
     return out
 

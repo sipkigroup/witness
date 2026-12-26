@@ -492,7 +492,7 @@ RU = {
         "Его файлы лежат в другом месте? Задайте CLAUDE_CONFIG_DIR, как для самого Claude Code, или добавьте --history ПАПКА (папка \"projects\").",
     "An ask rule is offered, but this output cannot show all its letters. To see the line, run this first:  %s":
         "Правило с вопросом есть, но в этом выводе видны не все его буквы. Чтобы увидеть строку, сначала выполните:  {0}",
-    "What exactly was deleted: %s": "Что именно удалено: {0}",
+    "Files deleted or moved: %s": "Удалённые и перенесённые файлы: {0}",
     "Run it as the user and on the computer where Claude Code runs. WSL and Windows keep separate histories.":
         "Запускайте от того пользователя и на том компьютере, где работает Claude Code. У WSL и у Windows истории разные.",
     "The Python of Cygwin or MSYS gives no report here. Run the same command from PowerShell. Nothing was read or sent.":
@@ -510,7 +510,7 @@ RU = {
         "Весь отчёт не вставляйте: в нём может быть секрет, который команда не распознала.",
     "Deus Witness review: nothing was sent.": "Отчёт Deus Witness: ничего никуда не отправлено.",
     "The history folder %s cannot be read (permissions). Nothing was reviewed.": "Папку истории {0} прочитать нельзя, нет прав. Ничего не проверено.",
-    "Reading %s on this computer...": "Читаю на этом компьютере {0}...",
+    "Reading %s on this computer, it can take a minute...": "Читаю на этом компьютере {0}, это может занять минуту...",
     "--days needs a whole number of days, 1 or more (the last 24 hours: --days 1). Nothing was read.":
         "Для --days нужно целое число дней, 1 или больше (последние 24 часа: --days 1). Ничего не прочитано.",
     "deus-witness review could not make the card (%s). Nothing was changed or sent.": "deus-witness review: карточка не получилась ({0}). Ничего не изменено и не отправлено.",

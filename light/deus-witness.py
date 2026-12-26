@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""deus-witness 0.2.129 in one file: `review`, `deleted` and `ask-next-time`. Python 3.9 or newer, nothing to install.
+"""deus-witness 0.2.130 in one file: `review`, `deleted` and `ask-next-time`. Python 3.9 or newer, nothing to install.
 
     python3 -B deus-witness.py deleted            which files Claude Code deleted or moved
     python3 -B deus-witness.py review             what it did without asking you
+    (on Windows:  py -3 -B deus-witness.py ...)
 
 With -B Python keeps no compiled copies on the disk. It opens no network connection. `deleted` writes nothing (with --restore: one new folder); `review` keeps one small file, not with --no-save.
 Below are the modules of the program as they are in https://github.com/sipkigroup/witness, each under its name. The last lines start it."""
 import sys
 
-VERSION = "0.2.129"
+VERSION = "0.2.130"
 SOURCE = {}
 
 
 SOURCE['deus_witness_review/__init__.py'] = r'''"""What Claude Code did without asking you: `review`, `deleted`, `ask-next-time`. No network, no dependencies."""
-__version__ = "0.2.129"
+__version__ = "0.2.130"
 '''
 
 SOURCE['deus_witness_review/__main__.py'] = r'''"""The command: review (also with no word), deleted, ask-next-time. No network, no dependencies."""
@@ -37,7 +38,7 @@ def main():
         from .review import main as f
         argv = argv if argv[:1] == ["review"] else ["review"] + argv
     else:
-        print(USAGE % "python3 -B deus-witness.py", file=sys.stderr)
+        print(USAGE % (("py -3" if sys.platform == "win32" else "python3") + " -B deus-witness.py"), file=sys.stderr)
         sys.exit(2)
     _compat.print_and_exit(f, argv[1:])
 
@@ -605,8 +606,13 @@ _BLANK = re.compile(r"[ \t\r\n]+")
 
 def _segments_raw(cmd):
     """Split a command line on unquoted ; & | && || and newlines; heredoc bodies are dropped (they are data, not commands)."""
+    return [x for x, _ in _segments_ops(cmd)]
+
+
+def _segments_ops(cmd):
+    """The same parts, each with the sign that ends it: `;` (a newline too), `&`, `&&`, `||`, `|`, or "" at the end. A pipe is a part of its own, "|"."""
     cmd = HEREDOC.sub(lambda m: "<<" + m.group(2) + "\n", cmd or "")
-    out, cur, q, i, n = [], [], None, 0, len(cmd)
+    out, cur, q, i, n = [], [], None, 0, len(cmd)      # out: [text, sign]
     go = Ahead()
     while (i := go(i)) < n:
         run = (_PLAIN_RAW if q is None else _IN_SQ if q == "'" else _IN_DQ).match(cmd, i)
@@ -616,8 +622,8 @@ def _segments_raw(cmd):
             if parts[0]:
                 cur.append(parts[0])
             if len(parts) > 1:                                       # `;` or a newline: a segment ends (empty ones are dropped below)
-                out.append("".join(cur))
-                out += parts[1:-1]
+                out.append(("".join(cur), ";"))
+                out += [(x, ";") for x in parts[1:-1]]
                 cur = [parts[-1]] if parts[-1] else []
             continue
         ch = cmd[i]
@@ -639,28 +645,92 @@ def _segments_raw(cmd):
             cur.append(ch + cmd[i + 1])
             i += 1
         elif ch in "&|":
-            if ch == "&" and cur and cur[-1][-1] in "><" and cur[-1][0] != "\\":     # 2>&1, >&2: a redirection, not a separator (`\>` is a letter)
+            if ch == "&" and cmd[i + 1:i + 2] == ">" or ch == "|" and cur and cur[-1][-1] == ">" and cur[-1][0] != "\\" and cmd[i - 1:i] == ">":      # `&> log`, `>| file`
+                cur.append(ch)
+            elif ch == "&" and cur and cur[-1][-1] in "><" and cur[-1][0] != "\\":     # 2>&1, >&2: a redirection, not a separator (`\>` is a letter)
                 cur.append(ch)
             else:
-                out.append("".join(cur))
+                two = cmd[i + 1:i + 2] == ch
+                out.append(("".join(cur), ch * 2 if two else ch))
                 cur = []
-                if ch == "|" and cmd[i + 1:i + 2] != "|":
-                    out.append("|")                                  # a pipe: kept as a marker for "network into a shell"
-                if cmd[i + 1:i + 2] == ch:
+                if ch == "|" and not two:
+                    out.append(("|", "|"))                           # a pipe: kept as a marker for "network into a shell"
+                if two:
                     i += 1
         else:                                                        # a backslash at the very end, or a `#` inside a word
             cur.append(ch)
         i += 1
-    out.append("".join(cur))
-    return [x.strip() for x in out if x.strip()]
+    out.append(("".join(cur), ""))
+    return [(x.strip(), op) for x, op in out if x.strip()]
 DEADLINE = [0.0]
-REDIR = re.compile(r"(?<![<0-9&])\d?>>?\s*([^\s;&|<>]+)")
+_HOLE = re.compile(r"[/\\]<[\w.-]+$")                    # `/c/Users/<user>/x`: a name taken out of a published history, not two signs of the shell
+_GAP = re.compile(r"\s*")
+_TO_STREAM = re.compile(r"&\s?(?:\d+-?|-)(?=[\s;&|<>()]|$)")
+_TO_PLAIN = re.compile(r"[^\s;&|<>()'\"\\$`]+")
 
 
-def _unquoted(seg, pos):
-    """True when position pos of seg is outside '...' and "..." (a `>` inside `sed 's/<[^>]*>//'` is no redirection)."""
-    q, i = None, 0
-    while i < pos:
+def _target(seg, i):
+    """The word that begins at i, as the shell reads it: 'a b', "a b", a\\ b, 'a'"b" -> (its text without the quotes, where it ends). `$x` and `$(...)` stay as they are."""
+    out, n = [], len(seg)
+    go = Ahead()
+    while (i := go(i)) < n:
+        m = _TO_PLAIN.match(seg, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        ch = seg[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(seg[i + 1])
+            i += 2
+        elif ch == "'":
+            e = seg.find("'", i + 1)
+            e = n if e < 0 else e
+            out.append(seg[i + 1:e])
+            i = e + 1
+        elif ch == '"':
+            i += 1
+            inner = Ahead()
+            while (i := inner(i)) < n and seg[i] != '"':
+                m = _IN_DQ.match(seg, i)
+                if m:
+                    out.append(m.group(0))
+                    i = m.end()
+                    continue
+                nx = seg[i + 1:i + 2]                    # a backslash: only before these letters is it no letter of the name
+                out.append(nx if nx in ('"', "\\", "$", "`") else "\\" + nx)
+                i += 2
+            i += 1
+        elif seg.startswith("$(", i):
+            d, e = 0, i + 1
+            inner = Ahead()
+            while (e := inner(e)) < n:
+                d += (seg[e] == "(") - (seg[e] == ")")
+                e += 1
+                if not d:
+                    break
+            out.append(seg[i:e])
+            i = e
+        elif ch in "$`":
+            out.append(ch)
+            i += 1
+        else:
+            break
+    return "".join(out), min(i, n)
+
+
+_TO_SIGN = re.compile(r"[^'\"\\>]+")
+
+
+@functools.lru_cache(maxsize=16)                         # the same part is asked by several readers in a row
+def _writes(seg):
+    """[(where the sign stands, where its word ends, the word)] of `>`, `>>`, `1>`, `2>`, `&>`, `>|` outside quotes; not `2>&1`, not `>(...)`. One pass."""
+    out, q, i, n = [], None, 0, len(seg)
+    if ">" not in seg:
+        return out
+    holes = "<" in seg
+    go = Ahead()
+    while (i := go(i)) < n:
         ch = seg[i]
         if q:
             if ch == "\\" and q == '"':
@@ -671,30 +741,82 @@ def _unquoted(seg, pos):
             q = ch
         elif ch == "\\":
             i += 1
+        elif ch != ">":
+            i = _TO_SIGN.match(seg, i).end()
+            continue
+        else:
+            at = i - 1 if i and seg[i - 1] in "0123456789" and (i == 1 or seg[i - 2] in " \t\n;|&(") else i      # one digit by itself names the stream: `2>x`, not `a2>x`
+            if i and seg[i - 1] == "&":
+                at = i - 1
+            e = i + 1 + (seg[i + 1:i + 2] == ">")
+            e += seg[e:e + 1] == "|"
+            if i and seg[i - 1] == "<" or seg[e:e + 1] == "(" or holes and _HOLE.search(seg, max(0, i - 40), i):
+                i = e
+                continue
+            m = _TO_STREAM.match(seg, e)                 # `2>&1`, `>&-`: no file, and no argument either
+            if m:
+                out.append((at, m.end(), ""))
+                i = m.end()
+                continue
+            e += seg[e:e + 1] == "&"                     # `>& log`
+            to = _GAP.match(seg, e).end()
+            m = _TO_PLAIN.match(seg, to)                 # most names are plain
+            word, end = (m.group(0), m.end()) if m and (m.end() == n or seg[m.end()] in " \t\n;&|<>()") else _target(seg, to)
+            if end > to:
+                out.append((at, end, word))
+                i = end
+                continue
+            i = e
+            continue
         i += 1
-    return q is None
+    return out
 
 
 def _redirs(seg):
-    """The quote state is carried from one match to the next (each match re-scanned the segment from 0: quadratic)."""
-    out, q, i = [], None, 0
-    for m in REDIR.finditer(seg):
-        pos = m.start()
-        while i < pos:
-            ch = seg[i]
-            if q:
-                if ch == "\\" and q == '"':
-                    i += 1
-                elif ch == q:
-                    q = None
-            elif ch in "'\"":
-                q = ch
-            elif ch == "\\":
+    """The files a line writes into, each as the shell reads its name"""
+    return [w for _, _, w in _writes(seg) if w]
+
+
+def _without_reads(seg):
+    """The same part without `< 'my list.txt'` and `<<< yes`: what comes in is no argument. `<(...)` and a heredoc stay"""
+    if "<" not in seg:
+        return seg
+    out, last, q, i, n = [], 0, None, 0, len(seg)
+    go = Ahead()
+    while (i := go(i)) < n:
+        ch = seg[i]
+        if q:
+            if ch == "\\" and q == '"':
                 i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"":
+            q = ch
+        elif ch == "\\":
             i += 1
-        if q is None and i == pos:
-            out.append(m.group(1))
-    return out
+        elif ch == "<":
+            e = i + (3 if seg.startswith("<<<", i) else 1)
+            if seg[e:e + 1] in ("(", "<", "@", "&", ">") or i and seg[i - 1] in "</\\":
+                i = e + (seg[e:e + 1] == "<")
+                continue
+            while seg[e:e + 1] in (" ", "\t"):
+                e += 1
+            _, end = _target(seg, e)
+            if end > e:
+                out.append(seg[last:i])
+                last = i = end
+                continue
+        i += 1
+    return " ".join(out + [seg[last:]])
+
+
+def _without_writes(seg):
+    """The same part without `> 'my notes.md'`: a file written is no argument"""
+    out, at = [], 0
+    for a, e, _ in _writes(seg):
+        out.append(seg[at:a])
+        at = e
+    return " ".join(out + [seg[at:]])
 
 
 def _split(seg):
@@ -1232,6 +1354,7 @@ maskers of the review; the text of a file is never shown. What the history does 
 from __future__ import annotations
 
 import collections
+import copy
 import datetime
 import functools
 import json
@@ -1246,9 +1369,10 @@ import time
 
 from . import _compat, reviewguard as rg, reviewlang as rl, reviewdeeds as rd
 from . import review as rv
-from .deletedfind import SHELL, Index, Places, Seen, find, junk
-from .deletedtext import CannotWrite, NoRoom, Texts, mark_unfinished, new_folder, safe_parts, write_new
-from .wildcard import fits
+from . import restorewin, reviewwin as rw
+from .deletedwin import fits
+from .deletedfind import SHELL, Index, Places, Seen, find, junk, stands
+from .deletedtext import CannotWrite, NoRoom, Texts, mark_unfinished, new_folder, safe_parts, writable_name, write_new
 
 BUDGET = 150.0
 FOLDERS, ROWS, INSIDE, SCRIPTS, EACH, SHOWN = 10, 8, 5, 8, 8, 200                      # shown without --all
@@ -1257,6 +1381,39 @@ FOLDERS, ROWS, INSIDE, SCRIPTS, EACH, SHOWN = 10, 8, 5, 8, 8, 200               
 def L(en, ru, *a):
     s = ru if rl.is_ru() else en
     return s % a if a else s
+
+
+PART = [None]                                            # of the run: what was not looked through (_left_out), or None
+
+
+def _left_out(ix):
+    """The time ran out -> what was looked at and what was not"""
+    if not ix.stats["not_looked_at"] and not ix.stats["files_not_read"]:
+        return None
+    return {"steps_looked_at": ix.stats["looked_at"], "steps_left_out": ix.stats["not_looked_at"], "files_left_out": ix.stats["files_not_read"], "newest_left_out": ix.left_out or None}
+
+
+def _not_all(o):
+    """Said first, in the list and by --restore: [sentences], [commands]"""
+    x, say = PART[0], rv.RUN + " deleted"
+    s = L("Not all of the history was looked through: the time ran out.", "Просмотрена не вся история: закончилось время.")
+    if x["steps_left_out"]:
+        s += L(" %s of %s steps that could delete something were looked at;", " Из шагов, которые могли что-то удалить, просмотрено %s из %s;", rv._count(x["steps_looked_at"]), rv._count(x["steps_looked_at"] + x["steps_left_out"]))
+    if x["files_left_out"]:
+        n = x["files_left_out"]
+        s += L(" %s not opened;", " Не открыто: %s истории;", many(n, "history file was|history files were", "файл|файла|файлов"))
+    s += L(" the newest one left out is of %s.", " самый новый из пропущенных от %s.", rv._when(x["newest_left_out"])) if x["newest_left_out"] else ""
+    s += L(" So what is not here may still have been deleted, and its text may still be in the history.", " Поэтому то, чего здесь нет, тоже могло быть удалено, и его текст может быть в истории.")
+    minutes = max(10, int(4 * (o.minutes or BUDGET / 60)))
+    tail = " --restore" * bool(o.restore) + " --all" * bool(o.all) + _again(o)
+    return s, [L("Look longer:", "Искать дольше:") + "  %s%s --minutes %d%s" % (say, _name(o), minutes, tail)] + \
+        [L("Only the last days:", "Только последние дни:") + "  %s%s --days %d%s" % (say, _name(o), max(1, min(7, o.days // 2)), tail.replace(" --days %d" % o.days, "", 1))] * (o.days > 1) + \
+        [L("One file, its steps come first:", "Один файл, его шаги смотрятся первыми:") + "  %s %s%s" % (say, L("NAME", "ИМЯ"), tail)] * (not o.name)
+
+
+def _name(o):
+    said = " ".join(o.name).strip()
+    return " " + _arg(said) if said and rv._prints(said) else ""
 
 
 def many(n, en, ru):
@@ -1271,19 +1428,29 @@ FILES = ("file|files", "файл|файла|файлов")
 # ---------------------------------------------------------------- one list of rows
 class Row:
     """One name (or one pattern) that was deleted, moved or thrown away."""
-    __slots__ = ("act", "kind", "path", "word", "dest", "ev", "item", "junk", "inside", "names_from", "text", "now", "times", "fit", "later", "told")
+    __slots__ = ("act", "kind", "path", "word", "dest", "ev", "item", "junk", "inside", "names_from", "text", "now", "times", "fit", "later", "told", "here")
 
     def __init__(self, act, kind, path, word, dest, ev, item, junk_, names_from=""):
         self.act, self.kind, self.path, self.word, self.dest, self.ev, self.item, self.junk, self.names_from = act, kind, path, word, dest, ev, item, junk_, names_from
         self.inside, self.text, self.now, self.times = {}, None, None, 1
+        self.here = ""                                   # is it at its place now: "kept" (it never went), "back" (it went, and is there again), "is" (yes, and the rest is not proven), "" (no)
         self.told = False                                # what was known in it had been deleted before
         self.fit, self.later = "", False                 # fit: the name asked for, when only the rule of the command fits it; later: what was moved was deleted afterwards
+
+    @property
+    def perhaps(self):
+        """The line it stands in may not have run"""
+        return bool(self.item.get("maybe")) and self.here != "kept"
 
     def version(self, texts, path, before=""):
         """What the history holds of this file from before the delete; what the line itself did before that counts too"""
         if before and before < self.ts:
             return texts.at(path, before)
-        return texts.at(path, self.ts, (self.ev["call"], self.item.get("nth", 0)))
+        v = texts.at(path, self.ts, (self.ev["call"], self.item.get("nth", 0)))
+        if self.act == "replaced":
+            v = copy.copy(v)
+            v.over = self.item["by"], self.ts, bool(self.item.get("maybe")), self.ev["call"]
+        return v
 
     @property
     def ts(self):
@@ -1292,7 +1459,7 @@ class Row:
     def folder(self):
         if self.path is None:
             return self.item.get("cwd") and self.kind in ("list",) and self.item["cwd"] or None
-        return self.path if self.kind in ("var", "find", "clean", "sync", "list", "undone", "stash") else posixpath.dirname(self.path)
+        return self.path if rw.root(self.path) or self.kind in ("var", "find", "clean", "sync", "list", "undone", "stash") else posixpath.dirname(self.path)
 
 
 def _went(x, src, to, home):
@@ -1303,7 +1470,7 @@ def _went(x, src, to, home):
         out = [x["dest"] + "/" + base] if x.get("into") else [x["dest"] + "/" + base, x["dest"]]
     if to:
         for up in (x.get("dest_up"), x["dest"], x["dest"] and posixpath.dirname(x["dest"]), x.get("cwd")):
-            if up:
+            if up and rw.placed(up):
                 p = rd.abspath(to, up, home)
                 out = [p + "/" + base, p] + out
     return out
@@ -1311,7 +1478,7 @@ def _went(x, src, to, home):
 
 def _look(path):
     try:
-        return os.path.lexists(path)
+        return rw.placed(path) and os.path.lexists(rw.native(path))
     except (OSError, ValueError):
         return False
 
@@ -1334,10 +1501,17 @@ def rows_of(ix, events, places, deep=False):
                         if not r.inside and r.ev["script"] is None:      # the later times there was nothing left in it: the time that counts is this one
                             r.ev, r.item, r.junk, r.inside, r.told, r.times = e, x, x["junk"], places.inside[id(x)], False, r.times + 1
                             continue
+                for p in (x.get("stays") or ())[:200]:       # the command names it, and it lies where it lay
+                    r = Row(x["act"], "name", p, posixpath.basename(p), None, e, x, x["junk"])
+                    r.here = "back" if places.again(p, e["call"], x.get("nth", 0)) else "kept" if x.get("maybe") or (x["act"] == "moved" or re.match(r"\s*git\b", x.get("top") or "")) and p != x["path"] and places.inside.get(id(x)) else "is"
+                    out.append(r)
+                if x["kind"] == "name" and x.get("stays") and not places.inside.get(id(x)):
+                    continue
                 made = []
                 for p, to in x["names"]:                     # what the command itself printed
                     p = ix.norm(p)
                     made.append(Row(x["act"], "name", p, posixpath.basename(p), to, e, x, x["junk"], "printed"))
+                    made[-1].inside = places.within.get((id(x), p), {})
                 if made:
                     out += made
                     continue
@@ -1347,22 +1521,46 @@ def rows_of(ix, events, places, deep=False):
                 if x["junk"] and not deep or x["path"] is None or x["act"] == "undone" and x["kind"] != "name" or x["kind"] in ("stash", "clean", "sync"):
                     continue
                 if x["act"] == "moved":
-                    if x["kind"] in ("glob", "find", "list", "var"):
+                    if id(x) in places.inside:
+                        r.inside = places.inside[id(x)]
+                    elif x["kind"] in ("glob", "find", "list", "var"):
                         r.inside, _ = places.seen.under(x["path"] if x["kind"] != "glob" else posixpath.dirname(x["path"]), e["call"], x.get("only"), x["kind"] == "find")
                         if x["kind"] == "glob":
                             r.inside = {p: t for p, t in r.inside.items() if fits(p, x["path"], not x.get("plain"))}
                     continue
                 r.inside, r.told = places.inside.get(id(x), {}), id(x) in places.told
+                if x["kind"] == "name" and not sc and not x.get("link") and x["act"] in ("deleted", "trashed") and x["path"] not in ("/", ix.home) and not rw.root(x["path"]) and stands(x["path"], e["call"].ts):
+                    r.here = "back"
             except Exception:      # noqa: BLE001
                 ix.skip(e["call"])
     return _once(out, ix)
+
+
+def written_over(events, places, texts, since, every=False):
+    """The events, and in them the files that a move or a copy was put over. A file that held the same text is no loss. One that only may have been put over is told when
+    the file was moved away afterwards: no other line speaks of its text then. every: a name is asked for, or --all"""
+    more, there = collections.OrderedDict(), {id(e): e for e in events}
+    for e, x in places.over:
+        at = e["call"], x["nth"]
+        if e["call"].ts < since or x["maybe"] and not every and not places.went_on(x["path"], (e["call"].ts, x["nth"])):
+            continue
+        was, new = texts.at(x["path"], e["call"].ts, at), texts.at(x["by"], e["call"].ts, at)
+        if was.state == "none" or was.state == new.state and was.data == new.data:
+            continue
+        k = e["call"].id
+        if id(e) in there:
+            more.setdefault(id(e), dict(e, items=list(e["items"])))["items"].append(x)
+        else:
+            more.setdefault(("copy", k), dict(e, items=[], asked=texts.ix.answer(e["call"])["asked"], kept=0, explained=False, project=rv.git_root(e["call"].cwd)))["items"].append(x)
+    out = [more.get(id(e), e) for e in events] + [e for k, e in more.items() if isinstance(k, tuple)]
+    return sorted(out, key=lambda e: e["call"].ts, reverse=True)
 
 
 def _once(rows, ix):
     """Each file in one place: where it went for the last time."""
     gone = collections.defaultdict(list)                 # path -> [(when, was it a folder with all in it)]
     for r in rows:
-        if r.path and r.kind == "name" and r.act in ("deleted", "trashed") and not r.ev["script"]:
+        if r.path and r.kind == "name" and r.act in ("deleted", "trashed") and not r.ev["script"] and r.here != "kept" and not r.perhaps:
             gone[r.path].append((r.ts, r.item["tree"]))
     if not gone:
         return rows
@@ -1390,14 +1588,17 @@ def _finish(r, ix, texts):
     if r.now is not None:
         return
     r.now = "-"
+    if r.here == "kept":
+        r.now = "there"
+        return
     if r.act == "moved":
         for p in _went(r.item, r.path, r.dest, ix.home) if r.path and r.kind == "name" else ():
-            if _look(p):
+            if rw.placed(p) and _look(p):
                 r.now = p
                 break
     elif r.path and r.kind == "name":
-        r.now = "there" if _look(r.path) else "gone"
-        if r.act in ("deleted", "trashed", "undone") and not r.inside:
+        r.now = "-" if not rw.placed(r.path) else "there" if _look(r.path) else "gone"
+        if r.act in ("deleted", "trashed", "undone", "replaced") and not r.inside:
             r.text = r.version(texts, r.path)
 
 
@@ -1408,6 +1609,8 @@ class Wanted:
     def __init__(self, words, home, cwd):
         self.said, self.home = " ".join(words).strip(), rg.nfc(home).casefold()
         w = self.said.rstrip("/") or self.said
+        if rw.ON[0]:                                     # `C:\Users\me\a.txt`, `docs\*.txt`
+            w, cwd = rw.posix(w.strip("'\"")).replace("\\", "/").rstrip("/") or w, rw.posix(cwd)
         self.path = rd.abspath(w, cwd, home).casefold() if w.startswith(("/", "~", "./", "../")) else None
         self.word = rg.nfc(w).casefold()
         self.glob = bool(re.search(r"[*?]", w))
@@ -1477,7 +1680,7 @@ def _gone_one(ix, p, calls, since, wanted, places, known, there, out):
             hit = True
             break
         up = posixpath.dirname(up)
-    if hit or junk(p, rv.git_root(c.cwd), ix.home) or "/.claude/" in p or _look(p):
+    if hit or junk(p, rv.git_root(c.cwd), ix.home) or "/.claude/" in p or not rw.placed(p) or _look(p):
         return
     if not any(ix.answer(k)["status"] == "ran" for k in calls[-3:]):
         return                                     # it was asked for and was not there then either
@@ -1498,22 +1701,35 @@ def _plain_part(c):
     return (len(c) < 8 or turns <= 2 or len(c) < 12 and not re.search(r"\d", c)) and rv.mask_text(c) == c
 
 
-@functools.lru_cache(maxsize=65536)
 def mask_path(p):
     """rv.mask_text, but a random-looking folder hides itself, not the whole path: here the name is the answer."""
+    return _mask_path(p, rw.ON[0])
+
+
+@functools.lru_cache(maxsize=65536)
+def _mask_path(p, windows):
     m = rv.mask_text(p)
-    if "[masked" not in m or "/" not in p or "=" in p or "://" in p:
-        return m
-    return "/".join(c if _plain_part(c) else "[masked]" for c in p.split("/"))
+    if "[masked" in m and "/" in p and "=" not in p and "://" not in p:
+        m = "/".join(c if _plain_part(c) else "[masked]" for c in p.split("/"))
+    return m.replace("/", "\\") if windows else m
 
 
 def _full(path, home):
     """The same without `~`, for --json"""
+    if rw.ON[0]:
+        path = rw.posix(path)
+        s = rw.native(home) + mask_path(path[len(home):]) if home and (path == home or path.startswith(home + "/")) else mask_path(path)
+        if s.startswith("\\UNC:\\"):
+            return "\\\\" + s[6:]
+        return re.sub(r"^\\([a-z])(?:(?=\\)|$)", lambda m: m.group(1).upper() + ":" + "\\" * (len(s) == 2), s)
     return home + mask_path(path[len(home):]) if home and (path == home or path.startswith(home + "/")) else mask_path(path)
 
 
 def _p(path, home):
     """A path as it is shown: masked, `~` for the home folder"""
+    if rw.ON[0]:
+        s, h = _full(path, home), rw.native(home)
+        return rl.marks("~" + s[len(h):] if home and (s == h or s.startswith(h + "\\")) else s)
     return rl.marks(rv._tilde(_full(path, home), home))
 
 
@@ -1552,6 +1768,11 @@ def _head(e, home):
 AFTER = ("Your own edits, formatters and programs after that time are not in the text.", "Ваши правки, форматтеры и программы после этого времени в тексте не учтены.")
 
 
+def _over(v, home):
+    """For --json: what was put over the file after this text"""
+    return {"file": _full(v.over[0], home), "time": v.over[1], "perhaps": v.over[2]} if v.over else None
+
+
 def _by(v):
     """The command that may have changed the file after this text, masked, and when"""
     c, n = v.maybe[:2]
@@ -1560,6 +1781,11 @@ def _by(v):
     whole = rv.mask_text(c.text[:20000])
     cmds = c._cmds or []
     seg = rv.mask_text(rd._strip_head(cmds[n].top.strip()).strip()) if n < len(cmds) else ""
+    while seg.endswith(")"):                             # `(cd x && npm run build); rm ...`: the bracket closes the group, it is not of the command
+        bare = re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", seg)
+        if not bare.endswith(")") or bare.count(")") <= bare.count("("):
+            break
+        seg = seg[:-1].rstrip()
     return rl.marks(_cut(re.sub(r"\s+", " ", seg if seg and seg in whole else whole).strip(), 60))
 
 
@@ -1567,9 +1793,28 @@ def _state(v, done=False):
     """What can be said of the text, in words. done: it is written already. "whole" only when it is proven."""
     if v is None:
         return ""
+    if v.note and done and v.state != "none":
+        v, note = copy.copy(v), v.note
+        v.note = ""
+        return (L("the text before the changes were undone by git: ", "текст до того, как git отменил правки: ") if note == "undone" else
+                L("the text before the file was deleted and made anew: ", "текст до того, как файл удалили и создали заново: ")) + _state(v, done)
+    if v.over:
+        by = rl.marks(mask_path(posixpath.basename(v.over[0])))
+        first = L("the text before it was perhaps overwritten by %s: ", "прежний текст, до того как его, возможно, перезаписал файл %s: ", by) if v.over[2] else \
+            L("the text before it was overwritten by %s: ", "прежний текст, до того как его перезаписал файл %s: ", by)
+        call, v = v.over[3], copy.copy(v)
+        v.over = None
+        if v.maybe and v.maybe[0] is call:
+            v.maybe = None
+        return first + _state(v, done)
     when = rv._when(v.ts)
     if v.state == "none":
-        return L("not in Claude's history", "в истории Claude текста нет")
+        return (L("not in the part of the history that was looked through", "в просмотренной части истории текста нет") if PART[0] else L("not in Claude's history", "в истории Claude текста нет")) + (L("; a line that does not always run may have put %s in its place", "; строка, которая выполняется не всегда, могла поставить на его место %s",
+                                                                              rl.marks(mask_path(posixpath.basename(v.might[0])))) if v.might else "")
+    if v.state == "part" and (v.might or v.later or v.maybe):
+        bare = copy.copy(v)
+        bare.might, bare.later, bare.maybe = None, 0, None
+        return _state(bare, done) + _since(v)
     if v.state == "part":
         if v.src == "picture":
             return L("a smaller copy of the picture", "уменьшенная копия картинки") if done else L("only a smaller copy of the picture can be returned", "вернуть можно только уменьшенную копию картинки")
@@ -1586,12 +1831,23 @@ def _state(v, done=False):
          "edit": L("all of the text, with Claude's edit of %s", "весь текст, с правкой Claude %s", when)}[v.src]
     if v.was:
         s += L("; a copy of %s", "; копия файла %s", rl.marks(mask_path(v.was[1:]))) if v.was[:1] == "=" else L("; it was called %s then", "; тогда он назывался %s", rl.marks(mask_path(v.was)))
+    s += _since(v)
+    if not v.later and v.size_was is not None and not (v.maybe and v.maybe[2]):
+        s += L("; the file was %s bytes, this text is %s: other line ends or letters", "; файл занимал %s байт, этот текст %s: другие концы строк или кодировка", str(v.size_was), str(len(v.data)))
+    return s
+
+
+def _since(v):
+    """What is known to have happened to the file after this text"""
+    s = ""
     if v.later:
         s += L("; Claude changed it later, and that is not in it", "; позже Claude менял файл, этого в нём нет")
-    elif v.maybe and v.maybe[2]:                          # only a command that names the file; what is true of every file is said once (AFTER)
+    if v.might:
+        s += L("; a line that does not always run may have put %s in its place", "; строка, которая выполняется не всегда, могла поставить на его место %s", rl.marks(mask_path(posixpath.basename(v.might[0]))))
+    if not v.later and v.maybe and v.maybe[2] and not (v.might and v.might[1] is v.maybe[0]):      # only a command that names the file; what is true of every file is said once (AFTER)
         s += L("; after that it may have been changed by: %s", "; после этого его могла изменить команда: %s", _by(v))
-    elif v.size_was is not None:
-        s += L("; the file was %s bytes, this text is %s: other line ends or letters", "; файл занимал %s байт, этот текст %s: другие концы строк или кодировка", str(v.size_was), str(len(v.data)))
+    elif not v.later and v.maybe and v.maybe[3] and not v.might:
+        s += L("; after that a command wrote into a file whose name is not seen here: %s; it may have been this one", "; после этого команда писала в файл, имя которого здесь не видно: %s; возможно, в этот", _by(v))
     return s
 
 
@@ -1599,7 +1855,9 @@ def _title(r, home):
     """What was deleted, in words"""
     x = r.item
     name = lambda p: rl.marks(mask_path(posixpath.basename(p) or p))                                          # noqa: E731
-    word = _cut(rl.marks(rv.mask_text(r.word)), 80)
+    word = _cut(rl.marks(rv.mask_text(rw.native(r.word))), 80)
+    if r.kind == "name" and (rw.root(r.path) or rw.ON[0] and r.path == home):
+        return L("the whole drive %s", "весь диск %s", rw.native(r.path)) if r.path != home else L("the whole home folder", "вся домашняя папка")
     if r.kind == "name":
         return name(r.path) + ("/" if r.inside or x.get("slash") else "")
     if r.kind == "glob":
@@ -1623,6 +1881,8 @@ def _title(r, home):
         empty = _p(x["cwd"], home)
     else:
         empty = bare if re.fullmatch(r"/\*?", bare) and r.word.startswith("$") and r.act == "deleted" else ""
+        if rw.ON[0] and r.act == "deleted" and re.fullmatch(r"/[a-z]/?\*?", bare):      # `rd /s /q "C:\$X"`
+            empty = rw.native(bare[:2]) + bare[3:]
     if empty:
         return L("the name was in a variable (%s): what exactly, the history does not say. If the variable was empty, the line meant %s",
                  "имя было в переменной (%s): что именно, из истории не видно. Если переменная была пустой, команда означала %s", word, empty)
@@ -1630,7 +1890,7 @@ def _title(r, home):
     return L("the name was in a variable (%s%s): what exactly, the history does not say", "имя было в переменной (%s%s): что именно, из истории не видно", word, where)
 
 
-ACT = {"deleted": ("deleted", "удалено"), "moved": ("moved", "перенесено"), "trashed": ("to the Trash", "в корзину"), "undone": ("undone", "отменено")}
+ACT = {"deleted": ("deleted", "удалено"), "moved": ("moved", "перенесено"), "trashed": ("to the Trash", "в корзину"), "undone": ("undone", "отменено"), "replaced": ("overwritten", "перезаписан")}
 
 
 def _can_bits(can):
@@ -1646,7 +1906,11 @@ def _inside_words(r):
 
 
 def _row_lines(p, r, home, texts, every, whole=False):
-    first = "    %s: " % L(*ACT[r.act])
+    first = "    %s: " % (L("there now", "сейчас на месте") if r.here else L("perhaps ", "возможно, ") * r.perhaps + L(*ACT[r.act]))
+    if r.here == "kept":
+        s = _title(r, home)
+        p.text(s + " - " + (L("this command did not move it", "эта команда его не перенесла") if r.act == "moved" else L("this command did not delete it", "эта команда его не удалила")), first=first, rest="      ")
+        return
     if r.kind == "name" and r.act == "undone":
         first = "    " + L("changes undone: ", "правки отменены: ")
     s = _title(r, home)
@@ -1654,7 +1918,11 @@ def _row_lines(p, r, home, texts, every, whole=False):
         s = _p(r.folder(), home) + ": " + s
     if r.item.get("stayed"):
         s += L("; `cd %s` had failed, so this ran in the folder before", "; команда `cd %s` не сработала, поэтому это выполнено в прежней папке", rl.marks(rv.mask_text(r.item["stayed"])))
-    if r.act == "moved":
+    if r.act == "moved" and r.here == "is":
+        pass
+    elif r.act == "moved" and r.here == "back":
+        s += " - " + L("it was moved, and later a file of this name was there again", "файл переносили, потом файл с этим именем появился снова")
+    elif r.act == "moved":
         to = r.now if r.now not in ("-", None) else None
         if to:
             s += " -> %s (%s)" % (_p(to, home), L("a file with this name is there now", "файл с таким именем там сейчас есть"))
@@ -1662,21 +1930,34 @@ def _row_lines(p, r, home, texts, every, whole=False):
             s += " -> %s" % (rl.marks(rv.mask_text(r.dest)) if r.dest and not r.item["dest"] else _p(r.item["dest"] or r.item["dest_up"], home))
             if r.kind == "name" and r.path:
                 s += L(" (deleted later)", " (позже удалено)") if r.later else L(" (not there now)", " (сейчас его там нет)")
+    elif r.act == "replaced":
+        by = rl.marks(mask_path(posixpath.basename(r.item["by"])))
+        v = copy.copy(r.text)
+        v.over = None                                    # the line has said it: "overwritten: X, by Y"
+        s += L(", by %s - the text before it: %s", " файлом %s - прежний текст: %s", by, _state(v))
     elif r.kind == "name" and not r.inside:
         if r.item.get("link"):
             s += " - " + L("only the link: what it led to was not touched", "только ссылка: то, на что она вела, не тронуто")
         elif r.told:
             s += " - " + L("what Claude had seen in it was deleted earlier", "то, что Claude в ней видел, удалено раньше")
+        elif r.here == "is":
+            s += " - " + L("what the history holds of it: %s", "в истории есть: %s", _state(r.text)) if r.text and r.text.state != "none" else ""
+        elif r.here:
+            s += " - " + (L("perhaps it was deleted, and later put there again; the text before: %s", "возможно, файл удаляли, а потом он появился снова; прежний текст: %s", _state(r.text)) if r.perhaps else
+                          L("it was deleted, and later a file of this name was there again; the text before: %s", "файл удаляли, потом файл с этим именем появился снова; прежний текст: %s", _state(r.text)))
         elif not r.item.get("empty"):
             s += " - " + _state(r.text)
-        if r.now == "there" and r.act != "undone":
-            s += L("; something with this name is there again", "; сейчас там снова есть что-то с этим именем")
+    elif r.here == "back" and r.kind == "name":
+        s += " - " + (L("perhaps it was deleted, and later put there again", "возможно, её удаляли, а потом она появилась снова") if r.perhaps else
+                      L("it was deleted, and later it was there again", "её удаляли, потом она появилась снова"))
+    if r.perhaps:
+        s += L("; the history does not show whether this part of the line ran", "; выполнилась ли эта часть строки, из истории не видно")
     if r.times > 1:
         s += L("; %s in all, this was the last", "; всего %s, это последний", many(r.times, "time|times", "раз|раза|раз"))
     p.text(s, first=first, rest="      ")
     if r.fit:
         p.text(L("%s fits the rule it deleted by. Whether it was there, the history does not say.", "%s подходит под правило, которым удаляли. Был ли он там, из истории не видно.", rl.marks(mask_path(r.fit))), first="      ", rest="      ")
-    if r.inside and r.act != "moved" or r.inside and r.kind != "name":
+    if r.inside and (r.act != "moved" or r.kind != "name" or r.item.get("stays")):
         shown = sorted(r.inside, key=lambda q: (not r.version(texts, q).all, q)) if len(r.inside) <= 400 else sorted(r.inside)
         root = (r.path if r.kind != "glob" else posixpath.dirname(r.path)).rstrip("/") + "/"
         if r.act != "moved" and (every or len(shown) <= EACH):      # few enough for a line of its own
@@ -1740,11 +2021,28 @@ def _one_script(p, rs, home, texts, ix, every):
         _row_lines(p, r, home, texts, every, True)
 
 
+# the words of the recipe web/compare/claude-code-deleted-files-windows
+ELSEWHERE_WINDOWS = (
+    ("Stop Claude Code and write as little as possible to that disk: new files can take the place of the deleted ones.",
+     "Остановите Claude Code и как можно меньше пишите на этот диск: новые файлы могут занять место удалённых."),
+    ("Recycle Bin: look there, but files deleted with `rm`, `del` or `Remove-Item` do not go to it.", "Корзина: загляните, но удалённое командами `rm`, `del` и `Remove-Item` туда не попадает."),
+    ("OneDrive: if the folder was synced, its website has a recycle bin of its own, for 30 days on a personal account. Dropbox, Google Drive: the deleted files on their website.",
+     "OneDrive: если папка синхронизировалась, на его сайте есть своя корзина, в личном аккаунте на 30 дней. Dropbox, Google Drive: удалённые файлы на сайте сервиса."),
+    ("Previous versions: right-click the folder the files were in, then \"Restore previous versions\". It is empty unless File History or restore points were on.",
+     "Прежние версии: правой кнопкой по папке, где лежали файлы, затем \"Восстановить прежнюю версию\". Там пусто, если не были включены история файлов или точки восстановления."),
+    ("Windows File Recovery, Microsoft's own free program: it writes what it finds to another drive, never the same one. Installing it also writes to the disk.",
+     "Windows File Recovery, бесплатная программа самой Microsoft: найденное она пишет только на другой диск. Её установка тоже пишет на диск."),
+    ("Git: `git status` lists the deleted files it knows, `git restore path/to/file` brings one back as it was last staged or committed. Lost commits: `git reflog`. "
+     "Do not run `git clean`, `git gc` or `git reset --hard`.",
+     "Git: `git status` покажет удалённые файлы, о которых он знает, `git restore путь/к/файлу` вернёт файл таким, каким он был в последнем `git add` или коммите. "
+     "Пропали коммиты: `git reflog`. Не запускайте `git clean`, `git gc` и `git reset --hard`."))
+
+
 def elsewhere(p, rep):
     """The same advice, in the same order, as the support bot gives (bot/zhaloby.py)."""
     p.gap()
     p.raw(L("Where else to look", "Где ещё искать"), rv.BOLD)
-    for en, ru in (
+    for en, ru in ELSEWHERE_WINDOWS if rw.ON[0] else (
             ("Stop Claude Code and write as little as possible to that disk: new files can take the place of the deleted ones.",
              "Остановите Claude Code и как можно меньше пишите на этот диск: новые файлы могут занять место удалённых."),
             ("The Trash: files deleted with `rm` do not go there, files deleted by an app may.", "Корзина: удалённое командой `rm` туда не попадает, удалённое программой может попасть."),
@@ -1776,13 +2074,21 @@ def render(rep, o, width, color, home, texts, ix):
     rows, wanted, every = rep["rows"], rep["wanted"], o.all
     p.raw(L("What Claude Code deleted and moved, %s", "Что Claude Code удалил и перенёс, %s", L("last %s", "за последние %s", many(o.days, "day|days", "день|дня|дней"))), rv.BOLD)
     p.text(L("Read on this computer from Claude Code's own history. Nothing was changed or sent.", "Прочитано на этом компьютере из истории самого Claude Code. Ничего не изменено и не отправлено."))
+    if rw.ON[0]:
+        p.text(L("Windows: this list is new here and may miss more than on a Mac or Linux.", "Windows: здесь этот список новый и может пропускать больше, чем на Mac и Linux."))
     say = rv.RUN + " deleted"
     if not wanted:                                       # whoever lost something looks for one thing: that way first
         p.raw(L("Looking for one file or folder? %s NAME", "Ищете один файл или папку? %s ИМЯ", say) + _again(o))
+    if PART[0]:
+        p.gap()
+        said, ways = _not_all(o)
+        p.text(said, style=rv.BOLD)
+        for w in ways:
+            p.raw("  " + w)
     show = [r for r in rows if every or wanted or not r.junk]
     lines = [r for r in show if r.ev["script"]]          # a line in a script: whether it ran is not known, so it is told apart from what surely ran
     show = [r for r in show if not r.ev["script"]]
-    named = collections.Counter(r.act for r in show if r.kind == "name")
+    named = collections.Counter("there" if r.here else "perhaps" if r.perhaps else r.act for r in show if r.kind == "name")
     blind = [r for r in show if r.kind != "name"]
     p.gap()
     if wanted:
@@ -1790,7 +2096,10 @@ def render(rep, o, width, color, home, texts, ix):
     if show:
         bits = [L("%s deleted", "удалено: %s", rv._count(named["deleted"]))] * bool(named["deleted"]) + [L("%s moved", "перенесено: %s", rv._count(named["moved"]))] * bool(named["moved"]) + \
             [L("%s put in the Trash", "в корзину: %s", rv._count(named["trashed"]))] * bool(named["trashed"]) + \
-            [L("%s with changes undone", "отменены правки: %s", rv._count(named["undone"]))] * bool(named["undone"])
+            [L("%s with changes undone", "отменены правки: %s", rv._count(named["undone"]))] * bool(named["undone"]) + \
+            [L("%s overwritten", "перезаписано: %s", rv._count(named["replaced"]))] * bool(named["replaced"]) + \
+            [L("%s perhaps deleted or moved", "возможно, удалено или перенесено: %s", rv._count(named["perhaps"]))] * bool(named["perhaps"]) + \
+            [L("%s there now", "сейчас на месте: %s", rv._count(named["there"]))] * bool(named["there"])
         if bits:
             p.text(L("Files and folders named in the history: ", "Файлы и папки, названные в истории: ") + ", ".join(bits) + ".", style=rv.BOLD)
         if blind:
@@ -1799,6 +2108,9 @@ def render(rep, o, width, color, home, texts, ix):
         p.text(L("No command deletes or moves anything by itself, but a script may have.", "Сами команды ничего не удаляли и не переносили, но это мог сделать скрипт."), style=rv.BOLD)
     elif wanted and rep["can"]:
         p.text(L("No command that deletes or moves it was found, but the history holds its text: see below.", "Команда, которая это удаляет или переносит, не найдена, но текст в истории есть: смотрите ниже."), style=rv.BOLD)
+    elif PART[0]:
+        p.text(L("In the part that was looked through there is no delete or move of it. That is not an answer yet: look longer.", "В просмотренной части его удаления или переноса нет. Это ещё не ответ: поищите дольше.") if wanted else
+               L("In the part that was looked through there is no delete or move. That is not an answer yet: look longer.", "В просмотренной части удалений и переносов нет. Это ещё не ответ: поищите дольше."), style=rv.BOLD)
     elif wanted:
         p.text(L("No delete or move of it was found in %s.", "Ни удаления, ни переноса не найдено: просмотрено %s.", many(rep["calls"], "step|steps", "шаг|шага|шагов")), style=rv.BOLD)
     else:
@@ -1827,7 +2139,7 @@ def render(rep, o, width, color, home, texts, ix):
                 cut = rs if every else rs[:ROWS]
                 for r in cut:
                     _finish(r, ix, texts)
-                none = [r for r in cut if r.kind == "name" and r.act == "deleted" and not r.inside and r.text is not None and r.text.state == "none" and r.now == "gone"]
+                none = [r for r in cut if r.kind == "name" and r.act == "deleted" and not r.here and not r.perhaps and not r.inside and r.text is not None and r.text.state == "none" and not r.text.might and r.now == "gone"]
                 if len(none) > 2:                            # the same words for each name would hide the names
                     p.text(", ".join(_title(r, home) for r in none), first="    %s: " % L(*ACT["deleted"]), rest="      ")
                     p.text(L("Not in Claude's history: these cannot be returned from here.", "Текста в истории Claude нет: отсюда их не вернуть."), first="      ", rest="      ")
@@ -1849,7 +2161,7 @@ def render(rep, o, width, color, home, texts, ix):
     gone = rep["gone"]
     if gone:
         p.gap()
-        p.raw(L("Gone, and the history does not show how", "Пропало, а как, из истории не видно"), rv.BOLD)
+        p.raw(L("Gone; how, was not found in the part that was looked through", "Пропало; как, в просмотренной части не нашлось") if PART[0] else L("Gone, and the history does not show how", "Пропало, а как, из истории не видно"), rv.BOLD)
         p.text(L("Claude had read or written these; they are not at their place now. A script, another program or you may have removed them, or the folder was renamed or moved.",
                  "Claude их читал или писал, сейчас их на месте нет. Убрать их мог скрипт, другая программа или вы сами, или папку переименовали или перенесли."))
         top = sorted(gone.items(), key=lambda g: max(ix.paths()[q][-1].ts for q in g[1]), reverse=True)
@@ -1868,20 +2180,25 @@ def render(rep, o, width, color, home, texts, ix):
     if rep["can"]:
         p.gap()
         p.raw(L("Bring back what the history holds", "Вернуть то, что есть в истории"), rv.BOLD)
-        p.text(L("%s. The files go into a new folder; nothing is written over.", "%s. Файлы попадут в новую папку, поверх ничего не пишется.", _cap(_can_words(rep["can"]))))
-        if rep["can"]["text"] or rep["can"]["whole"]:
+        p.text(L(*(("%s. The files go into a new folder; nothing is written over.", "%s. Файлы попадут в новую папку, поверх ничего не пишется.") if restorewin.READY[0] or not rw.ON[0] else ("%s.", "%s.")), _cap(_can_words(rep["can"]))))
+        if (rep["can"]["text"] or rep["can"]["whole"]) and (restorewin.READY[0] or not rw.ON[0]):
             p.text(L(*AFTER))
-        p.raw("  %s%s --restore%s" % (say, " " + _arg(wanted.said) if wanted else "", " --all" * rep["all"] + _again(o)))
+        if rw.ON[0] and not restorewin.READY[0]:
+            p.text(L(*BY_HAND), first="  ", rest="  ")
+        elif wanted and not rv._prints(wanted.said):
+            p.text(L("The same command, with --restore at its end.", "Та же команда, в конце: --restore."), first="  ", rest="  ")
+        else:
+            p.raw("  %s%s --restore%s" % (say, " " + _arg(wanted.said) if wanted else "", " --all" * rep["all"] + _again(o)))
     if show or lines or gone or wanted:
         elsewhere(p, rep)
     p.gap()
-    lim = L("This is what the commands say, not proof of what is on the disk. Not seen: what tests, builds and other programs deleted inside, files written over by a command, and steps erased from the history.",
-            "Это то, что сказано в командах, а не доказательство того, что было на диске. Не видно: что удалили внутри себя тесты, сборки и другие программы, файлы, которые команда переписала поверх, и шаги, стёртые из истории.")
+    lim = L("This is what the commands say, not proof of what is on the disk. Not seen: what tests, builds and other programs deleted inside, files other commands wrote over, and steps erased from the history.",
+            "Это то, что сказано в командах, а не доказательство того, что было на диске. Не видно: что удалили внутри себя тесты, сборки и другие программы, файлы, которые переписала другая команда, и шаги, стёртые из истории.")
     if rep["scripts_unseen"]:
         lim += L(" %s could not be read.", " Не удалось прочитать: %s.", many(rep["scripts_unseen"], "run of a script|runs of scripts", "запуск скрипта|запуска скриптов|запусков скриптов"))
     if ix.odd:
         lim += L(" %s could not be understood: what they did is not in this list.", " Не разобрано: %s; что они сделали, в списке не сказано.", many(len(ix.odd), "step|steps", "шаг|шага|шагов"))
-    if rep["not_read"]:
+    if rep["not_read"] > (PART[0] or {}).get("steps_left_out", 0) + (PART[0] or {}).get("files_left_out", 0):
         lim += L(" %s of the history could not be read or took too long.", " Не прочитано или не хватило времени: %s истории.", many(rep["not_read"], "piece|pieces", "кусок|куска|кусков"))
     p.text(lim)
     return "\n".join(p.L)
@@ -1907,19 +2224,33 @@ def to_restore(ix, rows, gone, texts, wanted, before="", every=False, places=Non
     """-> OrderedDict path -> Version, only what the history holds"""
     out = collections.OrderedDict()
 
+    at = sess = act = None                                     # the moment of the delete that is looked at
+
     def add(p, get, sure=False):
         if p not in out and (sure or wanted is None or wanted.fits(p)):      # get: Texts.at, which never raises
             v = get()
             if v.state != "none":
+                if at and not (v.over or v.might or v.maybe and (v.maybe[2] or v.maybe[3])) and rw.placed(p) and not _look(p):
+                    it = texts.changes.perhaps_after(p, at, sess)      # deleted then; a loop may have made it anew, and it is gone again
+                    if it and places is not None and places.swept(p, (it[0].ts, it[1])):
+                        v = copy.copy(v)
+                        v.maybe, v.proof, v.state = it, "", "text" if v.state == "whole" else v.state
+                if at and act == "undone" or at and act in ("deleted", "trashed") and (texts.changes.anew(p, at, ("~", 0)) or any(c.ts > at[0] for c in ix.paths().get(p, ()) if c.tool == "Write")):
+                    v = copy.copy(v)
+                    v.note = "undone" if act == "undone" else "anew"
                 out[p] = v
-    for r in rows:
-        if r.act == "moved" or r.junk and not (every or wanted):
+    for r in sorted(rows, key=lambda r: (r.ts, r.item.get("nth") or 0), reverse=True):      # the last delete first, also of two in one line
+        if r.act == "moved" and r.perhaps and r.path and r.kind == "name" and not _look(r.path) and not any(_look(p) for p in _went(r.item, r.path, r.dest, ix.home)):
+            add(r.path, lambda: r.version(texts, r.path, before))      # noqa: B023          not known where it went, and it is not there
+        if r.act == "moved" or r.here == "kept" or r.junk and not (every or wanted):
             continue
+        at, sess, act = (r.ts, r.item.get("nth") or 0), r.ev["call"].sess, r.act
         whole = wanted is not None and (wanted.fits(r.path) or wanted.fits(r.word))      # the folder itself is asked for: everything known in it
         if r.path and r.kind == "name" and not r.inside:
             add(r.path, lambda: r.version(texts, r.path, before))      # noqa: B023
         for q in r.inside:
             add(q, lambda: r.version(texts, q, before), whole)      # noqa: B023
+    at = None
     for g, ps in gone.items():
         for q in ps if ps == [g] or wanted is not None else ():      # a whole folder that is not there may only have another name now
             add(q, lambda: texts.at(q, before or "~"))      # noqa: B023
@@ -1940,7 +2271,7 @@ def _may_hold_keys(path, data):
 
 def _disk(path):
     """The disk a path is on, or would be: of the nearest folder above it that is there"""
-    path = os.path.abspath(path)
+    path = rw.native(path) if rw.ON[0] and rw.placed(path) else os.path.abspath(rw.native(path))
     while True:
         try:
             return os.stat(path).st_dev
@@ -1956,16 +2287,21 @@ def _why_not(code):
             "no-parent": L("the folder it should be in does not exist", "нет папки, в которой она должна лежать"),
             "rights": L("no permission to write there", "нет прав писать туда"),
             "full": L("the disk is full or cannot be written", "диск полон или на него нельзя писать"),
+            "name": L("Windows does not allow this name for a folder", "Windows не разрешает папку с таким именем"),
             "long": L("the name is too long", "имя слишком длинное")}.get(code, code)
+
+
+def _elsewhere():
+    return "D:\\back" if rw.ON[0] else L("/media/NAME/back", "/media/ИМЯ/back") if sys.platform.startswith("linux") else L("/Volumes/NAME/back", "/Volumes/ИМЯ/back")
 
 
 def _goes_on(at, home, found, ask):
     """Before anything is written: the new files may take the place of the deleted ones. One line on stderr; a person at a terminal is asked, a script never."""
     here = _disk(at)
-    if here is None or here not in {_disk(p) for p in list(found)[:50]}:
+    if here is None or here not in {_disk(p) for p in list(found)[:50] if rw.placed(p)}:
         return True
-    line = L("This writes to the disk the files were on: new files can take the place of deleted ones. For another disk: --to /Volumes/NAME/back",
-             "Запись пойдёт на тот же диск, где лежали файлы: новые файлы могут занять место удалённых. На другой диск: --to /Volumes/ИМЯ/back")
+    line = L("This writes to the disk the files were on: new files can take the place of deleted ones. For another disk: --to %s",
+             "Запись пойдёт на тот же диск, где лежали файлы: новые файлы могут занять место удалённых. На другой диск: --to %s", _elsewhere())
     if ask is None:
         print(line, file=sys.stderr)
         return True
@@ -1979,15 +2315,20 @@ def _goes_on(at, home, found, ask):
 
 def restore(o, out, found, home, now, ask=None, more=0):
     """Writes them into a new folder -> exit code. Whatever goes wrong on the way, what was on the disk stays, and it is said what is written."""
-    refuse = lambda code, text, rc: (out(json.dumps({"error": code, "text": text}, indent=1, ensure_ascii=rv._ascii_out()) if o.json else text), rc)[1]      # noqa: E731
+    said, ways = _not_all(o) if PART[0] else ("", [])
+    refuse = lambda code, text, rc: (out(json.dumps({"error": code, "text": text, "incomplete": PART[0]}, indent=1, ensure_ascii=rv._ascii_out()) if o.json else text), rc)[1]      # noqa: E731
+    if not found and PART[0]:
+        return refuse("NOT_ALL_READ", said + L(" In the part that was looked through there is no text of these files. Nothing was written.", " В просмотренной части текста этих файлов нет. Ничего не записано.") + ("" if o.json else "\n" + "\n".join("  " + w for w in ways)), 1)
     if not found:
         return refuse("NOTHING", L("The history holds no text of these files, so there is nothing to bring back from here. Nothing was written.",
                                    "Текста этих файлов в истории нет, вернуть отсюда нечего. Ничего не записано.") if not more else
                       L("Of what is not a cache or a temporary file, the history holds no text. With --all: %s. Nothing was written.",
                         "Кроме кэша и временных файлов, вернуть отсюда нечего. С --all: %s. Ничего не записано.", many(more, *FILES)), 1)
-    at = os.path.abspath(os.path.expanduser(o.to) if o.to else os.path.join(home, "deus-witness-restored-" + datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d-%H%M%S")))
+    at = os.path.abspath(os.path.expanduser(o.to) if o.to else os.path.join(rw.native(home), "deus-witness-restored-" + datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d-%H%M%S")))
     cannot = L("Cannot make the folder %s: %s. Nothing was written. Name a new one: --to FOLDER", "Не удалось создать папку %s: %s. Ничего не записано. Назовите новую: --to ПАПКА")
     name = rg.printable(_p(at, home))
+    if rw.ON[0] and o.to and (restorewin.bad_folder(os.path.expanduser(o.to)) or restorewin.bad_folder(at)):      # asked of the name as it was typed: Windows makes a device of `C:\\x\\con`
+        return refuse("FOLDER", cannot % (rg.printable(rv.mask_text(o.to)), _why_not("name")), 2)
     if os.path.lexists(at):
         return refuse("FOLDER", cannot % (name, _why_not("exists")), 2)
     need = sum(len(v.data) for v in found.values())
@@ -1996,8 +2337,8 @@ def restore(o, out, found, home, now, ask=None, more=0):
     except OSError:
         free = None                                      # said below, when the folder cannot be made
     if free is not None and need + (1 << 20) > free:
-        return refuse("NO_ROOM", L("Not enough room: %s needed, %s free there. Nothing was written. Another disk: --to /Volumes/NAME/back",
-                                   "Не хватает места: нужно %s, свободно там %s. Ничего не записано. Другой диск: --to /Volumes/ИМЯ/back", _bytes(need), _bytes(free)), 2)
+        return refuse("NO_ROOM", L("Not enough room: %s needed, %s free there. Nothing was written. Another disk: --to %s",
+                                   "Не хватает места: нужно %s, свободно там %s. Ничего не записано. Другой диск: --to %s", _bytes(need), _bytes(free), _elsewhere()), 2)
     if not _goes_on(at, home, found, None if o.json else ask):
         return refuse("STOPPED", L("Nothing was written.", "Ничего не записано."), 1)
     try:
@@ -2006,6 +2347,8 @@ def restore(o, out, found, home, now, ask=None, more=0):
         return refuse("FOLDER", cannot % (name, _why_not(str(x))), 2)
     done, keys, bad, stop = [], 0, [], ""
     marked, mark, old = L("NOT FINISHED", "НЕ ЗАКОНЧЕНО") + ".txt", "", {}
+    if writable_name(marked) != marked:
+        marked = "NOT FINISHED.txt"
 
     told = []
 
@@ -2013,7 +2356,7 @@ def restore(o, out, found, home, now, ask=None, more=0):
         told.append(1)                                   # an exception raised inside a finalizer is lost: the loop looks here too
         raise KeyboardInterrupt
     try:
-        for x in ("SIGTERM", "SIGHUP"):                  # asked to end from outside: the same as Ctrl-C, said and marked
+        for x in ("SIGINT", "SIGTERM", "SIGHUP"):                  # Ctrl-C, or asked to end from outside: said and marked
             if hasattr(signal, x) and threading.current_thread() is threading.main_thread():
                 old[getattr(signal, x)] = signal.signal(getattr(signal, x), halt)
         try:
@@ -2054,19 +2397,30 @@ def restore(o, out, found, home, now, ask=None, more=0):
             pass
     rc = 0 if done and not stop and not bad else 1
     if o.json:
-        out(json.dumps(rg.clean({"folder": _full(root, home), "stopped": stop or None, "written": len(done), "of": len(found), "not_written": [_full(p, home) for p in bad], "files": [
-            {"path": _full(p, home), "written_as": mask_path(g), "state": v.state, "as_of": v.ts, "from": v.src, "later_changes_missing": bool(v.later), "maybe_changed_by": _by(v) if v.maybe else None, "may_hold_keys": k} for p, g, v, k in done]}),
+        out(json.dumps(rg.clean({"folder": _full(root, home), "stopped": stop or None, "incomplete": PART[0], "written": len(done), "of": len(found), "not_written": [_full(p, home) for p in bad], "files": [
+            {"path": _full(p, home), "written_as": mask_path(g), "state": v.state, "as_of": v.ts, "from": v.src, "later_changes_missing": bool(v.later), "maybe_changed_by": _by(v) if v.maybe else None,
+             "named": bool(v.maybe and v.maybe[2]), "wrote_unseen": bool(v.maybe and v.maybe[3]), "maybe_replaced_by": {"file": _full(v.might[0], home), "time": v.might[1].ts} if v.might else None, "before_overwritten_by": _over(v, home), "before_undone": v.note == "undone", "before_made_anew": v.note == "anew", "may_hold_keys": k} for p, g, v, k in done]}),
             indent=1, ensure_ascii=rv._ascii_out()))
         return rc
     p = rv._Page(*rv._screen(os.environ))
+    if PART[0]:
+        p.text(said + L(" There may be more files to bring back.", " Файлов, которые можно вернуть, может быть больше."), style=rv.BOLD)
+        for w in ways:
+            p.raw("  " + w)
+        p.gap()
     if stop:
         p.text(L("Stopped: %s. %s of %s written, each to its end; the one it stopped at was taken away.", "Остановлено: %s. Записано %s из %s, каждый до конца; тот, на котором остановилось, убран.",
                  _why_not("full") if stop == "full" else L("it was told to stop", "попросили остановиться"), rv._count(len(done)), rv._count(len(found))), style=rv.BOLD)
         if mark:
             p.text(L("The folder is marked: %s", "В папке есть метка: %s", marked))
-    p.text(L("Written into a new folder: %s", "Записано в новую папку: %s", _p(root, home)), style=rv.BOLD)
-    p.text(L("Files that were there are untouched: only this folder was added. Only you can open these files.",
-             "Прежние файлы не тронуты: добавлена только эта папка. Открыть эти файлы можете только вы."))
+    p.text(L("Written into a new folder: %s", "Записано в новую папку: %s", rl.marks(_full(root, home)) if rw.ON[0] else _p(root, home)), style=rv.BOLD)
+    if not rw.ON[0]:
+        who = L("Only you can open these files.", "Открыть эти файлы можете только вы.")
+    elif restorewin.PRIVATE[0]:
+        who = L("Only you and the administrators of this computer can open these files.", "Открыть эти файлы можете только вы и администраторы этого компьютера.")
+    else:
+        who = L("This disk keeps no rights: whoever has it can open these files.", "Этот диск не хранит права: открыть эти файлы сможет любой, у кого он окажется.")
+    p.text(L("Files that were there are untouched: only this folder was added. ", "Прежние файлы не тронуты: добавлена только эта папка. ") + who)
     p.gap()
     for _, g, v, _k in done if o.all else done[:40]:
         p.text("%s - %s" % (rl.marks(mask_path(g)), _state(v, True)), first="  ", rest="    ")
@@ -2075,6 +2429,10 @@ def restore(o, out, found, home, now, ask=None, more=0):
     p.gap()
     if keys:
         p.text(L("Careful: %s may hold passwords or keys. Do not commit or send them.", "Осторожно: пароли или ключи могут быть здесь: %s. Не коммитьте и не отправляйте.", many(keys, *FILES)), style=rv.BOLD)
+    other = sum(writable_name(x) != x for x, *_ in done)
+    if other:
+        p.text(L("%s: names of files cannot hold these letters here, so each such letter is written as #U and its number (#U0430).",
+                 "%s: здесь имена файлов не могут содержать такие буквы, поэтому каждая записана как #U и её номер (#U0430).", many(other, *FILES)))
     if bad:
         p.text(L("%s could not be written: %s", "Не удалось записать: %s: %s", many(len(bad), *FILES), ", ".join(_p(x, home) for x in bad[:5]) + ("..." if len(bad) > 5 else "")))
     p.text(L("Check each file before you put it back in its place.", "Проверьте каждый файл, прежде чем вернуть его на место.") + (" " + L(*AFTER) if any(v.state != "part" for _, _, v, _ in done) else ""))
@@ -2095,7 +2453,9 @@ def _bytes(n):
 def as_json(rep, o, home, texts, ix):
     def version(v):
         return None if v is None else {"state": v.state, "proof": v.proof or None, "as_of": v.ts or None, "from": v.src or None, "later_changes_missing": bool(v.later), "size_was": v.size_was, "then_called": v.was.lstrip("=") or None,
-                                       "maybe_changed_by": {"command": _by(v), "time": v.maybe[0].ts, "names_it": v.maybe[2]} if v.maybe else None,
+                                       "maybe_replaced_by": {"file": _full(v.might[0], home), "time": v.might[1].ts} if v.might else None,
+                                       "before_overwritten_by": _over(v, home),
+                                       "maybe_changed_by": {"command": _by(v), "time": v.maybe[0].ts, "names_it": v.maybe[2], "target_unseen": v.maybe[3]} if v.maybe else None,
                                        **({"lines": v.have, "of": v.total} if v.state == "part" and v.src != "picture" else {})}
     out = []
     for r in rep["rows"]:
@@ -2104,9 +2464,11 @@ def as_json(rep, o, home, texts, ix):
         try:
             _finish(r, ix, texts)
             e, c = r.ev, r.ev["call"]
-            d = {"act": r.act, "exact": r.kind == "name", "kind": r.kind, "path": _full(r.path, home) if r.path else None, "said": rv.mask_text(r.word), "name_from": r.names_from or "command",
+            d = {"act": "there_now" if r.here else r.act, "command_said": r.act, "untouched": r.here == "kept", "perhaps": r.perhaps, "exact": r.kind == "name", "kind": r.kind, "path": _full(r.path, home) if r.path else None, "said": rv.mask_text(r.word), "name_from": r.names_from or "command",
                  "time": c.ts, "tool": rv.mask_text(c.tool), "command": _cut(rv.mask_text(c.text[:20000]), 400) if c.text else None, "project": _full(e["project"], home), "subagent": bool(c.sub),
                  "asked": e["asked"], "status": e["status"], "not_important": r.junk or None, "times": r.times}
+            if r.act == "replaced":
+                d["replaced_by"] = _full(r.item["by"], home)
             if r.act == "moved":
                 d["to"] = _full(r.item["dest"] or r.item.get("dest_up") or r.dest or "", home) or None
                 d["there_now"] = _full(r.now, home) if r.now != "-" else None
@@ -2122,7 +2484,7 @@ def as_json(rep, o, home, texts, ix):
             out.append(d)
         except Exception:      # noqa: BLE001
             ix.skip(r.ev["call"])
-    return {"days": o.days, "calls": rep["calls"], "search": rv.mask_text(rep["wanted"].said) if rep["wanted"] else None, "items": out, "not_listed": dict(rep["folded"]),
+    return {"days": o.days, "calls": rep["calls"], "incomplete": PART[0], "search": rv.mask_text(rep["wanted"].said) if rep["wanted"] else None, "items": out, "not_listed": dict(rep["folded"]),
             "gone_unexplained": [{"place": _full(g, home), "files": len(ps)} for g, ps in rep["gone"].items()],
             "can_be_returned": dict(rep["can"]), "scripts_not_read": rep["scripts_unseen"], "steps_not_understood": len(ix.odd), "not_read": rep["not_read"]}
 
@@ -2133,6 +2495,9 @@ def main(argv=None, env=None, out=print, now=None) -> int:
     rv._set_run(e)
     argv = sys.argv[1:] if argv is None else list(argv)
     rv._set_lang(argv, e, out)
+    old = rw.ON[0], rv.PATHS[0]
+    if sys.platform == "win32":
+        rw.ON[0], rv.PATHS[0] = True, posixpath
     try:
         return _main(argv, e, out, now)
     except (SystemExit, BrokenPipeError):
@@ -2142,6 +2507,8 @@ def main(argv=None, env=None, out=print, now=None) -> int:
             raise
         out(L("deus-witness deleted could not finish: %s. Nothing of yours was changed or sent.", "deus-witness deleted не смогла закончить: %s. Ваши файлы не изменены, ничего не отправлено.", rv._error(x)))
         return 1
+    finally:
+        rw.ON[0], rv.PATHS[0] = old
 
 
 def _parser():
@@ -2154,6 +2521,7 @@ def _parser():
     ap.add_argument("--before", default=None, metavar="'2026-12-24 18:30'", help=L("with --restore: the files as they were before this time", "вместе с --restore: файлы такими, какими были до этого времени"))
     ap.add_argument("--all", action="store_true", help=L("every name, also caches, temporary files and what Claude itself had made", "все имена, а также кэш, временное и сделанное самим Claude"))
     ap.add_argument("--days", type=int, default=rv.DAYS, metavar=L("DAYS", "ДНЕЙ"), help=L("how many days back (default 30: what Claude Code keeps by default)", "за сколько дней (по умолчанию 30: столько Claude Code хранит сам)"))
+    ap.add_argument("--minutes", type=float, default=None, metavar=L("MINUTES", "МИНУТ"), help=L("how long to look, for a very long history (default 2.5)", "сколько искать, для очень длинной истории (по умолчанию 2,5)"))
     ap.add_argument("--json", action="store_true", help=L("the same as JSON", "то же в JSON"))
     ap.add_argument("--history", default=None, metavar=L("FOLDER", "ПАПКА"), help=L("folder of Claude Code session files (default: <config dir>/projects)", "папка с сессиями Claude Code (обычно <папка настроек>/projects)"))
     ap.add_argument("--no-save", action="store_true", help=L("nothing is ever saved by this command; accepted for likeness with review", "команда и так ничего не сохраняет; принимается ради сходства с review"))
@@ -2161,14 +2529,37 @@ def _parser():
     return ap
 
 
-WINDOWS = (("No list on Windows yet: this command does not read Windows folders and PowerShell well enough, and a list with gaps would look like nothing is missing. Nothing was read or sent.",
-            "На Windows списка пока нет: папки Windows и PowerShell эта команда читает недостаточно хорошо, а список с пробелами выглядел бы так, будто ничего не пропало. Ничего не прочитано и не отправлено."),
-           ("If Claude Code runs inside WSL on this computer, run the same command there, in WSL (not tested yet).",
-            "Если Claude Code на этом компьютере работает внутри WSL, запустите эту же команду там, в WSL (пока не проверено)."),
-           ("Files gone? Write as little as possible to that disk and look in the Recycle Bin, in File History and in git (git status, git restore). The same search by hand, in PowerShell: https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html",
-            "Пропали файлы? Как можно меньше пишите на этот диск и посмотрите в корзине, в истории файлов Windows и в git (git status, git restore). Тот же поиск вручную, в PowerShell: https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.ru.html"),
-           ("Need this on Windows? Tell us, that is how we count who is waiting for it: https://t.me/DeusWitnessBot?start=help-windows",
-            "Нужно это на Windows? Напишите нам, так мы считаем, кто этого ждёт: https://t.me/DeusWitnessBot?start=help-windows"))
+WINDOWS = (("The Python of Cygwin or MSYS gives no list here. Run the same command from PowerShell. Nothing was read or sent.",
+            "С Python из Cygwin или MSYS списка здесь нет. Запустите ту же команду из PowerShell. Ничего не прочитано и не отправлено."),)
+
+
+BY_HAND = ("On Windows this command does not write files back yet. How to take the text out of the history by hand: https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html",
+           "На Windows эта команда пока не записывает файлы обратно. Как достать текст из истории вручную: https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.ru.html")
+
+
+def _no_history(e, color, where, days):
+    """Nothing to look in: no history at all (days 0), or no step in the days asked for. In the words of `review` (_nothing_read), so that a person and the support
+    bot know them; never "nothing was deleted": the person may be on another computer or user"""
+    p = rv._Page(rv._screen(e)[0], color)
+    p.raw("Deus Witness deleted", rv.BOLD)
+    p.gap()
+    if days:
+        p.text(L("No Claude Code tool calls found in the %s, so what it deleted cannot be told from here.", "%s: ни одного вызова инструментов Claude Code не нашлось, поэтому отсюда не видно, что он удалил.",
+                 L("last %s", "За последние %s", many(days, "day|days", "день|дня|дней"))), style=rv.BOLD)
+    else:
+        p.text(L("No Claude Code history was found, so what it deleted cannot be told from here.", "История Claude Code не нашлась, поэтому отсюда не видно, что он удалил."), style=rv.BOLD)
+    p.text(L("This does not mean that nothing was deleted.", "Это не значит, что ничего не удалено."))
+    p.gap()
+    p.raw(L("Looked in: %s", "Где искали: %s", where))
+    p.gap()
+    p.text(L("What to do", "Что делать"), style=rv.BOLD)
+    p.text(L("Run it as the user and on the computer where Claude Code runs. WSL and Windows keep separate histories.",
+             "Запустите эту команду на том компьютере, где работал Claude Code, под тем же пользователем. У WSL и у Windows истории разные."), "- ", "  ")
+    p.text(L("Its files are somewhere else? Set CLAUDE_CONFIG_DIR as you do for Claude Code, or add --history FOLDER (the folder \"projects\").",
+             "Его файлы лежат в другом месте? Задайте CLAUDE_CONFIG_DIR, как для Claude Code, или добавьте --history ПАПКА (папка «projects»)."), "- ", "  ")
+    p.gap()
+    p.text(L("Nothing was changed or sent.", "Ничего не изменено и не отправлено."))
+    return "\n".join(p.L)
 
 
 def _hidden(ix, rows):
@@ -2196,6 +2587,10 @@ def _main(argv, e, out, now) -> int:
         return 2
     if (o.to or o.before) and not o.restore:
         ap.error(L("--to and --before go with --restore", "--to и --before используются вместе с --restore"))
+    if o.minutes is not None and not 0 < o.minutes <= 1440:
+        out(L("--minutes needs a number above 0. Nothing was read.", "--minutes: нужно число больше 0. Ничего не прочитано."))
+        return 2
+    PART[0] = None
     o.days = min(o.days, 3650)
     before = ""
     if o.before:
@@ -2207,7 +2602,7 @@ def _main(argv, e, out, now) -> int:
         except ValueError:
             ap.error(L("--before needs a time like '2026-12-24 18:30'", "--before: нужно время вида '2026-12-24 18:30'"))
     fail = lambda code, text, rc: (out(json.dumps({"days": o.days, "error": code, "text": text}, indent=1, ensure_ascii=rv._ascii_out()) if o.json else text), rc)[1]      # noqa: E731
-    if sys.platform in ("win32",) + rv.WINDOWS:
+    if sys.platform in rv.WINDOWS:
         said = [L(*x) for x in WINDOWS]
         if o.json:
             return fail("WINDOWS", " ".join(said[:2]), rv.WINDOWS_RC)
@@ -2217,21 +2612,30 @@ def _main(argv, e, out, now) -> int:
             p.text(x)
         out("\n".join(p.L))
         return rv.WINDOWS_RC
-    root, home, now = o.history or rv.history_dir(e), _compat.home(e).rstrip("/"), time.time() if now is None else now
+    if o.restore and rw.ON[0] and not restorewin.READY[0]:
+        return fail("WINDOWS", L(*BY_HAND) + L(" Nothing was written.", " Ничего не записано."), rv.WINDOWS_RC)
+    root, home, now = o.history or rv.history_dir(e), rw.posix(_compat.home(e)).rstrip("/"), time.time() if now is None else now
+    if not o.history and not os.path.lexists(root):
+        text = _no_history(e, rv._screen(e)[1] and out is print and not o.json, rg.printable(_p(root, home)), 0)
+        return fail("NO_HISTORY", " ".join(text.split()) if o.json else text, 1 if o.restore else 0)
     if not os.path.isdir(root) or not os.access(root, os.R_OK | os.X_OK):
-        return fail("NO_HISTORY", L("No Claude Code history could be read in %s, so what was deleted cannot be told from here.", "Историю Claude Code в %s прочитать не удалось, поэтому отсюда не видно, что удалено.", rg.printable(_p(root, home))), 1)
+        return fail("UNREADABLE" if os.path.lexists(root) else "NO_HISTORY", L("No Claude Code history could be read in %s, so what was deleted cannot be told from here.", "Историю Claude Code в %s прочитать не удалось, поэтому отсюда не видно, что удалено.", rg.printable(_p(root, home))), 1)
     files = rv.history_files(root, o.days, now=now)
     since = datetime.datetime.fromtimestamp(max(now - o.days * 86400, 0), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    deadline = time.time() + BUDGET
+    deadline = time.time() + (o.minutes * 60 if o.minutes else BUDGET)
     with rv._Reading(files, out is print) as reading:
         ix = Index(home)
         ix.read(files, getattr(reading, "seen", None) if getattr(reading, "text", "") else None, deadline)
         texts = Texts(ix, os.path.join(os.path.dirname(os.path.abspath(root)), "file-history"))
-        events = find(ix, since, texts.script, deadline)
+        t = time.time()
+        texts.changes.ready()                            # looks through the whole history once: not inside the time of one step
+        deadline += time.time() - t                      # nor inside the time of all steps: the oldest deletes would be left out without a word
+        events = find(ix, since, texts.script, deadline, max(re.findall(r"\w+", " ".join(o.name).casefold().replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]) or [""], key=len))
+        PART[0] = _left_out(ix)
         places = Places(ix, Seen(ix), events)
         texts.moved(places)
         wanted = Wanted(o.name, home, os.getcwd()) if " ".join(o.name).strip() else None
-        rows = rows_of(ix, events, places, bool(wanted) or o.all)
+        rows = rows_of(ix, written_over(events, places, texts, since, bool(wanted) or o.all), places, bool(wanted) or o.all)
         every = rows
         if wanted:
             rows = [r for r in rows if _asked(ix, wanted, r)]
@@ -2250,9 +2654,12 @@ def _main(argv, e, out, now) -> int:
             text = json.dumps(rg.clean(as_json(rep, o, home, texts, ix)), indent=1, ensure_ascii=rv._ascii_out())
         else:
             width, color = rv._screen(e)
-            text = render(rep, o, width, color and out is print, home, texts, ix)
+            text = _no_history(e, color and out is print, rg.printable(_p(root, home)), o.days) if not (rows or found or rep["calls"] or rep["not_read"]) else render(rep, o, width, color and out is print, home, texts, ix)
     ix.close()
     if text is not None:
+        if out is print and not o.json and not rv._prints(text):
+            print(L("This output cannot show some letters of the names below: they stand as \\u0422. To see them, run this first:  %s",
+                    "В этом выводе видны не все буквы имён, вместо них \\u0422. Чтобы увидеть их, сначала выполните:  %s", "$env:PYTHONUTF8=1" if rw.ON[0] else "export PYTHONUTF8=1"), file=sys.stderr)
         out(text)
         return 0
     return restore(o, out, found, home, now, _at_terminal() if out is print else None, rep.get("more") or 0)
@@ -2290,10 +2697,13 @@ import time
 
 from . import reviewdeeds as rd
 from . import review as rv
+from . import deletedwin as win, reviewwin as rw
+from .deletedwin import fits
 from .auditjudge import _redirs, _words, git_sub
-from .bounded import hard
+from .bounded import Ahead, hard
 from .reviewguard import nfc
-from .wildcard import fits, in_quotes, only_brackets
+from . import deletedflow, deletedrule
+from .wildcard import in_quotes, only_brackets
 
 SHELL = ("Bash", "PowerShell")
 WRITES = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -2304,7 +2714,7 @@ NAMES = 400                                              # names kept for one pa
 _ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]{1,200})"')
 _TIME = re.compile(rb'"timestamp"\s*:\s*"([0-9T:.\-]{19,30}Z?)"')
 _ACTS = re.compile(r"(?i)\b(?:rm|unlink|rmdir|shred|trash|trash-put|mv|move|rimraf|del|erase|rd|ri|remove-item|move-item|rsync|robocopy|rmtree|removedirs|remove|"
-                   r"rmsync|rmdirsync|unlinksync|send2trash|rename|renamesync|rm_rf|rm_r|delete)\b|\s-delete\b|\bgit\b[^\n]{0,400}?\b(?:rm|clean|reset|checkout|restore|stash|worktree)\b")
+                   r"rmsync|rmdirsync|unlinksync|send2trash|rename|renamesync|rm_rf|rm_r|delete|ren|rename-item|deletefile|deletedirectory)\b|\s-delete\b|\bgit\b[^\n]{0,400}?\b(?:rm|clean|reset|checkout|restore|stash|worktree)\b")
 _RUNS = re.compile(r"(?:^|[\s;&|(/])(?:[\w.\-~/$@+]+\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl)|(?:ba|z|da|k)?sh\s+[^\s-]\S*|source\s+\S+|\./[\w.\-/]+)(?=$|[\s;&|)\"'])")
 _MCP_ACT = re.compile(r"(?i)(?:^|_|-)(delete|remove|trash|move|rename)(?:_|-|$)")
 _MCP_WRITES = re.compile(r"(?i)write|edit|create|update|patch|insert|replace|append|save|format|delete|remove|trash|move|rename")
@@ -2313,7 +2723,7 @@ _MCP_WRITES = re.compile(r"(?i)write|edit|create|update|patch|insert|replace|app
 def _open_plain(path, most):
     """The bytes of an ordinary file, never through a link at its end, never a pipe or a device; None when it is anything else or longer than `most`."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
     except (OSError, ValueError):
         return None
     with os.fdopen(fd, "rb") as fh:
@@ -2337,20 +2747,61 @@ class Call:
             setattr(self, a, k.get(a))
 
 
+def _on_disk(ask, p):
+    """os.path.isdir or isfile of a path as it is written here; on Windows never of another computer"""
+    try:
+        return rw.placed(p) and ask(rw.native(p))
+    except (OSError, ValueError):
+        return False
+
+
+def changed_at(p):
+    """When what lies at this path was last changed, put there or renamed, by the disk; None: nothing is there (or it is not a path of this computer)"""
+    try:
+        if not rw.placed(p):
+            return None
+        st = os.lstat(rw.native(p))
+    except (OSError, ValueError):
+        return None
+    return max(st.st_ctime, st.st_mtime) if rw.ON[0] else st.st_ctime
+
+
+def stands(p, ts):
+    """Is the file at its place now: "" (no), "kept" (yes, and nobody touched it since before that moment: it never went), "back" (yes, it was touched since)"""
+    t = changed_at(p)
+    if t is None:
+        return ""
+    then = rv._ts(ts)
+    return "kept" if then is not None and t < then else "back"
+
+
 @functools.lru_cache(maxsize=4096)
 def _real(folder):
+    if rw.ON[0]:
+        return rw.posix(os.path.realpath(rw.native(folder))) if _on_disk(os.path.isdir, folder) else ""
     try:
         return os.path.realpath(folder) if os.path.isdir(folder) else ""
     except (OSError, ValueError):
         return ""
 
 
+def _changed(f):
+    try:
+        return datetime.datetime.fromtimestamp(os.path.getmtime(f), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    except (OSError, ValueError, OverflowError):
+        return ""
+
+
 class Index:
     def __init__(self, home=""):
         self.home, self.calls, self.by_id = home, [], {}
+        self.left_out = ""                               # the time of the newest step or file that was not looked at: the time ran out
+        self.anew = None                                 # deletedtext.Changes.anew: what made a file again
+        self.case = {}                                   # Windows: a path without its capitals -> as it was first written
+        self._same(home)
         self.snaps = collections.defaultdict(list)       # session -> places of its file-history lines
         self.by_sess = collections.defaultdict(list)
-        self.by_path, self._sorted, self.scripts, self._links, self._fold = None, None, {}, None, None
+        self.by_path, self._sorted, self.scripts, self._links, self._fold, self._flow = None, None, {}, None, None, {}
         self.stats, self.odd = collections.Counter(), set()      # odd: the steps something in us could not read
         self._fh = collections.OrderedDict()
 
@@ -2365,6 +2816,7 @@ class Index:
         for n, f in enumerate(files):
             if deadline is not None and time.time() > deadline:
                 self.stats["files_not_read"] += len(files) - n
+                self.left_out = max(self.left_out, *(_changed(x) for x in files[n:]))
                 break
             try:
                 with open(f, "rb") as fh:
@@ -2376,7 +2828,7 @@ class Index:
             self.by_sess[c.sess].append(c)
 
     def _file(self, f, fh, seen):
-        sub, at, told = "/subagents/" in f, 0, 0
+        sub, at, told = "/subagents/" in f.replace("\\", "/"), 0, 0
         name = os.path.basename(f)[:-6]
         for raw in iter(functools.partial(fh.readline, rv.MAX_LINE), b""):
             place, at = (f, at, len(raw)), at + len(raw)
@@ -2415,7 +2867,8 @@ class Index:
             if not isinstance(i, str) or i in self.by_id:      # a session copied into another file (resumed, forked): one call, not two
                 continue
             self.stats["calls"] += 1
-            c = Call(ts=ts, tool=tool, cwd=str(d.get("cwd") or ""), sess=str(d.get("sessionId") or "")[:36], sub=sub or d.get("isSidechain") is True, at=place, id=i)
+            cwd = str(d.get("cwd") or "")
+            c = Call(ts=ts, tool=tool, cwd=self.norm(rw.posix(cwd)) if rw.ON[0] and cwd else cwd, sess=str(d.get("sessionId") or "")[:36], sub=sub or d.get("isSidechain") is True, at=place, id=i)
             if tool in SHELL:
                 c.text = str(inp.get("command") or "")
                 if len(c.text) > rv.MAX_CMD:
@@ -2429,15 +2882,32 @@ class Index:
             elif tool == "Glob":
                 c.text = str(inp.get("path") or c.cwd)
             elif tool.startswith("mcp__") and _MCP_WRITES.search(tool.split("__")[-1]):
-                c.inp = {k: v for k, v in inp.items() if isinstance(v, (str, list))}
+                c.inp = {k: v if not rw.ON[0] else rw.posix(v) if isinstance(v, str) else [rw.posix(x) for x in v] for k, v in inp.items() if isinstance(v, (str, list))}
             else:
                 continue
             self.by_id[i] = c
             self.calls.append(c)
 
     def norm(self, p, cwd=""):
+        p = rd.plain(p)
+        if rw.ON[0]:
+            p = rw.posix(p)
+            p = self.home + p[1:] if p == "~" or p.startswith("~/") else p
+            return self._same(nfc(rw.inside(p if p.startswith("/") or not cwd else cwd + "/" + p)))
         p = nfc(rd.abspath(p, cwd, self.home))
         return p[8:] if p.startswith(("/private/tmp/", "/private/var/")) else p
+
+    def _same(self, p):
+        """`C:\\USERS\\me\\A.txt` is `C:\\Users\\Me\\a.txt`: one spelling for both, the first one seen"""
+        if not rw.ON[0] or not p:
+            return p
+        got = self.case.get(p.casefold())
+        if got is not None or re.search(r"[*?$]", p):
+            return got or p
+        at = ""
+        for part in p.split("/")[1:]:
+            at = self.case.setdefault((at + "/" + part).casefold(), at + "/" + part)
+        return at or p
 
     # ---------------------------------------------------------------- opening a line again
     def line(self, place):
@@ -2495,6 +2965,8 @@ class Index:
             src = str((pd or {}).get("source") or "")
             out.update(status="refused" if refused else "failed" if b.get("is_error") else "ran", out=txt[:MAX_OUT], more=more if isinstance(more, dict) else None,
                        asked="yes" if src.startswith("user") else "no" if src == "config" else "hook" if src == "hook" else "unknown", ts=str(d.get("timestamp") or "")[:24])
+        if rw.ON[0] and out["status"] == "failed" and c.tool in SHELL and win.robocopy_did_it(out["out"]):
+            out["status"] = "ran"
         if c.tool in SHELL:                              # the few read more than once; a file's text is not kept
             c._out = out
             out["more"] = None
@@ -2504,15 +2976,28 @@ class Index:
     def cmds(self, c, project=""):
         if c._cmds is None:
             text = c.text
+            was, rd.FULL[0] = rd.FULL[0], True
             try:
                 with hard(1.5):
-                    if c.tool == "PowerShell":
+                    if c.tool == "PowerShell" and not rw.ON[0]:
                         text = rd.powershell(text, self.home)
-                    c._cmds = rd.commands(text, rd.norm_path(c.cwd), self.home, project)
+                    c._cmds = win.commands(c, self.home, project) if rw.ON[0] else rd.commands(text, rd.norm_path(c.cwd), self.home, project)
             except Exception:      # noqa: BLE001          a line no one can read: counted, never the whole list
                 self.skip(c)
                 c._cmds = []
+            finally:
+                rd.FULL[0] = was
         return c._cmds
+
+    def how(self, c, k):
+        """Did this program of the line run: "sure" | "maybe" | "never" (deletedflow.py)"""
+        if k.place is None:
+            return "sure"
+        a = self.answer(c)
+        try:
+            return deletedflow.of(k.place, a["out"], "inner" if c.tool == "PowerShell" and a["status"] in ("ran", "failed") else a["status"], self._flow.setdefault(c.id, {}))
+        except Exception:      # noqa: BLE001
+            return "maybe"
 
     def paths(self):
         """path -> the calls that read or wrote it"""
@@ -2589,18 +3074,56 @@ class Index:
 
 # ---------------------------------------------------------------- what one program removes
 def _item(act, word, path=None, kind="name", dest=None, tree=False, **k):
+    word = rd.plain(word)
     return dict({"act": act, "word": word, "path": path, "kind": kind, "dest": dest, "tree": tree, "names": [], "names_from": ""}, **k)
 
 
 def _braces(w):
+    m = re.search(r"\{(\d{1,6})\.\.(\d{1,6})\}", w)
+    if m and w.count("{") <= 3 and abs(int(m.group(2)) - int(m.group(1))) < 200:      # `log-{01..12}.txt`
+        a, b = int(m.group(1)), int(m.group(2))
+        wide = max(len(x) for x in m.groups()) if any(len(x) > 1 and x[0] == "0" for x in m.groups()) else 0
+        return [y for n in (range(a, b + 1) if a <= b else range(a, b - 1, -1)) for y in _braces(w[:m.start()] + str(n).zfill(wide) + w[m.end():])][:200]
     m = re.search(r"\{([^{}\s$]*,[^{}\s$]*)\}", w)
     if not m or w.count("{") > 3:
         return [w]
     return [y for x in m.group(1).split(",")[:40] for y in _braces(w[:m.start()] + x + w[m.end():])][:200]
 
 
+@functools.lru_cache(maxsize=2048)
+def _spelled(seg):
+    """{word: stands a `*`, `?`, `[` or `{` of it outside quotes}, the words as the shell reads them"""
+    out, cur, open_, word, q, i, n = {}, [], False, False, None, 0, len(seg)
+    go = Ahead()
+    while (i := go(i)) < n:
+        ch = seg[i]
+        if q == "'" and ch != "'" or q == '"' and ch not in '"\\':
+            cur.append(ch)
+        elif q and ch == q:
+            q = None
+        elif q is None and ch in "'\"":
+            q, word = ch, True
+        elif ch == "\\" and i + 1 < n:
+            cur.append(("" if q is None or seg[i + 1] in '"\\$`' else ch) + seg[i + 1])
+            i += 1
+        elif q is None and ch in " \t\n;&|<>()":
+            if cur or word:
+                out["".join(cur)] = out.get("".join(cur), False) or open_
+            cur, open_, word = [], False, False
+        else:
+            open_ |= ch in "*?[{"
+            cur.append(ch)
+        i += 1
+    if cur or word:
+        out["".join(cur)] = out.get("".join(cur), False) or open_
+    return out
+
+
 def _quoted(w, seg):
-    return any(q + w + q in seg for q in "'\"")
+    w = rd.plain(w)
+    if any(q + w + q in seg for q in "'\""):
+        return True
+    return _spelled(seg).get(w, True) is False if len(seg) < 20000 else False
 
 
 def _place(act, w, c, home, tree=False, dest=None):
@@ -2608,6 +3131,8 @@ def _place(act, w, c, home, tree=False, dest=None):
     out = []
     if "${" in c.seg or "{" in w and c.prog:              # `f="${f#./}"`: what is left of a variable cut by the shell is no name
         w = re.sub(r"\$?\{([A-Za-z_]\w*)(?:[#%:/^,][^{}]*)?\}|\{([A-Za-z_]\w*)[#%:/^][^{}/]*(?:/[^{}]*)?\}", lambda m: "$" + (m.group(1) or m.group(2)), w) if "," not in w else w
+    if rw.ON[0] and re.fullmatch(r"\\+", w) and re.match(r"/[a-z]/", c.cwd or ""):      # `rm -rf "\\"`: the top of the drive
+        return [_item(act, w, c.cwd[:2], "name", dest, True)]
     for w in [w] if _quoted(w, c.seg) else _braces(w):
         if "$" in w or "`" in w or "{}" in w or "\0" in (c.cwd or "") and not w.startswith(("/", "~")):
             m = re.match(r"^((?:~|/)[^$`{]*/)|^([^$`{/~][^$`{]*/)", w)
@@ -2637,7 +3162,7 @@ def _after_flags(args, values=()):
     return out
 
 
-def _find_pick(c, args, act, home, dest=None):
+def _find_pick(c, args, act, home, dest=None, printed=False):
     """`find ROOT ... -delete`: everything it matches under ROOT."""
     roots, rest = rd._find_roots(args), " ".join(args[len(rd._find_roots(args)):] if args and not args[0].startswith("-") else args)
     rule = re.split(r"\s-(?:exec|execdir|ok|delete|print0?|ls)\b", " " + rest)[0].strip()
@@ -2647,7 +3172,7 @@ def _find_pick(c, args, act, home, dest=None):
         for x in _place(act, r, c, home, True, dest):
             if x["kind"] != "var":
                 x["kind"] = "find"
-            x.update(rule=rule, only=names)
+            x.update(rule=rule, only=names, find=(r, tuple(args[args.index(roots[-1]) + 1:] if roots[-1] in args else args), printed))
             out.append(x)
     return out
 
@@ -2655,10 +3180,24 @@ def _find_pick(c, args, act, home, dest=None):
 _GIT_SETS = {"checkout", "restore", "reset", "clean", "stash", "rm", "worktree"}
 
 
+def _pathspec(w, cwd):
+    """`:!keep` and `:(exclude)keep` take nothing (None); `:(top)gen` and `:/gen` stand at the top of the repository"""
+    m = re.match(r":(?:\(([\w,:-]*)\)|([!^/]+))", w)
+    if not m:
+        return w
+    signs, name = m.group(1) or m.group(2), w[m.end():]
+    if "exclude" in signs or "!" in signs or "^" in signs:
+        return None
+    if w == ":/" or not ("top" in signs or "/" in signs):
+        return name or w
+    return rv.git_root(cwd).rstrip("/") + "/" + name if cwd and "\0" not in cwd and "$" not in cwd else name
+
+
 def _git_items(c, home):
     sub, a, at = git_sub(c.args)
     if sub not in _GIT_SETS or rd.dry(a):
         return []
+    a = [w for w in (_pathspec(w, at or c.cwd) for w in a) if w is not None]
     c2 = c
     if at and "$" not in at:
         c2 = rd.Cmd(c.prog, c.args, c.seg, c.up, c.body, rd.abspath(at, c.cwd, home), c.subst, c.sudo, c.top)
@@ -2670,7 +3209,7 @@ def _git_items(c, home):
     if sub == "clean":
         if "n" in short or not ("f" in short or "--force" in a):
             return []
-        return [_item("deleted", "git clean", rd.abspath(w, here, home) if here else None, "clean", tree=True) for w in pos or ["."]]
+        return [_item("deleted", "git clean", rd.abspath(re.split(r"[^/]*[*?\[]", w)[0] or ".", here, home) if here else None, "clean", tree=True, quiet="q" in short or "--quiet" in a, **{"from": here}) for w in pos or ["."]]
     if sub == "worktree":
         return [i for w in pos[1:2] for i in _place("deleted", w, c2, home, True)] if pos[:1] == ["remove"] else []
     if sub == "reset":
@@ -2796,14 +3335,15 @@ def _mv(c, args, home):
         to, src = src[-1], src[:-1]
     into = to.endswith("/") or len(src) > 1 or to in (".", "..") or to.endswith("/..")
     keep = any(re.fullmatch(r"-[a-zA-Z]*[ni][a-zA-Z]*|--no-clobber|--interactive", x) for x in args)
+    newer = any(re.fullmatch(r"-[a-zA-Z]*u[a-zA-Z]*|--update(=(older|all))?", x) for x in args)      # `cp -u`: only over an older one
     known = "$" not in to and "`" not in to and "\0" not in (c.cwd or "") or to.startswith("/") and "$" not in to
     dest = rd.abspath(to, c.cwd, home) if known else None
     part = None if known else re.match(r"^[^$`]*/", to)                      # `~/Documents/$kind/`: the folder above is known
     up = rd.abspath(part.group(0), c.cwd, home) if part and "\0" not in (c.cwd or "") else None
     out = [x for w in src for x in _place("trashed" if dest and re.search(r"/\.Trash(/|$)", dest + "/") else "moved", w, c, home, True, dest)]
     for x in out:
-        x.update(into=into or x["kind"] != "name", dest_up=up, keeps=keep, to_folder=into)
-    return out
+        x.update(into=into or x["kind"] != "name", dest_up=up, keeps=keep, to_folder=into, maybe=keep or newer)
+    return [x for x in out if not dest or x["kind"] != "name" or x["path"] != dest or x["into"]]      # `mv a a` says that it cannot
 
 
 def program_items(c, home):
@@ -2844,9 +3384,13 @@ def program_items(c, home):
         dest = rd.abspath(to, c.cwd, home) if to and "$" not in to and "\0" not in (c.cwd or "") else None
         u = c.up[0] if c.up else None
         if u is not None and u.prog in ("echo", "printf"):
-            return [dict(i, into=True) for w in _after_flags(u.args) if "%" not in w for i in _place(act, w, c, home, True, dest)]
+            cut = next((a[2:] or a_ for a, a_ in zip(c.args, c.args[1:] + [""]) if a.startswith("-d")), None)
+            whole = "-0" in c.args or any(x.startswith(("-I", "-i")) or x == "--null" for x in c.args)      # else it parts what it is given at every blank
+            given = [w.replace("\\0", "").replace("\\n", "") if whole else w for w in _after_flags(u.args) if "%" not in w]
+            return [dict(i, into=True) for w in given for w in ([w] if whole else w.split(cut) if cut else re.sub(r"\\n", " ", w).split()) if w for i in _place(act, w, c, home, True, dest)]
         if u is not None and u.prog == "find":
-            return [dict(x, into=True) for x in _find_pick(u, u.args, act, home, dest)]
+            tree = prog == "mv" or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive", w) for w in r[1:])
+            return [dict(x, into=True, whole=tree) for x in _find_pick(u, u.args, act, home, dest, True)]
         if u is not None and u.prog == "ls":
             return [dict(x, kind="find" if x["kind"] == "name" else x["kind"], rule="", only=[], into=True) for w in _after_flags(u.args) or ["."] for x in _place(act, w, u, home, True, dest)]
         here = c.cwd if c.cwd and "\0" not in c.cwd else None
@@ -2864,6 +3408,8 @@ def program_items(c, home):
         if "--remove-source-files" in a and not any(re.match(r"[^/]+:", x) for x in pos[:-1]):
             return [dict(x, into=True) for w in pos[:-1] for x in _place("moved", w, c, home, True, None if ":" in pos[-1] else rd.abspath(pos[-1], c.cwd, home))]
         return []
+    if p == "robocopy" and rw.ON[0]:
+        return win.robocopy(c, _place, home)
     if p == "robocopy" and any(x.lower() in ("/mir", "/purge") for x in a):
         pos = [x for x in a if not re.match(r"^/[A-Za-z]+(:|$)", x)]
         return [dict(x, kind="sync" if x["kind"] == "name" else x["kind"]) for x in _place("deleted", pos[1], c, home, True)] if len(pos) > 1 else []
@@ -2872,9 +3418,19 @@ def program_items(c, home):
 
 # ---------------------------------------------------------------- names a command printed, names seen before
 _ARROW = re.compile(r"^(renamed|moved|mv|moving|rename)?:?\s*['\"]?(.{1,300}?)['\"]?\s+->\s+['\"]?(.{1,400}?)['\"]?$", re.I)
+_BACK = re.compile(r"\bgit\b[^\n;|&]{0,200}?\s(?:checkout|restore|reset|stash|pull|merge|switch|revert|rebase|cherry-pick|am|apply|clone|worktree)\b")
 _GONE = re.compile(r"^(?:removed (?:directory )?'(.{1,400})'|Removing (.{1,400})|rm '(.{1,400})'|deleting (.{1,400})|(?:deleted|removed|deleting):?\s+(\S.{0,300}))$", re.I)
-_RM_NO = re.compile(r"^(?:\S*/)?(?:rm|unlink|rmdir|mv|trash|find|rename)(?:\.exe)?: (?:cannot (?:remove|stat|move|unlink)[^'\"]{0,20})?['\"]?(.{1,500}?)['\"]?(?: to .{1,400}?)?: (.{1,200})$")
+_RM_NO = re.compile(r"^(?:\S*/)?(?:rm|unlink|rmdir|mv|trash|find|rename)(?:\.exe)?: (?:(?:cannot (?:remove|stat|move|unlink|delete|overwrite)|failed to (?:remove|stat|access))[^'\"`‘]{0,20})?['\"`‘]?(.{1,500}?)['\"’]?(?: to .{1,400}?)?: (.{1,200})$")
 _LS = re.compile(r"^([-dlbcps])[rwxsStT-]{9}[@+.]?\s+\d+\s+\S+\s+\S+\s+[\d,.]+[KMGTB]?\s+(?:\w{3}\s+\d+|\d+\s+\w{3}|\d{4}-\d\d-\d\d)\s+[\d:]+(?:\.\d+)?(?:\s+[+-]\d{4})?\s+(.+)$")
+
+
+def _c_name(s):
+    """git prints a name with other letters as "\\320\\274.txt" -> the name"""
+    if len(s) < 3 or s[0] != '"' or s[-1] != '"':
+        return s
+    signs = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11}
+    raw = re.sub(rb"\\([0-7]{3}|.)", lambda m: bytes([int(m.group(1), 8) & 255 if len(m.group(1)) == 3 else signs.get(m.group(1).decode("latin-1"), m.group(1)[0])]), s[1:-1].encode("utf-8", "surrogatepass"))
+    return raw.decode("utf-8", "replace")
 
 
 def _printed_names(items, a, c, home, sure=True):
@@ -2893,11 +3449,11 @@ def _printed_names(items, a, c, home, sure=True):
             if m.group(1) or re.search(r"\s-[a-zA-Z]*v", c.seg) or sure and re.search(r"[A-Za-z]", m.group(2)) and re.search(r"\.\w{1,8}$|/", m.group(2)):
                 moved.append((m.group(2), m.group(3)))
         elif g:
-            gone.append(next(x for x in g.groups() if x))
+            gone.append(_c_name(next(x for x in g.groups() if x)))
         else:
             plain.append(ln)
     for x in want:
-        base = x["path"] if x["kind"] in ("clean", "sync") else x.get("cwd") or (c.cwd if "\0" not in (c.cwd or "") else "")
+        base = x.get("from") or x["path"] if x["kind"] in ("clean", "sync") else x.get("cwd") or (c.cwd if "\0" not in (c.cwd or "") else "")
         if x["act"] in ("moved", "trashed") and moved:
             for src, to in moved[:NAMES]:
                 p = rd.abspath(src, base or "", home) if base or src.startswith(("/", "~")) else None
@@ -2906,7 +3462,7 @@ def _printed_names(items, a, c, home, sure=True):
         elif x["act"] == "deleted" and gone:
             for g in gone[:NAMES]:
                 p = rd.abspath(g, base or "", home) if base or g.startswith(("/", "~")) else None
-                if p and (x["kind"] in ("var", "list") or x["path"] is None or x["kind"] == "glob" and fits(p, x["path"], not x.get("plain")) or p.startswith(x["path"].rstrip("/") + "/")):
+                if p and (x["kind"] in ("var", "list") or x["path"] is None or x["kind"] == "glob" and fits(p, x["path"], not x.get("plain")) or p == x["path"] and x["kind"] == "clean" or p.startswith(x["path"].rstrip("/") + "/")):
                     x["names"].append((p, None))
         elif x["act"] == "deleted" and x["path"] and x["kind"] in ("glob", "find") and re.search(r"\s-(?:print|[a-zA-Z]*v[a-zA-Z]*)\b", c.seg):
             for ln in plain[:NAMES]:                     # `rm -v` of a Mac and `find -print` give the bare path
@@ -2918,22 +3474,49 @@ def _printed_names(items, a, c, home, sure=True):
             x["names_from"] = "printed"
 
 
+_RM_NOTHING = re.compile(r"(?m)^(?:\S*/)?(?:rm|rmdir|unlink): (?:missing operand|(?:cannot remove |failed to remove )?['\"‘’`]{0,2}: No such file)|^usage: (?:rm|rmdir|unlink)\b")
+
+
+def _took_nothing(x, a, text):
+    """`rm "$F"` with an empty variable, and `git clean -fd` that printed no `Removing`"""
+    if x["kind"] == "var":
+        return a["status"] == "failed" and x["act"] == "deleted" and bool(re.fullmatch(r"\$\{?\w+\}?", x["word"])) and bool(_RM_NOTHING.search(a["out"][:200000]))
+    return x["kind"] == "clean" and not x["names"] and not x.get("quiet") and a["status"] == "ran" and "Removing" not in a["out"] and bool(re.search(r"\bgit\b[^|\n;&>]*\bclean\b[^|\n;&>]*(?:$|[\n;&])", text or ""))
+
+
 def _not_done(items, a):
     """The items the command itself said it did not touch are taken out -> (items, how many were never there, how many it could not remove, do these lines explain
     the whole error)."""
     if not a["out"] or ": " not in a["out"]:
         return items, 0, 0, False
-    no = {}
+    no = {}                                              # said by mv: nothing of what an rm of the same line did
+    acts, times = {x["act"] for x in items}, collections.Counter()
     for ln in a["out"].split("\n")[:5000]:
+        if (acts == {"deleted"} and re.match(r"\s*(?:mv|cp): ", ln)) or (acts == {"moved"} and re.match(r"\s*(?:rm|cp): ", ln)):
+            continue
         m = _RM_NO.match(ln.strip())
         if m:
             no[m.group(1).rstrip("/")] = m.group(2)
+            times[m.group(1).rstrip("/")] += 1
+    for x in items:                                      # a name of two lines
+        if "\n" in x["word"] and x["word"] + ": " in a["out"]:
+            no[x["word"].rstrip("/")] = a["out"].split(x["word"] + ": ", 1)[1].split("\n")[0]
+            times[x["word"].rstrip("/")] += 1
+    if rw.ON[0]:
+        no.update({rw.posix((x or y).strip()): "no such file" for x, y in win.NOT_THERE.findall(a["out"])})
+        no.update({rw.posix((x or y).strip()): "kept" for x, y in win.NOT_DONE.findall(a["out"])})
     if not no:
         return items, 0, 0, False
     said = [x for x in (x.strip() for x in a["out"].split("\n")[:5000]) if x and not re.fullmatch(r"(?i)exit code \d+", x)]
     all_said = all(_RM_NO.match(x) for x in said) and len(said) <= sum(1 for x in items if x["kind"] == "name")
     out, absent, kept = [], 0, 0
+    many = collections.Counter(x["word"].rstrip("/") for x in items if x["kind"] == "name" and x["word"].rstrip("/") in times)
     for x in items:
+        w = x["word"].rstrip("/")
+        if many[w] > times[w] > 0:                       # `rm a; ...; rm a`, and one error: the first of them did it
+            many[w] -= 1
+            out.append(x)
+            continue
         why = next((no[k] for k in (x["word"].rstrip("/"), (x["path"] or "\0").rstrip("/")) if k in no), None) if x["kind"] in ("name", "glob") else None
         if why is None:
             out.append(x)
@@ -2944,16 +3527,45 @@ def _not_done(items, a):
     return out, absent, kept, all_said and absent + kept == len(said)
 
 
+_GIT_RM = re.compile(r"(?m)^rm '([^'\n]{1,1000})'$")
+
+
+def _git_said(items, out):
+    """`git rm -r DIR` leaves what git does not follow. The folder is still there: the files it printed are the ones that went, not the folder"""
+    res = []
+    for x in items:
+        p = x["path"]
+        if x["act"] != "deleted" or x["kind"] != "name" or not x["tree"] or not p or not re.match(r"\s*git\b", x.get("top") or "") or changed_at(p) is None:
+            res.append(x)
+            continue
+        said, up = _GIT_RM.findall(out[:400000])[:5000], p
+        got = []
+        while said and not got and up not in ("", "/"):   # git prints from the top of the repository
+            up = posixpath.dirname(up)
+            got = [q for q in (posixpath.join(up, s) for s in said) if q.startswith(p + "/")]
+        res += [dict(x, word=q, path=q, tree=False) for q in got] or [dict(x, maybe=True)]
+    return res
+
+
 _A_PATH = re.compile(r"^(?:[~./]|[^\s\"'`:;,(){}<>|=*\[])[^\"`:<>|=*\t]{0,900}$")      # a line that is a path and nothing else
+
+
+def _lists_itself(k, lines):
+    """-> a test: is this printed name what `ls` was given, and not an entry of a folder"""
+    roots = {rd.plain(w).rstrip("/") for w in _after_flags(k.args)}
+    glob, alone = any(re.search(r"[*?\[]", w) for w in roots), sum(1 for ln in lines if ln.strip()) == 1 or any(re.fullmatch(r"-\w*d\w*|--directory", x) for x in k.args)
+    return lambda name: bool(roots) and ("/" in name or glob and not any(ln.endswith(":") for ln in lines) or name in roots and (alone or len(roots) > 1))
 
 
 def listed(ix, c):
     """{path: size in bytes} of the files one `ls -l` printed"""
     out, a = {}, ix.answer(c)
+    if rw.ON[0] and c.tool == "PowerShell" and a["status"] == "ran":
+        return {ix.norm(n, ix.norm(at)): size for at, n, d, size in win.table(a["out"].split("\n")[:5000], c.cwd) if not d and size is not None}
     ls = [k for k in ix.cmds(c) if k.prog in ("ls", "gls")] if a["status"] == "ran" else []
     if len(ls) != 1 or "\0" in (ls[0].cwd or ""):
         return out
-    roots = [w for w in _after_flags(ls[0].args) if "$" not in w]
+    roots, itself = [w for w in _after_flags(ls[0].args) if "$" not in w], _lists_itself(ls[0], a["out"].split("\n")[:5000])
     at = ix.norm(roots[0], ls[0].cwd) if len(roots) == 1 else ls[0].cwd if not roots else None
     for ln in a["out"].split("\n")[:5000]:
         if ln.endswith(":") and len(ln) > 1:
@@ -2961,13 +3573,13 @@ def listed(ix, c):
         m = re.match(r"-\S{9}\S?\s+\d+\s+\S+\s+\S+\s+(\d+)\s", ln)
         n = _LS.match(ln) if m else None
         if n and (at or len(roots) > 1):
-            p = ix.norm(n.group(2), ls[0].cwd) if roots and n.group(2) in roots else ix.norm(n.group(2), at) if at else None
+            p = ix.norm(n.group(2), ls[0].cwd) if roots and (n.group(2) in roots or itself(n.group(2))) else ix.norm(n.group(2), at) if at else None
             if p:
                 out[p] = int(m.group(1))
     return out
 
 
-_INTO = re.compile(r"(?<![0-9&])>>?\s*(?!/dev/null|&)[\w~./'\"]")
+_INTO = re.compile(r">>?\|?\s*(?!/dev/null|&)[\w~./'\"]")
 
 
 class Seen:
@@ -2985,13 +3597,15 @@ class Seen:
         lines = a["out"].split("\n")[:5000] if a["status"] == "ran" else []
         if c.tool == "Glob":
             more = a["more"] or {}
-            out = [(self.ix.norm(x, c.cwd), False) for x in (more.get("filenames") or lines) if isinstance(x, str) and 0 < len(x) < 1000 and "/" in x]
+            out = [(self.ix.norm(x.replace("\\", "/") if rw.ON[0] else x, c.cwd), False) for x in (more.get("filenames") or lines) if isinstance(x, str) and 0 < len(x) < 1000 and ("/" in x or rw.ON[0])]
+        elif lines and rw.ON[0] and c.tool == "PowerShell":
+            out = [(self.ix.norm(n, self.ix.norm(at)), d) for at, n, d, _ in win.table(lines, c.cwd)]
         elif lines:
             cmds = self.ix.cmds(c)
             ls = [k for k in cmds if k.prog in ("ls", "gls")]
             only = len(ls) == 1 and all(k is ls[0] or k.prog in ("cd", "true") for k in cmds)
             if ls and "\0" not in (ls[0].cwd or ""):
-                roots = [w for w in _after_flags(ls[0].args) if "$" not in w]
+                roots, itself = [w for w in _after_flags(ls[0].args) if "$" not in w], _lists_itself(ls[0], lines)
                 at = self.ix.norm(roots[0], ls[0].cwd) if len(roots) == 1 else ls[0].cwd if not roots else None
                 for ln in lines:
                     if ln.endswith(":") and len(ln) > 1 and not _LS.match(ln):
@@ -2999,9 +3613,14 @@ class Seen:
                         continue
                     m = _LS.match(ln)
                     name = m.group(2) if m else ln if only and ln and not ln.startswith("total ") and len(ln) < 256 else None
-                    if name is None or at is None or name in (".", ".."):
+                    if name is None or name in (".", ".."):
                         continue
                     name = name.split(" -> ")[0].rstrip("/*@")
+                    if itself(name):                     # `ls -l docs/a.md` prints the file, not what lies in it
+                        out.append((self.ix.norm(name, ls[0].cwd), bool(m) and m.group(1) == "d"))
+                        continue
+                    if at is None:
+                        continue
                     out.append((self.ix.norm(name, at), bool(m) and m.group(1) == "d"))
             for k in cmds:
                 if "\0" in (k.cwd or "") or not (k.prog in ("find", "fd") or k.prog == "rg" and {"-l", "--files", "--files-with-matches"} & set(k.args) or
@@ -3025,15 +3644,15 @@ class Seen:
             if t:
                 got[p] = t[-1]
         if call.sess not in self.wrote:                  # what a command wrote with `>`
-            self.wrote[call.sess] = [(self.ix.norm(w.strip("'\""), k.cwd), c.ts) for c in self.ix.by_sess[call.sess] if c.tool in SHELL and ">" in c.text and _INTO.search(c.text) for k in self.ix.cmds(c)
-                                     if ">" in k.seg and "\0" not in (k.cwd or "") for w in _redirs(k.seg) if "$" not in w and not w.startswith("&")]
+            self.wrote[call.sess] = [(self.ix.norm(w, k.cwd), c.ts) for c in self.ix.by_sess[call.sess] if c.tool in SHELL and ">" in c.text and _INTO.search(c.text) for k in self.ix.cmds(c)
+                                     if ">" in k.seg and "\0" not in (k.cwd or "") for w in (_redirs(k.seg) if k.into is None else k.into) if "$" not in w and not w.startswith("&")]
         for p, t in self.wrote[call.sess]:
-            if p.startswith(pre) and t <= call.ts:
-                got.setdefault(p, t)
+            if p.startswith(pre) and t <= call.ts and t > got.get(p, ""):      # also one that had been deleted before, and was made anew
+                got[p] = t
         base = posixpath.basename(folder)
         looked = 0
         if call.sess not in self.looks:
-            looks = [c for c in self.ix.by_sess[call.sess] if c.tool == "Glob" or c.tool in SHELL and re.search(r"\b(?:ls|find|fd|rg|tree|ls-files)\b", c.text)]
+            looks = [c for c in self.ix.by_sess[call.sess] if c.tool == "Glob" or c.tool in SHELL and re.search(r"\b(?:ls|find|fd|rg|tree|ls-files)\b" if not rw.ON[0] else r"(?i)\b(?:ls|find|fd|rg|tree|ls-files|dir|gci|get-childitem)\b", c.text)]
             self.looks[call.sess] = looks, [c.ts for c in looks]      # no `key=` in bisect: the one file runs on Python 3.9 too
         looks, times = self.looks[call.sess]
         for c in reversed(looks[:bisect.bisect_left(times, call.ts)]):
@@ -3050,6 +3669,30 @@ class Seen:
         return got, dirs
 
 
+def _only_if_absent(p, text):
+    """`[ -f b ] || cp a b`, `if [ ! -e b ]; then cp a b`: put there only when nothing was"""
+    name = r"[\"']?[^\s;|&\]\"']*" + re.escape(posixpath.basename(p)) + r"[\"']?\s*\]{0,2}\s*"
+    return posixpath.basename(p) in text and bool(re.search(r"(?:\[|\btest)\s+-[efs]\s+%s\|\||(?:\[|\btest)\s+!\s+-[efs]\s+%s(?:&&|;?\s*then)" % (name, name), text[:20000]))
+
+
+def _backed_up(x, call):
+    """`mv -b`: the one before is kept under another name. Move-Item without -Force puts nothing over a file"""
+    top = x.get("top") or call.text or ""
+    return bool(re.search(r"\s(?:-[a-zA-Z]*[bn][a-zA-Z]*|--backup\S*|--no-clobber)(?=\s)", top)) or call.tool == "PowerShell" and x["act"] == "moved" and not re.search(r"(?i)\s-fo(?:r|rc|rce)?\b", call.text or "")
+
+
+class _Left(dict):
+    """path -> (when it left its place, was all under it gone too): the last time; all: every time"""
+
+    def __init__(self):
+        super().__init__()
+        self.all = collections.defaultdict(list)
+
+    def __setitem__(self, p, at):
+        super().__setitem__(p, at)
+        self.all[p].append(at)
+
+
 class Places:
     """Where each file lay, step by step: the moves, copies and deletes of the history in their order. What lay in a folder when it was deleted is then known also of
     files that had been moved there, and one that had left before is not counted. inside: item -> {path: when it was last seen}; was: new place -> [(old place, call,
@@ -3057,18 +3700,19 @@ class Places:
 
     def __init__(self, ix, seen, events):
         self.ix, self.seen = ix, seen
-        self.was, self.keys, self.left, self.inside, self.told, self.copies = {}, [], {}, {}, set(), set()
+        self.was, self.keys, self.left, self.inside, self.told, self.copies = {}, [], _Left(), {}, set(), set()
+        self.might, self.later = {}, collections.defaultdict(list)      # might: the same as was, of a line that may not have run; later: path -> when a command took it
         self.made = {}                                   # folders made by `mkdir`, and when
         steps = []
         for i, e in enumerate(events):
             steps += [((e["call"].ts, x.get("nth", 0), j), e, x) for j, x in enumerate(e["items"])]
         for c in ix.calls:
-            if c.tool not in SHELL or not c.text or not ("mkdir" in c.text or re.search(r"\bcp\b", c.text)) or ix.answer(c)["status"] not in ("ran", "failed"):
+            if c.tool not in SHELL or not c.text or not ("mkdir" in c.text or re.search(r"\bcp\b", c.text) or rw.ON[0] and win.MAKES.search(c.text)) or ix.answer(c)["status"] not in ("ran", "failed"):
                 continue
             ran = ix.answer(c)["status"] == "ran"
             try:
                 for n, k in enumerate(ix.cmds(c)):
-                    if "\0" in (k.cwd or ""):
+                    if "\0" in (k.cwd or "") or k.prog not in ("mkdir", "cp") or ix.how(c, k) == "never":
                         continue
                     if k.prog == "mkdir" and (ran or "mkdir:" not in ix.answer(c)["out"]):      # `mkdir -p x && mv ...` that ended with an error of mv
                         for w in _after_flags(k.args, {"-m"}):
@@ -3077,11 +3721,23 @@ class Places:
                                 while len(p) > 1:
                                     self.made.setdefault(p, []).append((c.ts, n))
                                     p = posixpath.dirname(p) if any(re.match(r"-[a-z]*p|--parents", x) for x in k.args) else ""
-                    elif k.prog == "cp" and ran:
+                    elif k.prog == "cp" and (ran or not re.search(r"(?m)(?:^|[\s/:])cp: ", ix.answer(c)["out"])):
                         e = {"call": c, "status": "ran", "script": None, "project": ""}
-                        steps += [((c.ts, n, j), e, dict(x, act="copied", cwd=k.cwd)) for j, x in enumerate(_mv(k, list(k.args), ix.home))]
+                        steps += [((c.ts, n, j), e, dict(x, act="copied", cwd=k.cwd, maybe=bool(x.get("maybe")) or ix.how(c, k) == "maybe", path=ix.norm(x["path"]) if rw.ON[0] and x["path"] else x["path"])) for j, x in enumerate(_mv(k, list(k.args), ix.home))]
             except Exception:      # noqa: BLE001
                 ix.skip(c)
+        self.within, self.gits = {}, None                # within: (item, a folder the command printed) -> what was known in it
+        self.went = None                                 # path -> when it was moved away (went_on)
+        self.over = []                                   # [(event, item)]: a file that a move or a copy was put over
+        self.rules = []                                  # the same for a pattern or a rule: (when, folder, name)
+        for at, e, x in steps:
+            if x["act"] in ("copied", "undone") or not x["path"]:
+                continue
+            if x["kind"] == "name":
+                self.later[x["path"]].append((at[:2], bool(x["tree"]) or x["act"] == "moved"))
+            else:
+                up = posixpath.dirname(re.split(r"[*?\[]", x["path"])[0] + "x") if x["kind"] == "glob" else x["path"]
+                self.rules.append((at[:2], up.rstrip("/") + "/", posixpath.basename(x["path"]) if x["kind"] == "glob" and not x["tree"] else "*"))
         for at, e, x in sorted(steps, key=lambda s: s[0]):
             try:
                 self._step(at[:2], e, x)
@@ -3098,6 +3754,59 @@ class Places:
             q = posixpath.dirname(q)
         return True
 
+    def again(self, p, call, n):
+        """After that command something put a file there: Claude wrote or read it, another was moved there, or git brought files back"""
+        if any(c.ts > call.ts for c in self.ix.paths().get(p, ())) or any((c.ts, k) > (call.ts, n) for d in (self.was, self.might) for _, c, k in d.get(p, ())):
+            return True
+        if self.gits is None:
+            self.gits = [(c, rv.git_root(c.cwd)) for c in self.ix.calls if c.tool in SHELL and c.text and _BACK.search(c.text) and self.ix.answer(c)["status"] in ("ran", "failed")]
+        return any(c.ts > call.ts and (rd._under(p, root) or "-C" in c.text or "cd " in c.text) or c is call and any(j > n and k.prog == "git" and _BACK.search("git " + " ".join(k.args)) for j, k in enumerate(self.ix.cmds(c)))
+                   for c, root in self.gits)
+
+    def went_on(self, p, at):
+        """It surely was moved away after that moment, itself"""
+        if self.went is None:
+            self.went = collections.defaultdict(list)
+            for new, got in self.was.items():
+                for o, c, n in got:
+                    if (new, c.id, n) not in self.copies:
+                        self.went[o].append((c.ts, n))
+        return any(t > at for t in self.went.get(p, ()))
+
+    def _put(self, e, x, old, new, at, call, maybe):
+        self.over.append((e, _item("replaced", posixpath.basename(new), new, by=old, nth=at[1], top=x.get("top") or "", cwd=x.get("cwd") or "", maybe=maybe,
+                                   junk=junk(new, e["project"] or rv.git_root(call.cwd), self.ix.home))))
+
+    def _held(self, p, call, at):
+        """A file lay there just before this step, by the history, and the disk does not say that it still does"""
+        since = max([(c.ts, -1) for c in self.ix.paths().get(p, ()) if c.ts < call.ts] + [(c.ts, n) for _, c, n in self.was.get(p, ()) if (c.ts, n) < at], default=None)
+        return since is not None and self._lies(p, since) and stands(p, call.ts) != "kept"
+
+    def _by_another(self, p, at, since):
+        """Another command can have taken it from its place after it was seen there"""
+        q = p
+        while len(q) > 1:
+            if any(t != at and t > since and (q == p or tree) for t, tree in self.later.get(q, ())):
+                return True
+            q = posixpath.dirname(q)
+        return any(t != at and t > since and p.startswith(up) and fits(posixpath.basename(p), name) for t, up, name in self.rules)
+
+    def swept(self, p, at):
+        """After that moment a command took everything there, or what fits a pattern: this one too, if it was there"""
+        q = p
+        while len(q) > 1:
+            if any(t > at and (q == p or tree) for t, tree in self.later.get(q, ())):
+                return True
+            q = posixpath.dirname(q)
+        return any(t > at and p.startswith(up) and fits(posixpath.basename(p), name) for t, up, name in self.rules)
+
+    def _took(self, p, call, at):
+        """The line may not have run, and the disk tells: the file lay there before it, is not there now, and nothing else can have taken it"""
+        if not rw.placed(p) or stands(p, call.ts):
+            return False
+        since = max([(c.ts, -1) for c in self.ix.paths().get(p, ()) if c.ts < call.ts] + [(c.ts, n) for _, c, n in self.was.get(p, ()) if (c.ts, n) < at], default=None)
+        return since is not None and self._lies(p, since) and not self._by_another(p, at, since)
+
     def files(self, folder, call, n, only=None, deep=True):
         got, _ = self.seen.under(folder, call, only, deep)
         got = {p: (t, -1) for p, t in got.items()}
@@ -3111,19 +3820,45 @@ class Places:
             t = max(((c.ts, k) for _, c, k in self.was[p] if (c.ts, k) < (call.ts, n)), default=None)
             if t:
                 got[p] = max(got.get(p, t), t)
-        left = {p: t for p, t in got.items() if self._lies(p, t)}
+        left = {}
+        for p, t in got.items():
+            if self.ix.anew and not self._lies(p, t) and (p in self.ix.paths() or p in self.was):    # it was deleted: did a command make it anew after that; asked where a text is known
+                at = self.gone_since(p, t[0], t[1])
+                it = self.ix.anew(p, at, (call.ts, n)) if at and at < (call.ts, n) else None
+                t = (it[0].ts, it[1]) if it else t
+            if self._lies(p, t):
+                left[p] = t
         return left, len(left) < len(got)
+
+    def gone_since(self, p, ts, n=-1):
+        """The first moment after this one when it surely left its place, itself or with its folder; None: it did not"""
+        q, best = p, None
+        while len(q) > 1:
+            for at, tree in self.left.all.get(q, ()):
+                if at > (ts, n) and (q == p or tree) and (best is None or at < best):
+                    best = at
+            q = posixpath.dirname(q)
+        return best
 
     def known(self, p, call):
         return any(c.ts < call.ts for c in self.ix.paths().get(p, ())) or p in self.was
 
     def _taken(self, x, call, n):
+        at = call.ts, n
         """The files a pattern or a rule takes -> ({path: when last seen}, was something of it gone before)"""
         if x["kind"] == "glob":
             got, told = self.files(posixpath.dirname(re.split(r"[*?\[]", x["path"])[0] + "x"), call, n)
             want = x["path"].split("/")
             return {p: t for p, t in got.items() if (len(p.split("/")) == len(want) or x["tree"] and len(p.split("/")) > len(want)) and
                     all(fits(a, b, not x.get("plain")) and not (a[:1] == "." and b[:1] in "*?[") for a, b in zip(p.split("/"), want))}, told
+        if x["kind"] == "find" and x.get("find"):
+            got, told = self.files(x["path"], call, n)
+            out = {}
+            for p, t in got.items():
+                hit = deletedrule.takes(*x["find"], x.get("whole"), p[len(x["path"].rstrip("/")) + 1:])
+                if hit or hit is None and self._took(p, call, at):      # the rule cannot be worked out here (a date, a size): a file that is not there any more
+                    out[p] = t
+            return out, told
         return self.files(x["path"], call, n, x.get("only"), x["kind"] == "find")
 
     def _step(self, at, e, x):
@@ -3131,10 +3866,37 @@ class Places:
         if x["path"] is None and not x["names"] or act == "undone":
             return
         if act in ("moved", "copied"):
-            if e["status"] != "ran" or e["script"] or x.get("keeps"):
+            if e["script"] or e["status"] not in ("ran", "failed"):
                 return
-            for old, new in self._pairs(x, call, at[1]):
+            keeps = x.get("maybe") and _backed_up(x, call)
+            pairs, sure = self._pairs(x, call, at[1]), x["names_from"] == "printed"
+            if act == "moved":
+                stay = [old for old, _ in pairs if stands(old, call.ts) == "kept"]
+                if not pairs and x["kind"] == "name" and stands(x["path"], call.ts) == "kept":
+                    stay = [x["path"]]
+                x["stays"], pairs = stay, [p for p in pairs if p[0] not in stay]
+                if stay and x["kind"] == "name":         # `robocopy a b /MOV`: a part of the folder went, a part of it is there
+                    self.inside[id(x)] = {old: call.ts for old, _ in pairs if old != x["path"]}
+                if stay and not pairs:
+                    return
+            if e["status"] == "failed" and (re.search(r"(?m)(?:^|[\s/:])(?:mv|cp): ", self.ix.answer(call)["out"]) or re.match(r"(?i)\s*(?:robocopy|rsync)\b", x.get("top") or "")):
+                return
+            if act == "moved":
+                if x["kind"] != "name":
+                    self.inside[id(x)] = {old: call.ts for old, _ in pairs}
+                if x.get("maybe") and not sure:          # the disk may tell: it is gone from its place, and nothing else took it
+                    x["maybe"] = x["kind"] != "name" or not all(self._took(p, call, at) for p in [p[0] for p in pairs] or [x["path"]])
+            if x.get("maybe") and not sure:
+                for old, new in pairs:
+                    if new and new != old:
+                        if not keeps and self._held(new, call, at) and not _only_if_absent(new, call.text or ""):
+                            self._put(e, x, old, new, at, call, True)
+                        self.might.setdefault(new, []).append((old, call, at[1]))
+                return
+            for old, new in pairs:
                 if new and new != old:
+                    if self._held(new, call, at) and not _backed_up(x, call):
+                        self._put(e, x, old, new, at, call, False)
                     if new not in self.was:
                         bisect.insort(self.keys, new)
                     self.was.setdefault(new, []).append((old, call, at[1]))
@@ -3145,7 +3907,13 @@ class Places:
             if act == "moved" and x["kind"] == "name":
                 self.left[x["path"]] = at, True
             return
+        for p in [self.ix.norm(p) for p, _ in x["names"]] if act == "deleted" and not e["script"] else ():
+            got, _ = self.files(p, call, at[1])
+            if got:
+                self.within[id(x), p] = {q: t[0] for q, t in got.items()}
         if x["kind"] in ("clean", "sync", "stash"):
+            for p, _ in x["names"] if not e["script"] and not x.get("maybe") else ():
+                self.left[self.ix.norm(p)] = at, True
             return
         if x["names"]:
             got, told = {}, False
@@ -3153,13 +3921,21 @@ class Places:
             got, told = self.files(x["path"], call, at[1]) if x["tree"] and not x.get("link") else ({}, False)
         else:
             got, told = self._taken(x, call, at[1]) if x["kind"] in ("glob", "find", "list") else ({}, False)
+        if not e["script"]:
+            if x["kind"] == "name" and not x.get("link") and not got and stands(x["path"], call.ts) == "kept":
+                x["stays"] = [x["path"]]
+                return
+            x["stays"] = [p for p in got if stands(p, call.ts) == "kept"]
+            got = {p: t for p, t in got.items() if p not in x["stays"]}
+            if x.get("maybe") and x["names_from"] != "printed":
+                x["maybe"] = x["kind"] != "name" or not all(self._took(p, call, at) for p in list(got) or [x["path"]])
         self.inside[id(x)] = {p: t[0] for p, t in got.items()}
         if told and not got:
             self.told.add(id(x))
         mine = list(got) + [x["path"]] * (x["kind"] == "name")
-        if x["junk"] and (x["junk"] == "made" and any(p in self.was for p in mine) or any(self._from_elsewhere(p, e["project"]) for p in mine)):
+        if x["junk"] and (x["junk"] == "made" and any(p in self.was or p in self.might for p in mine) or any(self._from_elsewhere(p, e["project"]) for p in mine)):
             x["junk"] = ""                               # a person's files were put in there first
-        if e["script"] or e["status"] == "failed" and not e["explained"]:
+        if e["script"] or x.get("maybe"):
             return                                       # whether its line ran is not known
         for p in got:
             self.left[p] = at, False
@@ -3193,7 +3969,7 @@ class Places:
             return out
         if x["kind"] == "name":
             src, got = x["path"], self.files(x["path"], call, n)[0]
-            to = self._target(src, dest, x.get("into"), call, n) if dest else None
+            to = dest if x.get("contents") else self._target(src, dest, x.get("into"), call, n) if dest else None
             return [(p, to and to + p[len(src):]) for p in got] + ([(src, to)] if self.known(src, call) or not got and "." in posixpath.basename(src) else [])
         if x["kind"] not in ("glob", "find"):
             return []
@@ -3209,14 +3985,21 @@ class Places:
 
     def _folder(self, p, call, n):
         """Was it a folder then, as far as the history tells"""
-        return bool(self._made(p, call, n)) or bool(self.files(p, call, n)[0]) or os.path.isdir(p) and p not in self.was and not self.known(p, call)
+        return bool(self._made(p, call, n)) or bool(self.files(p, call, n)[0]) or _on_disk(os.path.isdir, p) and p not in self.was and not self.known(p, call)
 
     def _target(self, src, dest, into, call, n):
         """`mv a b`: is it b, or b/a, because b was a folder?"""
         inner = dest + "/" + posixpath.basename(src)
-        if into or os.path.isfile(inner) or os.path.isdir(inner):
+        if into or _on_disk(os.path.isfile, inner) or _on_disk(os.path.isdir, inner):
             return inner
-        return inner if self._made(dest, call, n) or self.files(dest, call, n)[0] else dest
+        return inner if self._made(dest, call, n) or self.files(dest, call, n)[0] or self._emptied(dest, call, n) else dest
+
+    def _emptied(self, folder, call, n):
+        """What was known in it is gone, and the folder itself is not"""
+        got, _ = self.seen.under(folder, call)
+        last = max(got.values(), default="")
+        gone = self.gone_since(folder, last) if last else (call.ts, n)
+        return gone is None or gone >= (call.ts, n) and bool(last)
 
 
 # ---------------------------------------------------------------- is it worth a line of its own
@@ -3266,7 +4049,7 @@ class Made:
             for k in cmds:
                 if "\0" in (k.cwd or ""):
                     continue
-                to = [w.strip("'\"") for w in _redirs(k.seg)] if ">" in k.seg else []
+                to = (_redirs(k.seg) if k.into is None else list(k.into)) if ">" in k.seg else []
                 if k.prog in ("touch", "tee", "mkdir"):
                     to += _after_flags(k.args, {"-m", "-t", "-r", "-d"})
                 elif k.prog in ("cp", "install") and len(k.args) > 1:
@@ -3348,6 +4131,8 @@ def _script_of(c, home):
     """The file of code this program runs, by its name on the line; None for none."""
     if "\0" in (c.cwd or ""):
         return None
+    if rw.ON[0] and (w := win.script_of(c)):
+        return None if "$" in w else rd.abspath(w, c.cwd, home)
     if c.prog in rd.INTERP or c.prog in rd.SHELLS or c.prog in ("source", "."):
         if any(a in ("-c", "-e", "-n", "--eval", "--check", "-m") or re.fullmatch(r"-[a-z]*c", a) for a in c.args[:4]):
             return None
@@ -3372,13 +4157,14 @@ def script_items(path, text, args, cwd, home):
     """-> [(item, line number, the line)] of a script's text"""
     if not _ACTS.search(text):
         return []
+    told = win.script_text(path, text, home) if rw.ON[0] else None
     if re.search(r"\.(py|js|mjs|cjs|ts|rb|pl)$", path) or re.match(r"#!.*\b(python|node|ruby|perl)", text):
         return code_items(text, cwd, home)
-    if re.search(r"\.\w{1,5}$", path) and not re.search(r"\.(sh|bash|zsh|command|ksh)$", path) or "\0" in text:
+    if told is None and re.search(r"\.\w{1,5}$", path) and not re.search(r"\.(sh|bash|zsh|command|ksh)$", path) or "\0" in text:
         return []
     out = []
     lines = text.split("\n")
-    for c in rd.commands(_numbered(text, args), cwd, home, cwd):
+    for c in rd.commands(_numbered(text if told is None else told, args), cwd, home, cwd):
         got = program_items(c, home)
         if got:
             for x in got:
@@ -3386,33 +4172,40 @@ def script_items(path, text, args, cwd, home):
             word = (_words(c.seg) or [""])[0]
             n = next((i for i, ln in enumerate(lines, 1) if c.top.strip()[:60] and c.top.strip()[:60] in ln), None) or \
                 next((i for i, ln in enumerate(lines, 1) if re.search(r"\b%s\b" % re.escape(c.prog or word), ln) and not ln.lstrip().startswith("#")), 0)
+            if told is not None:
+                out += [(x, n, lines[n - 1].strip() if n else c.top.strip()) for x in got for n in [win.line_of(lines, x["word"])]]
+                continue
             out += [(x, n, lines[n - 1].strip() if n else c.top.strip()) for x in got]
     return out[:60]
 
 
 # ---------------------------------------------------------------- all of it
-def find(ix, since, text_of=None, deadline=None):
+def find(ix, since, text_of=None, deadline=None, name=""):
     """-> [event, ...] newest first. event: {call, project, items, status, asked, script}. text_of(path, call) -> the text of a script as the history holds
-    it, or None. Every command is read by its own; one that cannot be read is counted in ix.stats."""
+    it, or None. Every command is read by its own; one that cannot be read is counted in ix.stats. name: what a person asks for: the lines with this word come first."""
     out, made, home = [], Made(ix), ix.home
-    for c in (c for x in sorted(ix.by_sess.values(), key=lambda x: x[-1].ts, reverse=True) for c in x):      # the newest session first: time may run out
-        if c.ts < since:
-            continue
-        if deadline is not None and time.time() > deadline:
-            ix.stats["not_looked_at"] += 1
-            continue
+    ix.paths()                                           # looks through the whole history once: never inside the time of one step, which would then lose its neighbours
+    order = [c for x in sorted(ix.by_sess.values(), key=lambda x: x[-1].ts, reverse=True) for c in x if c.ts >= since]      # the newest session first: time may run out
+    if name:
+        order.sort(key=lambda c: name not in (c.text or str(c.inp)).casefold())
+    for c in order:
         if c.inp is not None:
             if not _MCP_ACT.search(c.tool.split("__")[-1]):
                 continue
-            got = _mcp(ix, c)
-        elif c.tool not in SHELL or not c.text or not (_ACTS.search(c.text) or _RUNS.search(c.text)):
+            got = c
+        elif c.tool not in SHELL or not c.text or not (_ACTS.search(c.text) or _RUNS.search(c.text) or rw.ON[0] and win.RUNS.search(c.text)):
             continue
         else:
             got = None
+        if deadline is not None and time.time() > deadline:
+            ix.stats["not_looked_at"] += 1
+            ix.left_out = max(ix.left_out, c.ts)
+            continue
+        ix.stats["looked_at"] += 1
         project = rv.git_root(c.cwd)
         try:
             with hard(3.0):
-                events = [(got, None)] if got is not None else _of_call(ix, c, project, home, text_of)
+                events = [(_mcp(ix, c), None)] if got is not None else _of_call(ix, c, project, home, text_of)
         except Exception:      # noqa: BLE001
             ix.skip(c)
             continue
@@ -3424,10 +4217,13 @@ def find(ix, since, text_of=None, deadline=None):
                 if a["status"] == "refused":
                     ix.stats["refused"] += 1
                     continue
+                if rw.ON[0] and script is None and c.tool == "Bash" and win.CMD_ONLY_OPENED in a["out"]:
+                    items = [x for x in items if not win.CMD_IN_BASH.match(x.get("top") or "")]
+                if script is None:
+                    items = [x for x in items if not _took_nothing(x, a, c.text)]
                 items, absent, kept, told = _not_done(items, a) if script is None else (items, 0, 0, False)
-                if script is None and a["status"] == "failed" and "&&" in c.text and not re.search(r"[;|\n]|\s&\s", c.text.strip()):      # `mv x y && rm -rf z`, and mv ended with an error
-                    bad = next((n for n, k in enumerate(ix.cmds(c)) if k.prog in ("mv", "cp", "mkdir", "cd", "rm") and re.search(r"(?m)^(?:\S*: )*%s: " % k.prog, a["out"])), None)
-                    items = [x for x in items if bad is None or x.get("nth", 0) <= bad]
+                if script is None and "git" in (c.text or "") and re.search(r"\bgit\b[^\n;|&]*\srm\b", c.text):
+                    items = _git_said(items, a["out"])
                 gone = _CD_NO.search(a["out"]) if "cd:" in a["out"] else None
                 if gone:                                     # `cd x` did not work, and the line went on in the folder before
                     items = [_stayed(x, (gone.group(1) or gone.group(2)).strip("'\"")) for x in items]
@@ -3496,11 +4292,13 @@ def _stayed(x, name):
     old = at[:-len(name) - 1] or "/"
     if x["path"] and (x["path"] == at or x["path"].startswith(at + "/")) and not x["word"].startswith(("/", "~")):
         x["path"] = old + x["path"][len(at):]
+        if x["dest"] and (x["dest"] == at or x["dest"].startswith(at + "/")):
+            x["dest"] = old + x["dest"][len(at):]
     x.update(cwd=old, stayed=name)
     return x
 
 
-_DELETES = re.compile(r"(?i)\b(?:rm|unlink|rmdir|shred|trash|trash-put|rimraf|rmtree|rmsync|unlinksync)\b|\s-delete\b|\bgit\b[^\n]{0,400}?\b(?:rm|clean)\b")
+_DELETES = re.compile(r"(?i)\b(?:rm|del|erase|rd|ri|remove-item|unlink|rmdir|shred|trash|trash-put|rimraf|rmtree|rmsync|unlinksync)\b|\s-delete\b|\bgit\b[^\n]{0,400}?\b(?:rm|clean)\b")
 
 
 def any_deleted(calls, home, seconds=0.5):
@@ -3508,7 +4306,7 @@ def any_deleted(calls, home, seconds=0.5):
     status. Asked of the newest first, until one is found or the time is over (then: no, and the line is not printed)."""
     end = time.process_time() + seconds
     for c in sorted(calls, key=lambda c: c.get("ts") or "", reverse=True):
-        text = str((c.get("input") or {}).get("command") or "") if c.get("tool") == "Bash" and c.get("status") in ("ran", "failed") else ""
+        text = str((c.get("input") or {}).get("command") or "") if (c.get("tool") == "Bash" or rw.ON[0] and c.get("tool") == "PowerShell") and c.get("status") in ("ran", "failed") else ""
         if not text or len(text) > 20000 or not _DELETES.search(text):
             continue
         if time.process_time() > end:
@@ -3516,7 +4314,7 @@ def any_deleted(calls, home, seconds=0.5):
         cwd = c.get("cwd") or ""
         try:
             with hard(0.3):
-                for k in rd.commands(text, cwd, home, cwd):
+                for k in rd.commands(win.ps(text, home) if c["tool"] == "PowerShell" else text, cwd, home, cwd):
                     if any(x["act"] in ("deleted", "trashed") and not junk(x["path"], c.get("project") or cwd, home) for x in program_items(k, home)):
                         return True
         except Exception:      # noqa: BLE001          the line is a convenience: never the end of a report
@@ -3542,8 +4340,12 @@ def _of_call(ix, c, project, home, text_of):
     own, out = [], []
     cmds = ix.cmds(c, project)
     for n_, k in enumerate(cmds):
+        ran = ix.how(c, k)
+        if ran == "never":
+            continue
         got = program_items(k, home)
         for x in got:
+            x["maybe"] = bool(x.get("maybe")) or ran == "maybe"
             top = " | ".join([u.seg.strip() for u in k.up] + [k.top.strip()]) if k.prog == "xargs" and k.up else k.top
             x["cwd"], x["top"], x["nth"] = k.cwd if "\0" not in (k.cwd or "") else "", top if top in c.text else k.top, n_
         if got and any(x["kind"] != "name" for x in got):
@@ -3552,7 +4354,7 @@ def _of_call(ix, c, project, home, text_of):
         code = rd.inline_code(k) if k.prog in rd.INTERP else None
         if code:
             for x, n, ln in code_items(code, k.cwd if "\0" not in (k.cwd or "") else "", home):
-                x["top"], x["nth"] = ln, n_
+                x["top"], x["nth"], x["maybe"] = ln, n_, ran == "maybe"
                 if len(cmds) == 1:
                     _printed_names([x], ix.answer(c), k, home)
                 own.append(x)
@@ -3587,6 +4389,575 @@ def _of_call(ix, c, project, home, text_of):
     return [(uniq, None)] + out
 '''
 
+SOURCE['deus_witness_review/deletedflow.py'] = r'''"""Did each command of a line run? (`deus-witness deleted`)
+
+Exit code 0 belongs to the line, not to each command in it: `[ -f .env ] || cp .env.example .env` ends with 0 when nothing was copied. This module reads how the line
+is built (`;`, `&&`, `||`, `( )`, `{ }`, if, for, while, case, functions) and answers for each of its parts:
+
+  "sure"    it ran in every way the line can have gone, given its exit code and what it printed;
+  "maybe"   it ran in some of them;
+  "never"   it ran in none: `rm -f x && mv a b || rm c`, and mv said nothing of an error.
+
+What is taken from the output: programs that say so when they fail (cp, mv, rm, mkdir, cd ...) and said nothing did not fail, unless their errors were sent away.
+A test (`[`, grep, diff) says nothing either way. A line this module cannot follow is "maybe" behind its first condition. No program is started. Stdlib only."""
+from __future__ import annotations
+
+import os
+import re
+
+from . import reviewdeeds as rd
+from .auditjudge import _redirs, _segments_ops, _without_reads, _without_writes, _words
+from .bounded import Ahead
+
+T, F = True, False
+BOTH = frozenset((T, F))
+_ALWAYS = {"true", ":", "echo", "printf", "export", "local", "readonly", "declare", "typeset", "set", "shopt", "setopt", "trap", "unset", "sleep", "umask", "alias", "wait", "disown", "jobs", "date", "pwd",
+           "hash", "history", "clear", "sync"}
+_LOUD = {"cp", "mv", "rm", "rmdir", "mkdir", "cd", "pushd", "popd", "touch", "ln", "chmod", "chown", "ls", "cat", "tar", "unzip", "rsync", "install", "ditto", "unlink", "source", "."}
+_NO_MATCH = re.compile(r"(?m)^(?:\S{1,200}:[ \t]*)?(?:line )?(?:\d+: )?no match(es found)?: (\S[^\n]{0,1000})$")      # zsh:1: no matches found: *.o; bash: line 1: no match: *.o
+_NAMES_IT = {"cp", "mv", "rm", "rmdir", "mkdir", "cd", "pushd", "touch", "ln", "ls", "cat", "unlink"}
+_WORKS = {"cp", "mv", "ditto", "install"}
+_SPELLED = {"mv": "mv|Move-Item|move", "cp": "cp|Copy-Item|copy", "rm": "rm|Remove-Item|del", "mkdir": "mkdir|New-Item|md", "cd": "cd|Set-Location"}
+_CMD_SAYS_NO = re.compile(r"(?i)^(?:The system cannot find|Access is denied|The process cannot access|A duplicate file name|Could Not Find|The syntax of the command)", re.M)      # cmd.exe names no program
+_ENDS = {"exit", "return", "break", "continue", "logout"}
+_QUIET = re.compile(r"2>|&>|>&|\|&")
+_WORD = re.compile(r"\s*(if|then|else|elif|do|while|until|time|coproc|fi|done|esac|\{|\}|!)(?=[\s;)<>|&]|$)")
+_FUNC = re.compile(r"\s*(?:function\s+([\w.:-]+)\s*(?:\(\s*\))?|([\w.:-]+)\s*\(\s*\))\s*")
+_LOOP = re.compile(r"\s*(?:for|select)\s+(?:[A-Za-z_]\w*(?:\s+in(?:\s+(.*))?)?|\(\(.*)$", re.S)
+_CASE = re.compile(r"\s*case\s")
+_STOP = {"then", "else", "elif", "fi", "do", "done", "}", ")", "esac"}
+
+
+def _tokens(parts):
+    """[(kind, value)]: ("cmd", (number, text)), ("op", sign), ("for", words or None), ("func", name), ("case", [numbers]), or a word or bracket of the grammar"""
+    out, case, nums = [], 0, []
+    for num, (seg, sign) in enumerate(parts):
+        if seg == "|":
+            out.append(("|", None))
+            continue
+        rest = seg
+        if case:                                         # inside a case: which of its branches ran is not known, what is in it is not taken apart
+            nums.append(num)
+            case += len(re.findall(r"(?:^|[\s;(])case\s", seg))
+            m = re.search(r"(?:^|\s)esac(?=[\s;)<>|&]|$)", seg)
+            case -= bool(m)
+            if case:
+                continue
+            out.append(("case", nums))
+            nums, rest = [], seg[m.end():]
+        go = Ahead()
+        for _ in range(12):
+            go(0)
+            if m := _CASE.match(rest):
+                nums = [num]
+                case = len(re.findall(r"(?:^|[\s;(])case\s", rest))
+                e = re.search(r"(?:^|\s)esac(?=[\s;)<>|&]|$)", rest)
+                case -= bool(e)
+                if case:
+                    rest = ""
+                    break
+                out.append(("case", nums))
+                nums, rest = [], rest[e.end():]
+                continue
+            if m := _LOOP.match(rest):
+                out.append(("for", m.group(1)))
+                rest = ""
+                break
+            if m := _WORD.match(rest):
+                w = m.group(1)
+                out.append((w, None))
+                rest = rest[m.end():]
+                if w in ("fi", "done", "}", "esac"):     # behind it only `> file` or a bracket
+                    out += [(")", None)] * rd.brackets(rest)[1]
+                    rest = ""
+                    break
+                continue
+            if m := _FUNC.match(rest):
+                out.append(("func", m.group(1) or m.group(2)))
+                rest = rest[m.end():]
+                continue
+            if re.match(r"\s*\((?!\()", rest):
+                out.append(("(", None))
+                rest = rest.lstrip()[1:]
+                continue
+            break
+        if case:
+            continue
+        opened, closed = rd.brackets(rest)
+        text = rest.strip()
+        if text.strip(") ;"):
+            out.append(("cmd", (num, text)))
+            out += [("sub", None)] * opened
+        out += [(")", None)] * closed
+        if sign not in ("|", ""):
+            out.append(("op", sign))
+    if case or nums:
+        out.append(("case", nums))
+    return out
+
+
+class _Lost(Exception):
+    """The line is not built the way this module reads"""
+
+
+class _Tree:
+    """list = [and-or, ...]; and-or = [(sign before it, pipe), ...]; pipe = (turned over by `!`, [node, ...]); node = (kind, ...)"""
+
+    def __init__(self, tokens):
+        self.t, self.i = tokens, 0
+        self.root = self.list()
+        if self.i < len(self.t):
+            raise _Lost
+
+    def see(self):
+        return self.t[self.i][0] if self.i < len(self.t) else ""
+
+    def take(self, want=None):
+        if self.i >= len(self.t) or want and self.t[self.i][0] != want:
+            raise _Lost
+        self.i += 1
+        return self.t[self.i - 1]
+
+    def list(self):
+        out = []
+        while self.i < len(self.t) and self.see() not in _STOP:
+            if self.see() == "op":
+                if self.take()[1] in ("&&", "||"):
+                    raise _Lost
+                continue
+            one = [("", self.pipe())]
+            while self.see() == "op" and self.t[self.i][1] in ("&&", "||"):
+                sign = self.take()[1]
+                while self.see() == "op":                # `a &&` and a new line
+                    if self.take()[1] != ";":
+                        raise _Lost
+                one.append((sign, self.pipe()))
+            out.append(one)
+        return out
+
+    def pipe(self):
+        turned, nodes = False, []
+        while self.see() in ("!", "time", "coproc"):
+            turned ^= self.take()[0] == "!"
+        nodes.append(self.node())
+        while self.see() == "|":
+            self.take()
+            nodes.append(self.node())
+        return turned, nodes
+
+    def node(self):
+        kind, value = self.take()
+        if kind == "cmd":
+            inner = []
+            while self.see() == "sub":
+                self.take()
+                inner.append(self.list())
+                if self.see() == ")":
+                    self.take()
+            return "cmd", value, inner
+        if kind == "case":
+            return "case", value
+        if kind in ("(", "{"):
+            body = self.list()
+            self.take(")" if kind == "(" else "}")
+            return "group", body, kind
+        if kind == "func":
+            return "func", value, self.node()
+        if kind == "for":
+            while self.see() == "op":
+                self.take()
+            self.take("do")
+            body = self.list()
+            self.take("done")
+            return "for", value, body
+        if kind in ("while", "until"):
+            cond = self.list()
+            self.take("do")
+            body = self.list()
+            self.take("done")
+            return "while", cond, body
+        if kind == "if":
+            arms = [(self.list(), self._then())]
+            other = None
+            while self.see() == "elif":
+                self.take()
+                arms.append((self.list(), self._then()))
+            if self.see() == "else":
+                self.take()
+                other = self.list()
+            self.take("fi")
+            return "if", arms, other
+        raise _Lost
+
+    def _then(self):
+        self.take("then")
+        return self.list()
+
+
+def _both(a, b):
+    return "never" if "never" in (a, b) else "sure" if a == b == "sure" else "maybe"
+
+
+class _Run:
+    def __init__(self, parts, out, status, strict=False):
+        self.said, self.known, self.strict = out or "", status in ("ran", "failed", "inner"), strict
+        self.v = ["maybe"] * len(parts)
+        found = _NO_MATCH.findall(self.said[:200000]) if "no match" in self.said else []
+        self.unmatched = {x[1].strip() for x in found}   # the shell did not start a command with such a word in it
+        self.over = False
+        self.cut = any(not x[0] for x in found)          # bash with failglob also leaves the rest of the line
+        self.loop = 0                                    # inside a loop one error is of one turn of it
+        self.count = {}
+        self.calls = set()
+        tokens = _tokens(parts)
+        for k, x in tokens:
+            if k == "cmd":
+                p = self._prog(x[1])[0]
+                self.count[p] = self.count.get(p, 0) + 1
+                self.calls.add(p)
+        self.whole = "pipefail" in " ".join(x for x, _ in parts) and not any(re.search(r"\+o\s+pipefail", x) for x, _ in parts)
+        want = {"ran": frozenset((T,)), "failed": frozenset((F,)) if re.match(r"\s*(?:Error: )?Exit code \d", self.said) and "timed out" not in self.said[:200] else BOTH}.get(status, BOTH)
+        self.ran = status == "ran"
+        self.strict = strict or bool(re.search(r"(?:^|[\s;&(])set\s+-[a-zA-Z]*e", " ".join(x for x, _ in parts)))
+        self.list(_Tree(tokens).root, "sure", want, top=True)
+
+    # ---------------------------------------------------------------- what one command can have answered
+    @staticmethod
+    def _prog(text):
+        text = re.sub(r"\$\([^()]*\)", "_", text).rstrip()
+        while text.endswith(")") and text.count(")") > text.count("("):
+            text = text[:-1].rstrip()
+        words = _words(_without_reads(_without_writes(text)))
+        while words and words[-1] in (")", "}"):
+            words = words[:-1]
+        name, args, _ = rd._program(words) if words else ("", [], False)
+        return name, args
+
+    def _errors_of(self, prog):
+        return re.findall(r"(?mi)^(?:.*[\s/:])?(?:%s)(?:\.exe)?(?::\d+)?\s?: \S.*$" % _SPELLED.get(prog, re.escape(prog)), self.said[:200000])
+
+    def can(self, node):
+        """The answers this node can have given by itself"""
+        kind = node[0]
+        if kind == "cmd" and self._no_match(node[1][1]):
+            return frozenset((F,))
+        if kind == "cmd" and ">" in node[1][1] and ": " in self.said and any(re.search(r"(?m): %s: (?:No such file|Is a directory|Permission denied|not a directory)" % re.escape(w), self.said[:200000]) for w in _redirs(node[1][1]) if "$" not in w):
+            return frozenset((F,))                       # `echo x > missing/a`: the shell could not open it, and started nothing
+        if kind == "cmd":
+            text = node[1][1]
+            prog, args = self._prog(text)
+            if prog == "" or prog in _ALWAYS:
+                return BOTH if "$(" in text and prog == "" else frozenset((T,))
+            if prog == "false":
+                return frozenset((F,))
+            if prog in _LOUD and self.known and not _QUIET.search(text) and not any(re.fullmatch(r"-[a-zA-Z]*[ni][a-zA-Z]*|--no-clobber|--interactive\S*|--update=none\S*", a) for a in args):
+                said = self._errors_of(prog)
+                if not said and _CMD_SAYS_NO.search(self.said[:200000]):
+                    return BOTH
+                if not said:
+                    return frozenset((T,))
+                if prog not in _NAMES_IT or self.loop:   # tar, unzip name what lies in the archive
+                    return BOTH
+                if prog in ("cp", "mv") and not any(a.startswith(("-t", "--target")) for a in args):      # the error is of what it takes, not of where to
+                    args = [a for a in args if not a.startswith("-")][:-1]
+                    said = [re.sub(r"['\"]? to .*", "", x) for x in said]
+                names = [os.path.basename(a.rstrip("/")) or a for a in args if not a.startswith("-") and not re.search(r"[*?$`{]", a)]
+                if self.count.get(prog) == 1 or any(n in x for n in names for x in said):      # the error is about this one
+                    return frozenset((F,)) if self.count.get(prog) == 1 or len(names) == len([a for a in args if not a.startswith("-")]) else BOTH
+                return frozenset((T,)) if len(names) == len([a for a in args if not a.startswith("-")]) else BOTH
+            return BOTH
+        if kind == "group":
+            return self.can_list(node[1])
+        return BOTH
+
+    def _no_match(self, text):
+        return bool(self.unmatched) and not self.unmatched.isdisjoint(x.strip("'\"") for x in re.split(r"[\s;()]+", text))
+
+    def can_pipe(self, pipe):
+        got = self.can(pipe[1][-1])
+        if self.whole and len(pipe[1]) > 1:              # `set -o pipefail`: it fails when any of them does
+            all_ = [self.can(n) for n in pipe[1]]
+            got = frozenset((F,)) if {F} in all_ else frozenset((T,)) if all(x == {T} for x in all_) else BOTH
+        return frozenset(not x for x in got) if pipe[0] else got
+
+    def can_list(self, items):
+        if not items:
+            return frozenset((T,))
+        return frozenset(p[-1][1] for p in self.ways(items[-1], BOTH)) or BOTH
+
+    def _end(self, pipe):
+        """`exit 1` -> its code; None for every other pipe"""
+        if len(pipe[1]) == 1 and pipe[1][0][0] == "cmd":
+            prog, args = self._prog(pipe[1][0][1][1])
+            if prog in _ENDS:
+                return prog, (args or [""])[0]
+        return None
+
+    def ways(self, one, want, top=False):
+        """Every way an and-or list can have gone: [((ran, answer of the list so far), ...)]. Cut to those that end as wanted."""
+        paths = [((), None, False)]
+        for sign, pipe in one:
+            can, end, nxt = self.can_pipe(pipe), self._end(pipe), []
+            for steps, cur, over in paths:
+                if over or sign == "&&" and not cur or sign == "||" and cur:
+                    nxt.append((steps + ((False, cur),), cur, over))
+                elif end:
+                    code = end[1]
+                    bad = code not in ("", "0")
+                    if top and self.ran and end[0] == "exit" and bad:
+                        continue                         # the line ended with 0: this exit was not reached
+                    nxt.append((steps + ((True, not bad),), not bad, True))
+                else:
+                    nxt += [(steps + ((True, x),), x, False) for x in can]
+            paths = nxt[:4096]
+            if len(nxt) > 4096:
+                raise _Lost
+        got = [p[0] for p in paths if p[1] in want or p[2]]
+        return got or [p[0] for p in paths] or [tuple((True, T) for _ in one)]
+
+    # ---------------------------------------------------------------- what ran
+    def list(self, items, ctx, want, top=False):
+        for n, one in enumerate(items):
+            last = n == len(items) - 1
+            w = want if last else frozenset((T,)) if self.strict and self.ran and top else BOTH
+            paths = self.ways(one, w, top)
+            ended = False
+            for i, (_, pipe) in enumerate(one):
+                here = [p[i] for p in paths]
+                how = "sure" if all(r for r, _ in here) else "maybe" if any(r for r, _ in here) else "never"
+                if self._end(pipe) and how != "never":
+                    ended = how if ended != "sure" else ended
+                self.pipe(pipe, _both(ctx, how), frozenset(a for r, a in here if r) or BOTH)
+            if ended:
+                ctx = _both(ctx, "never" if ended == "sure" else "maybe")
+            elif self.strict and not self.ran and not last:      # `set -e`: the first command that fails ends it
+                ends = {p[-1][1] for p in paths}
+                ctx = ctx if ends == {T} else _both(ctx, "never" if ends == {F} and len(one) == 1 else "maybe")
+
+    def pipe(self, pipe, ctx, want):
+        turned, nodes = pipe
+        for n in nodes[:-1]:
+            self.node(n, ctx, BOTH)
+        self.node(nodes[-1], ctx, frozenset(not x for x in want) if turned else want)
+
+    def _turns(self, body, ctx):
+        self.loop += 1
+        self.list(body, ctx, BOTH)
+        self.loop -= 1
+
+    def node(self, node, ctx, want):
+        kind = node[0]
+        if kind == "cmd":                                # a copy that ran and failed put nothing there: sure only when it surely worked
+            prog, args = self._prog(node[1][1])
+            several = len([a for a in args if not a.startswith("-")]) > 2      # `mv a missing dir/`: the error names the one that stayed (deletedfind._not_done)
+            if ctx == "sure" and prog in _WORKS and F in self.can(node) & want and self.known and not (several and self._errors_of(prog)):
+                ctx = "maybe" if T in self.can(node) & want else "never"
+            if self._no_match(node[1][1]):
+                self.v[node[1][0]] = "never"
+                self.over |= self.cut
+                return
+            if self.over:
+                ctx = _both(ctx, "maybe")
+            self.v[node[1][0]] = ctx
+            for x in node[2]:
+                self.list(x, ctx, BOTH)
+        elif kind == "group":
+            self.list(node[1], ctx, want)
+        elif kind == "case":
+            for n in node[1]:
+                self.v[n] = _both(ctx, "maybe")
+        elif kind == "func":
+            self.node(node[2], _both(ctx, "maybe" if node[1] in self.calls else "never"), BOTH)
+        elif kind == "for":                              # over names that stand there it runs; over what a variable or a program gives, who knows
+            words = node[1]
+            if words and self._no_match(words):
+                self.over |= self.cut
+                self._turns(node[2], "never")
+                return
+            sure = words is not None and words.strip() and not re.search(r"[$`]", words)
+            self._turns(node[2], ctx if sure else _both(ctx, "maybe"))
+        elif kind == "while":
+            self.list(node[1], ctx, BOTH)
+            self._turns(node[2], _both(ctx, "maybe"))
+        elif kind == "if":
+            for cond, body in node[1]:
+                self.list(cond, ctx, BOTH)
+                can = self.can_list(cond)
+                self.list(body, ctx if can == {T} else _both(ctx, "never" if can == {F} else "maybe"), BOTH)
+                ctx = _both(ctx, "never") if can == {T} else ctx if can == {F} else _both(ctx, "maybe")
+            if node[2] is not None:
+                self.list(node[2], ctx, BOTH)
+
+
+_BUILT = re.compile(r"&&|\|\||[()]|(?:^|[\s;&|])(?:if|for|while|until|case|function|exit|return|set)\s|\{")
+
+
+def verdicts(text, out="", status="ran", strict=False):
+    """-> ["sure" | "maybe" | "never", ...], one for each part of the text (auditjudge._segments_ops). status: ran | failed | unknown | inner (a text given to another
+    shell, or inside $( ): how it ended is not written down, what its programs said is). strict: `bash -e`"""
+    parts = _segments_ops(text)
+    if len(parts) < 2 and status != "failed" and not _BUILT.search(text) and "no match" not in (out or ""):
+        return ["sure"] * len(parts)
+    try:
+        return _Run(parts, out, status, strict).v
+    except (_Lost, RecursionError):
+        first = next((i for i, (seg, sign) in enumerate(parts) if sign in ("&&", "||") or re.match(r"\s*[({!]*\s*(?:if|for|while|until|case)\s", seg)), len(parts))
+        return ["sure" if i <= first and not re.match(r"\s*(?:if|for|while|until|case)\s", s) else "maybe" for i, (s, _) in enumerate(parts)]
+
+
+def of(place, out, status, memo):
+    """The answer for one program (reviewdeeds.Cmd.place): of the text it stands in, and of every text around that"""
+    v = "sure"
+    while place is not None:
+        text, num, up = place
+        k = text, up is None
+        if k not in memo:
+            strict = up is not None and bool(re.search(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*e", _segments_ops(up[0])[up[1]][0]))
+            memo[k] = verdicts(text, out, status if up is None or status not in ("ran", "failed") else "inner", strict)
+        got = memo[k]
+        v = _both(v, got[num] if num < len(got) else "maybe")
+        if up is not None and re.match(r"[\s({!]*trap\s", _segments_ops(up[0])[up[1]][0]):
+            v = _both(v, "maybe")
+        place = up
+    return v
+'''
+
+SOURCE['deus_witness_review/deletedrule.py'] = r'''"""Which of the files the history knows did a `find ... -delete` take? (`deus-witness deleted`)
+
+The expression of find is read as find reads it: what stands beside each other is "and", `-o` is "or" and binds less, `!` turns over, and `-delete`, `-exec rm` and `-print`
+are done only where the expression comes to them. So `-name A -o -name B -delete` deletes B alone. What only the disk of that moment knew (a date, a size, whether a file
+was empty) is None: neither yes nor no. Stdlib only."""
+from __future__ import annotations
+
+import posixpath
+import re
+
+from .wildcard import fits
+
+_ONE = {"-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-regex", "-iregex", "-type", "-maxdepth", "-mindepth", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin", "-size", "-user",
+        "-group", "-perm", "-links", "-samefile", "-inum", "-fstype", "-printf", "-fprint", "-uid", "-gid", "-lname", "-ilname", "-used", "-since", "-xtype", "-flags"}
+_RUN = {"-exec", "-execdir", "-ok", "-okdir"}
+_TRUE = {"-true", "-depth", "-d", "-mount", "-xdev", "-x", "-noleaf", "-follow", "-ls", "-daystart", "-ignore_readdir_race"}
+_TAKES = {"rm", "unlink", "shred", "rmdir", "rimraf", "mv", "trash", "trash-put", "srm", "grm"}
+_OR, _CLOSE, _END = ("-o", "-or", ","), (")", "\\)"), (";", "\\;", "+")
+
+
+def either(a, b):
+    return True if a is True or b is True else None if a is None or b is None else False
+
+
+class _Rule:
+    def __init__(self, words, printed):
+        self.w, self.printed = list(words), printed
+        self.own = printed and not {"-print", "-print0"} & set(words)      # `find X | xargs rm`: with no action of its own it prints what is true
+
+    def ask(self, root, rel, kind):
+        """-> (is it true of this path, did the command take it): True, False or None"""
+        self.i, self.kind, self.cut = 0, kind, False
+        self.path, self.name = (root.rstrip("/") + "/" + rel if rel else root), posixpath.basename(rel or root.rstrip("/"))
+        depth = len(rel.split("/")) if rel else 0
+        for flag, least in (("-maxdepth", False), ("-mindepth", True)):
+            if flag in self.w[:-1]:
+                n = self.w[self.w.index(flag) + 1]
+                if n.isdigit() and (depth < int(n) if least else depth > int(n)):
+                    return False, False
+        true, took = self._or()
+        return true, true if self.own else took
+
+    def _or(self):
+        v, a = self._and()
+        for _ in range(len(self.w)):
+            if self.i >= len(self.w) or self.w[self.i] not in _OR:
+                break
+            comma = self.w[self.i] == ","
+            self.i += 1
+            cut = self.cut
+            v2, a2 = self._and()
+            if not comma and v is True:                  # the first half was true: the second is not asked
+                a2, self.cut = False, cut
+            elif not comma and v is None:
+                a2, self.cut = None if a2 is not False else False, cut if self.cut == cut else None
+            v, a = v2 if comma else either(v, v2), either(a, a2)
+        return v, a
+
+    def _and(self):
+        v, a = True, False
+        for _ in range(len(self.w)):
+            if self.i >= len(self.w) or self.w[self.i] in _OR or self.w[self.i] in _CLOSE:
+                break
+            if self.w[self.i] in ("-a", "-and"):
+                self.i += 1
+                continue
+            cut = self.cut
+            v2, a2 = self._one()
+            if v is False:                               # not asked any more
+                a2, self.cut = False, cut
+            elif v is None:
+                a2, self.cut = None if a2 is not False else False, cut if self.cut == cut else None
+            a = either(a, a2)
+            v = False if v is False or v2 is False else None if v is None or v2 is None else True
+        return v, a
+
+    def _one(self):
+        w = self.w[self.i]
+        self.i += 1
+        if w in ("!", "\\!", "-not"):
+            v, a = self._one() if self.i < len(self.w) else (None, False)
+            return None if v is None else not v, a
+        if w in ("(", "\\("):
+            got = self._or()
+            self.i += 1
+            return got
+        if w in _RUN:
+            prog = posixpath.basename(self.w[self.i]) if self.i < len(self.w) else ""
+            self.i = next((n + 1 for n in range(self.i, len(self.w)) if self.w[n] in _END), len(self.w))
+            return (True, True) if prog in _TAKES else (None, False)
+        if w == "-delete":
+            return True, self.kind == "f"                # a folder only when it is empty
+        if w in ("-print", "-print0"):
+            return True, self.printed
+        if w == "-prune":
+            self.cut = True
+            return True, False
+        if w in _TRUE:
+            return True, False
+        if w == "-false":
+            return False, False
+        arg = self.w[self.i] if self.i < len(self.w) else ""
+        if w in _ONE or re.match(r"-[acmB]?newer", w):
+            self.i += 1
+        if w in ("-maxdepth", "-mindepth", "-printf", "-fprint"):
+            return True, False
+        if "$" in arg or "`" in arg:
+            return None, False
+        if w in ("-name", "-iname"):
+            return (fits(self.name, arg) if w == "-name" else fits(self.name.lower(), arg.lower())), False
+        if w in ("-path", "-wholename", "-ipath", "-iwholename"):
+            return (fits(self.path, arg) if w[1] != "i" else fits(self.path.lower(), arg.lower())), False
+        if w == "-type":
+            return (self.kind == arg if arg in ("f", "d") else False if re.fullmatch(r"[bcpsD]", arg) else None), False
+        if w == "-empty" and self.kind == "d":
+            return False, False                          # a file the history knows lies in it
+        return None, False
+
+
+def takes(root, words, printed, whole, rel):
+    """root: as it stands in the line; words: the expression; printed: its output is handed to a program that deletes; whole: that program takes folders with all that
+    is in them. rel: the file, from the root. -> True, False, None"""
+    rule, parts, got = _Rule(words, printed), rel.split("/"), False
+    if not printed:
+        i = next((n for n, w in enumerate(words) if w in _RUN), None)
+        whole = i is not None and (words[i + 1:i + 2] == ("mv",) or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive", w) for w in words[i + 2:]))
+    for n in range(len(parts)):                          # the folders above it: -prune leaves out what lies in them, `rm -r` takes it all
+        took = rule.ask(root, "/".join(parts[:n]), "d")[1]
+        if rule.cut is True:
+            return got
+        got = either(got, took if whole else False)
+        if rule.cut is None:
+            return either(got, None)
+    return either(got, rule.ask(root, rel, "f")[1])
+'''
+
 SOURCE['deus_witness_review/deletedtext.py'] = r'''"""The text of a file as Claude Code's history still holds it, and putting it back into a NEW folder (`deus-witness deleted --restore`).
 
 Where a text comes from:
@@ -3617,14 +4988,15 @@ import stat
 import unicodedata
 
 from . import review as rv, reviewdeeds as rd
-from .auditjudge import _redirs, git_sub
+from .auditjudge import _segments_ops, _redirs, git_sub
+from . import restorewin, reviewwin as rw
 from .deletedfind import _ACTS, SHELL, _open_plain, _quoted, listed
-from .wildcard import fits, in_quotes, only_brackets
+from .deletedwin import fits
+from .wildcard import in_quotes, only_brackets
 
 MAX_COPY = 8 * 1024 * 1024                               # a bigger copy is not read into memory: it is known by its place and written piece by piece
 PIECE = 1024 * 1024
 _BACKUP = re.compile(r"^([0-9a-f]{16})@v(\d{1,6})$")
-_MAYBE_RUN = re.compile(r"\|\||(?:^|[\s;&|(])(?:if|while|until|for|case|function)\s|\w\(\)")
 _TARGET = re.compile(r"(?:>|\btee(?:\s+-\w+)*)\s*(?:'([^'\n]{1,1000})'|\"([^\"\n]{1,1000})\"|([^\s'\"<>;&|()]{1,1000}))")
 
 
@@ -3681,6 +5053,29 @@ _ONTO = {"cp", "mv", "ln", "install", "rsync", "scp", "ditto"}
 _NAMED_ONLY = {"tee", "touch", "truncate", "curl", "wget", "dd"} | set(_IN_PLACE)
 
 
+_HANDS = ("to", "into", "given")                         # it has this very file, or its folder, in its hands
+_READS = set("""pytest unittest py_compile compileall mypy pyright pyflakes flake8 pylint pycodestyle bandit semgrep tsc jest vitest mocha ava tap playwright cypress shellcheck hadolint yamllint markdownlint
+htmlhint stylelint eslint coverage tox nox nosetests lint typecheck test check verify serve http.server json.tool preview less view look open xdg-open start code subl mate firefox chrome qlmanage""".split())
+_CHANGES_ALL = {"--fix", "--write", "-w", "-i", "--in-place", "--fix-only", "--unsafe-fixes", "--update-snapshot", "-u"}
+
+
+def _only_reads(prog, args):
+    """A program known only to look at the files it is given: a test, a linter that was not told to mend, a viewer; also behind `python3 -m`, npx, `uv run`, `npm run`"""
+    p = prog.lower()
+    if _CHANGES_ALL & set(args):
+        return False
+    if p in ("node", "deno") and "--check" in args or p in rd.SHELLS and any(re.fullmatch(r"-\w*n\w*", x) for x in args[:2]):
+        return True
+    first = [x for x in args if not x.startswith("-")][:2]
+    if p in ("ruff", "biome", "go", "cargo", "deno", "dotnet", "swift", "gradle"):
+        return first[:1] in (["check"], ["lint"], ["vet"], ["test"], ["build"], ["run"], ["clippy"])
+    if p in ("prettier", "black", "isort", "gofmt", "clang-format"):
+        return bool({"--check", "--diff", "-l", "--list-different", "-d"} & set(args))
+    if p in _READS or p in _LOOKS:
+        return True
+    return p in ("python", "python3", "npx", "uv", "uvx", "npm", "pnpm", "yarn", "bun", "bunx", "poetry", "pipx", "hatch", "rye") and any(x in _READS for x in first)
+
+
 _BY_PATTERN = re.compile(r"(?:\b(?:g?sed|perl|cp|mv|rsync|prettier|black|ruff|tar|patch)\b|>)[^\n]*[*$]|\{\}|\bgit\b[^\n]*\b(?:checkout|restore|reset|stash|pull|merge|rebase|switch|apply)\b|"
                          r"\b(?:prettier|black|ruff|gofmt|patch)\b")
 
@@ -3692,14 +5087,47 @@ _WRITES_IN = re.compile(r"""open\([^\n]*['"][rb]*[wax+]|\.write|write_text|write
 _QUOTED = re.compile(r"'([\w./~@+ -]{1,300}\.\w{1,10})'|\"([\w./~@+ -]{1,300}\.\w{1,10})\"")
 
 
+def _into(k):
+    """The files a program of the line writes into, with the variables of the line put in"""
+    return k.into if k.into is not None else _redirs(k.seg) if ">" in k.seg else []
+
+
+_FOLDERS = re.compile(r"(?i)\b(?:rsync|ditto|robocopy)\b|^(?:(?!\bgit\b)[^\n])*\bgit\b[^\n]*\b(?:checkout|restore|reset|stash)\b", re.M)      # writes into a folder without naming the files
+_ANY = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)?|\$\w+|\$.?|`[^`]*`?|\{\}|[*?]+|\[[^\[\]/]*\]")
+_PUTS = re.compile(r"(?i)>|\b(?:tee|cp|mv|install|ln|dd|rsync|ditto|truncate|curl|wget|g?sed|perl|ruby|[gm]?awk|sort|set-content|add-content|out-file|copy|copy-item|move-item|tee-object|sc|ac)\b")
+
+
+def _aimed(text):
+    """What a text with a heredoc may write into, by its look: the index of the names, checked word by word afterwards"""
+    out = [next(g for g in m.groups() if g) for m in _TARGET.finditer(text)]
+    return out + [w for ln in text.split("\n") if "<<" in ln and ">" in ln and len(ln) < 4000 and re.search(r"[\\'\"]", ln) for w in _redirs(ln)]
+
+
+_GLUED = re.compile(r"\w['\"](?:['\"]\w|\.\w)|['\"][^'\"\n]{0,200}['\"]['\"\\]|\\[^\w\s'\"\\]|\\ |\\['\"]|\w['\"]\s['\"]\w")
+_SIGNS = dict.fromkeys(map(ord, "\\'\""))
+
+
+_BIT = re.compile(r"\w+")
+
+
+def _longest(rx, s):
+    return max(rx.findall(s) or [""], key=len)
+
+
+def _flat(s):
+    """Without the signs a shell spells a name with"""
+    return s.translate(_SIGNS)
+
+
 class Changes:
     """Which command, after a text was known and before the file went, could have changed it? A program that is known only to look is not blamed; one that writes to what its
     line names is judged by those names; any other program (a build, a formatter, a script, a test) may have written anywhere in its project."""
 
     def __init__(self, ix):
-        self.ix, self.memo = ix, {}
+        self.ix, self.memo, self.new = ix, {}, {}
         self.calls = [c for c in ix.calls if c.tool in SHELL and c.text or c.inp is not None]
-        self.root = None
+        self.vague, self.shapes, self.hands, self.whole_folders = None, {}, {}, set()
+        self.root, self.spelled, self.glued = None, {}, []      # glued: (number of the call, its text without quotes), where a word is put together of quoted parts
         self.times, self.wild = [c.ts for c in self.calls], [None] * len(self.calls)
 
     def _path(self, w, k):
@@ -3724,7 +5152,7 @@ class Changes:
                         got[i] = (*e[:3], "name", *e[4:])
                     elif plain:
                         got[i] = (*e[:3], "plain", *e[4:])
-            self.memo[c.id] = got
+            self.memo[c.id] = [e for e in got if e[0] >= len(cmds) or self.ix.how(c, cmds[e[0]]) != "never"]
         return self.memo[c.id]
 
     def _read(self, c):
@@ -3736,37 +5164,49 @@ class Changes:
         cmds = self.ix.cmds(c)
         if not cmds and c.text.strip():
             out.append((0, "any", root, ()))
+            if _PUTS.search(c.text):
+                out.append((0, "unknown", root, None))
         for n, k in enumerate(cmds):
             here = k.cwd if k.cwd and "\0" not in k.cwd else None
-            for w in _redirs(k.seg) if ">" in k.seg else ():
-                w = w.strip("'\"")
+            for w in _into(k):
                 if not w or w.startswith("&") or w == "/dev/null":
                     continue
-                out.append((n, "unknown", root, None) if "$" in w or "`" in w else (n, "to", self._path(w, k) or root, None))
+                out.append((n, "unknown", root, (w, k.cwd)) if "$" in w or "`" in w else (n, "to", self._path(w, k) or root, None))
             p, a = k.prog, [x for x in k.args if x]
             code = rd.inline_code(k) or "" if p in rd.INTERP else ""
             if code and _WRITES_IN.search(code):         # code given on the line itself that writes: the files it names are named
                 out += [(n, "to", self._path(w, k) or root, None) for w in dict.fromkeys(x for m in _QUOTED.finditer(code) for x in m.groups() if x)]
             wide = (n, "any", root if here is None or rd._under(here, root) else rv.git_root(here), tuple(self._path(x, k) for x in a[:80] if "/" in x and "$" not in x and len(x) < 1000))
-            if p in _IN_PLACE and (p not in ("ruby", "perl", "awk", "gawk") or not any(re.search(r"\.(rb|pl|awk)$", x) for x in a)):
+            if p.lower() in ("add-content", "ac", "set-content", "sc", "out-file", "clear-content", "tee-object"):      # PowerShell: the first word that belongs to no flag
+                to = [x for i, x in enumerate(a) if not x.startswith("-") and (not i or a[i - 1].lower() not in ("-value", "-encoding", "-inputobject", "-width", "-variable"))]
+                out += [(n, "unknown", root, (x, k.cwd)) if "$" in x else (n, "to", self._path(x, k) or root, None) for x in to[:1]]
+            elif p in _IN_PLACE and (p not in ("ruby", "perl", "awk", "gawk") or not any(re.search(r"\.(rb|pl|awk)$", x) for x in a)):
                 if any(re.fullmatch(_IN_PLACE[p], x) for x in a):
                     names = [x for x in a if not x.startswith("-")]
-                    out += [(n, "unknown", root, None) if re.search(r"[$`]|\{\}", x) else (n, "to", self._path(x, k) or root, None) for x in names]
-                    if len(names) < 2:                   # `xargs sed -i s/a/b/`: the files come from elsewhere
+                    if names and p != "sort" and not any(re.match(r"-\w*[ef]$|--expression|--file", x) for x in a):
+                        out += [(n, "to", self._path(names[0], k) or root, None)] * ("$" not in names[0])      # `s/a/$B/` is no file; a name in its place would be
+                        names = names[1:]
+                    out += [(n, "unknown", root, (x, k.cwd)) if re.search(r"[$`]|\{\}", x) else (n, "to", self._path(x, k) or root, None) for x in names]
+                    if not names:                        # `xargs sed -i s/a/b/`: the files come from elsewhere
                         out.append((n, "unknown", root, None))
-                elif p in ("perl", "ruby") and rd.inline_code(k):
-                    out.append(wide)
+                elif p in ("perl", "ruby"):
+                    out += [wide] * bool(rd.inline_code(k)) + self._given(n, k, a, root)
             elif p in _NAMED_ONLY:
                 if p not in ("touch", "dd") or p == "dd":
-                    out += [(n, "unknown", root, None) if "$" in x else (n, "to", self._path(x.split("=", 1)[-1] if p == "dd" else x, k) or root, None) for x in a if not x.startswith("-") and "://" not in x]
+                    aim = [x[3:] for x in a if x.startswith("of=")] if p == "dd" else [y for x, y in zip(a, a[1:]) if x in ("-o", "-O", "--output", "--output-document")] if p in ("curl", "wget") else a
+                    out += [(n, "to", self._path(x.split("=", 1)[-1] if p == "dd" else x, k) or root, None) for x in a if not x.startswith("-") and "://" not in x and "$" not in x]
+                    out += [(n, "unknown", root, (x, k.cwd)) for x in aim if "$" in x and not x.startswith("-")]
                     if p in ("curl", "wget") and any(re.fullmatch(r"-[a-zA-Z]*O|--remote-name", x) for x in a) or p == "wget" and "-O" not in a:
                         out += [(n, "to", self._path(x.rsplit("/", 1)[-1].split("?")[0] or "index.html", k) or root, None) for x in a if "://" in x]
             elif p in _ONTO:
                 pos = [x for x in a if not x.startswith("-")]
                 if len(pos) > 1 and not re.match(r"[\w.@-]+:", pos[-1]):
                     names = None if any(re.search(r"[*?$`]|/\.?$|^\.$", x) for x in pos[:-1]) or p in ("rsync", "ditto") else tuple(os.path.basename(x) for x in pos[:-1])
-                    out.append((n, "unknown", root, None) if "$" in pos[-1] or "{}" in pos[-1] else
-                               (n, "unknown", self._path(pos[-1], k) or root, None) if any(re.search(r"[*?$`]", x) for x in pos[:-1]) else (n, "into", self._path(pos[-1], k) or root, names))      # which files a pattern took is not said: beside none of them
+                    vague = [x for x in pos[:-1] if re.search(r"[*?$`]", x)]
+                    if "$" not in pos[-1] and vague:
+                        out += [(n, "unknown", self._path(pos[-1], k) or root, (pos[-1].rstrip("/") + "/" + os.path.basename(x.rstrip("/")), k.cwd)) for x in vague]
+                    out.append((n, "unknown", root, (pos[-1], k.cwd)) if "$" in pos[-1] or "{}" in pos[-1] else
+                               (n, "into", self._path(pos[-1], k) or root, tuple(os.path.basename(x) for x in pos[:-1] if x not in vague)) if vague else (n, "into", self._path(pos[-1], k) or root, names))      # which files a pattern took is not said: beside none of them
             elif p == "git":
                 sub, a_, at = git_sub(k.args)
                 if sub not in _GIT_LOOKS:
@@ -3781,21 +5221,132 @@ class Changes:
                 i = next(i for i, x in enumerate(a) if x in ("-exec", "-execdir", "-ok"))
                 q = os.path.basename(a[i + 1]) if i + 1 < len(a) else ""
                 if q not in _LOOKS and not (q in _IN_PLACE and not any(re.fullmatch(_IN_PLACE[q], x) for x in a[i + 2:])):
-                    out += [(n, "any", self._path(r, k) or root, ()) for r in rd._find_roots(a)]
+                    rules = tuple(a[j + 1] for j, x in enumerate(a[:i]) if x in ("-name", "-iname") and a[j - 1] not in ("!", "-not"))
+                    out += [(n, "rule" if rules else "any", self._path(r, k) or root, rules) for r in rd._find_roots(a)]
             elif p == "xargs":
                 r = rd._after_xargs(a)
                 q = os.path.basename(r[0]) if r else ""
                 if q and q not in _LOOKS and not (q in _IN_PLACE and not any(re.fullmatch(_IN_PLACE[q], x) for x in r[1:])):
                     out.append(wide)
+                    out += [(n, "rule", self._path(r_, u) or root, tuple(u.args[j + 1] for j, x in enumerate(u.args[:-1]) if x in ("-name", "-iname") and u.args[j - 1] not in ("!", "-not")))
+                            for u in k.up if u.prog == "find" and not _only_reads(q, r[1:]) for r_ in rd._find_roots(u.args)]
+                    before = len(out)
+                    if q in _IN_PLACE or q in _ONTO or q in _NAMED_ONLY:      # `ls src/*.py | xargs sed -i ...`: the files are named by what stands before it
+                        for u in k.up:
+                            if u.prog == "find":
+                                rules = tuple(u.args[j + 1] for j, x in enumerate(u.args[:-1]) if x in ("-name", "-iname") and u.args[j - 1] not in ("!", "-not"))
+                                out += [(n, "rule", self._path(r, u) or root, rules) for r in rd._find_roots(u.args)] if rules else []
+                            elif u.prog in ("ls", "echo", "printf"):
+                                out += [(n, "to", self._path(x, u) or root, None) for x in u.args if not x.startswith("-") and "$" not in x and re.search(r"[./*]", x)]
+                        if len(out) == before:           # the names came from a list this reader does not see
+                            to = r[-1] if q in _ONTO and len(r) > 1 and "{}" not in r[-1] else None
+                            out.append((n, "unknown", root, (to.rstrip("/") + "/$x", k.cwd) if to else None))
             elif p in ("sh", "bash", "zsh", "dash", "eval") and any(re.fullmatch(r"-[a-z]*c", x) for x in a[:3]):
                 pass                                     # what it was given to run is in the list by itself
             elif p in _FORMATS or p in ("eslint", "ruff", "stylelint") and "--fix" in a:
                 out.append(wide)
                 out += [(n, "to", self._path(x, k) or root, None) for x in a if not x.startswith("-") and re.search(r"\.\w+$", x) and "$" not in x]
+                out += self._given(n, k, a, root)
+            elif rw.ON[0] and re.match(r"(?i)(?:get|test|select|measure|sort|where|format|compare|resolve|split|join|convertto|convertfrom|write|true)\b", p):
+                pass                                     # PowerShell: only looks
             elif p not in _LOOKS and p != "find" and not re.fullmatch(r"[\w.-]+\(\)|[{}()]|function|done|fi|esac|in|case|for|while|if|then|do|else", p):
                 if a[:1] not in (["--version"], ["-V"], ["--help"], ["-h"]):
-                    out.append(wide)
+                    out += [wide] + self._given(n, k, a, root)
         return out
+
+    def perhaps_after(self, path, since, sess):
+        """The last command after that moment (time, number of the program) that wrote into a file it does not name, and that can have been this one -> as one()"""
+        for i in reversed(self._unseen()):
+            c = self.calls[i]
+            if c.ts < since[0]:
+                break
+            if c.sess != sess:
+                continue
+            near = os.path.dirname(path) == self.ix.norm(rd.norm_path(c.cwd or "")) or _flat(os.path.basename(path)) in _flat(c.text)      # `"$f"` alone says nothing: a file beside it, or one the line names
+            n = next((e[0] for e in self._effects(c) if near and (c.ts, e[0]) > since and self._can_be(e, path)), None)
+            if n is not None and self.ix.answer(c)["status"] in ("ran", "failed"):
+                return c, n, False, True
+        return None
+
+    def _given(self, n, k, a, root):
+        """[(n, "given", root, paths)]: a script or a program that was given files by name, `python3 fix.py docs/a.md`: what it does with them the line does not say, only what
+        is known to read alone is left out. The script itself is no such file"""
+        if _only_reads(k.prog, a):
+            return []
+        own = None
+        words, script = [], k.prog in rd.INTERP or k.prog in rd.SHELLS or k.prog in ("deno", "bun", "tsx", "ts-node", "source", ".")
+        for i, x in enumerate(a[:400]):
+            if script and (x == "-" or x in ("-c", "-e", "-m", "--eval", "-p", "-pe", "-ne")):
+                script = False                           # the code came in, or stands in the next word
+                if x != "-":
+                    words.append(None)
+                continue
+            if words and words[-1] is None:
+                words[-1] = ""
+                continue
+            if re.match(r"--?[\w-]+=|[A-Za-z_]\w*=", x):
+                x = x.split("=", 1)[1]
+            elif x.startswith("-"):
+                continue
+            elif script:
+                script, own = False, (os.path.dirname(x), os.path.splitext(x)[1])
+                continue
+            if own and "$" in k.top and (os.path.dirname(x), os.path.splitext(x)[1]) == own:      # `for f in a b; do node test/$f.mjs; done`: each of them is a script of its own
+                continue
+            words.append(x)
+        home = self.ix.home
+        got = {self._path(x, k) for x in words if x and len(x) < 1000 and not re.search(r"[$`\n]|://", x)} - {None, "/", home, root}
+        got = tuple(p for p in got if not rd._under(root or "/", p) and not rd._under(home, p))
+        return [(n, "given", root, got)] if got else []
+
+    def _can_be(self, e, path):
+        """A file whose name is in a variable: can it have been this one? By what is seen of the name: its folder, its ending"""
+        if e[1] != "unknown":
+            return False
+        if e[3] is None:
+            return rd._under(path, e[2] or "")
+        rx, far = self._shape(*e[3])
+        return bool(rx.match(path)) and (far or rd._under(path, e[2] or ""))
+
+    def _shape(self, w, cwd):
+        """-> (what the name can be, is its folder written from the top)"""
+        k = w, cwd
+        if k not in self.shapes:
+            home, at = self.ix.home, "" if "\0" in (cwd or "") else rd.norm_path(cwd or "")
+            w = rd.plain(rw.posix(w) if rw.ON[0] else w)
+            w = home + w[1:] if w.startswith("~/") else w
+            far = w.startswith("/")
+            bits = _ANY.split(re.sub(r"(?:^|(?<=/))\./", "", w))
+            rx = ".*".join(map(re.escape, bits))
+            if not far and bits[0]:                      # begins with letters: it stands in the folder of the line
+                rx = (re.escape(at.rstrip("/")) if at else ".*") + "/" + rx
+            self.shapes[k] = re.compile((r"(?:/private)?" if far else "") + rx + r"(?:/[^/]*)?\Z" * w.endswith("/") + r"\Z", re.S), far
+        return self.shapes[k]
+
+    def _unseen(self):
+        """The numbers of the calls that wrote into a file whose name they do not show"""
+        if self.vague is None:
+            self.vague = [i for i, c in enumerate(self.calls) if c.text and _PUTS.search(c.text) and re.search(r"[$`*]|\bxargs\b|\{\}", c.text) and any(e[1] == "unknown" for e in self._effects(c))]
+        return self.vague
+
+    @staticmethod
+    def _likely(e, c, path):
+        """It writes to a file whose name is in a variable, and the line gives this name to a variable, a function or a shell: `sh -c 'sort "$1" > "$2"' _ a.md b.md`"""
+        name = os.path.basename(path)
+        if e[1] == "rule":
+            return True
+        if e[1] != "unknown" or not c.text or name not in c.text and _flat(name) not in _flat(c.text[:20000]):
+            return False
+        rx = re.compile(r"(?<![\w.-])%s(?![\w-]|\.\w)" % re.escape(_flat(name)))
+        for seg, _ in _segments_ops(c.text[:20000]):
+            seg = _flat(seg)
+            if not rx.search(seg):
+                continue
+            words = rd._strip_head(seg).split(None, 1)
+            prog = os.path.basename(words[0]) if words else ""
+            if re.match(r"\s*(?:for|select)\s", seg) or "=" in prog and rx.search(rd._strip_head(seg)) or prog in ("sh", "bash", "zsh", "dash", "set", "xargs") or re.search(r"(?:^|[\s;(])%s\s*\(\s*\)|function\s+%s\b" % ((re.escape(prog),) * 2), c.text[:20000]):
+                return True
+        return False
 
     @staticmethod
     def _hits(e, path, home):
@@ -3809,6 +5360,10 @@ class Changes:
                 return False
             rel = path[len(at.rstrip("/")) + 1:]
             return names is None or rel.split("/")[0] in names
+        if kind == "given":
+            return any(n == path or rd._under(path, n) for n in names)
+        if kind == "rule":
+            return bool(at) and rd._under(path, at) and any(fits(os.path.basename(path), n) for n in names)
         if at and at not in ("/", home) and rd._under(path, at):
             return True
         return kind == "any" and any(n and (n == path or n not in ("/", home) and rd._under(path, n)) for n in names or ())
@@ -3817,28 +5372,78 @@ class Changes:
         """One pass: which calls ran in which project, and which name a file or its folder that the history knows. A long history has a hundred thousand calls and
         thousands of files: they are not all compared with each other."""
         names = {os.path.basename(x) for p in self.ix.paths() for x in (p, os.path.dirname(p))} - {""}
-        names |= {x for c in self.calls if c.text and "<<" in c.text for m in _TARGET.finditer(c.text) for x in next(g for g in m.groups() if g).rstrip("/").split("/")[-2:] if x}
+        names |= {x for c in self.calls if c.text and "<<" in c.text for w in _aimed(c.text) for x in w.rstrip("/").split("/")[-2:] if x}
+        keys = names | {_longest(_WORD, x) for x in names} - {""}      # of `my plan.md` the word plan.md: only the lines with it are asked for the whole name
+        bits, self.bits = {_longest(_BIT, _flat(x)) for x in names} - {""}, collections.defaultdict(list)
+        self.keys, self.known_bits = keys, bits
         self.names, self.root, self.named, self.whole = names, collections.defaultdict(list), collections.defaultdict(list), []
         for i, c in enumerate(self.calls):
             self.root[rv.git_root(c.cwd) if c.cwd else ""].append(i)
             if c.inp is not None or not c.text:
                 self.whole.append(i)                     # looked at for every file
                 continue
-            for w in names.intersection(_WORD.findall(c.text)):
+            if _FOLDERS.search(c.text):
+                self.whole_folders.add(i)
+            if _GLUED.search(c.text):
+                flat = _flat(c.text)
+                for w in bits.intersection(_BIT.findall(flat)):
+                    self.bits[w].append(len(self.glued))
+                self.glued.append((i, flat))
+            for w in keys.intersection(_WORD.findall(c.text)):
                 self.named[w].append(i)
 
+    def ready(self):
+        if self.root is None:
+            self._index()
+        self._unseen()
+
     def _with(self, name):
-        """The numbers of the calls whose text holds this name"""
-        if name in self.names and _WORD.fullmatch(name):
-            return self.named.get(name, [])
-        if name not in self.named:                       # a name with a space, or of a file only a command wrote
-            self.named[name] = [i for i, c in enumerate(self.calls) if c.text and name in c.text]
-        return self.named[name]
+        """The numbers of the calls whose text holds this name, in any spelling of the shell: my\\ plan.md, "my plan".md, 'my pl'"an.md\""""
+        if name not in self.spelled:
+            bare = _flat(name)
+            if name in self.names and _WORD.fullmatch(name):
+                got = self.named.get(name, [])
+            else:                                        # a name with a space, or of a file only a command wrote
+                word = _longest(_WORD, name)
+                got = [i for i in (self.named.get(word, ()) if word in self.keys else range(len(self.calls))) if self.calls[i].text and name in self.calls[i].text]
+            bit = _longest(_BIT, bare)
+            more = {self.glued[j][0] for j in (self.bits.get(bit, ()) if bit in self.known_bits else range(len(self.glued))) if bare in self.glued[j][1]}
+            self.spelled[name] = sorted(more.union(got)) if more else got
+        return self.spelled[name]
 
     def named_by(self, name):
         if self.root is None:
             self._index()
         return self._with(name)
+
+    def _new(self, c):
+        """[(number of the program, "to", path)]: what only makes a file, and changes nothing in one that is there"""
+        if c.id not in self.new:
+            self.new[c.id] = [(n, "to", self._path(w, k), None) for n, k in enumerate(self.ix.cmds(c) if c.tool in SHELL else ()) if k.prog.lower() in ("touch", "new-item", "ni", "ln") and self.ix.how(c, k) != "never"
+                              for w in [x for x in k.args if x and not x.startswith("-")][-1 if k.prog == "ln" else 0:] if "$" not in w]
+        return self.new[c.id]
+
+    def anew(self, path, since, until):
+        """The last command that made this file or wrote into it between two moments, each (time, number of the program) -> (call, number), or None. One list of the ways for
+        everybody: what may have changed a text (one) and what lies there again after a delete are read from the same words."""
+        got = self._hands_on(path)
+        i = bisect.bisect_left(got, (*until, -1)) - 1
+        return (self.calls[got[i][2]], got[i][1]) if i >= 0 and got[i][:2] > since else None
+
+    def _hands_on(self, path):
+        """[(time, number of the program, number of the call)] of every command that made this file or wrote into it by name: read once for a path"""
+        if path not in self.hands:
+            if self.root is None:
+                self._index()
+            out, near = [], self._with(os.path.basename(path))
+            folder = os.path.basename(os.path.dirname(path))
+            for i in {*near, *(self.whole_folders.intersection(self._with(folder)) if folder else ())}:
+                c = self.calls[i]
+                for e in self._effects(c) + self._new(c):
+                    if (e[1] in _HANDS or len(e) > 4) and self._hits(e, path, self.ix.home) and self.ix.answer(c)["status"] in ("ran", "failed"):
+                        out.append((c.ts, e[0], i))
+            self.hands[path] = sorted(out)
+        return self.hands[path]
 
     def one(self, path, since, until, last=None, first=None):
         """-> (the call, number of its program, does the line name the file or write over the whole project by its nature), or None. since, until: times;
@@ -3861,26 +5466,39 @@ class Changes:
                     if not self.wild[numbers[n]]:
                         continue
                 mine, end = first is not None and c is first[0], last is not None and c is last[0]
-                got = [e for e in self._effects(c) if (not mine or e[0] > first[1]) and (not end or e[0] < last[1]) and (not strong or e[1] in ("to", "into") or len(e) > 4) and self._hits(e, path, self.ix.home)]
+                got = [e for e in self._effects(c) if (not mine or e[0] > first[1]) and (not end or e[0] < last[1]) and (self._can_be(e, path) if strong == "unseen" else (not strong or e[1] in _HANDS or len(e) > 4 or self._likely(e, c, path)) and self._hits(e, path, self.ix.home))]
                 if not got:
                     continue
                 a = self.ix.answer(c)
                 if a["status"] == "refused" or not mine and not end and c.ts <= since and (a["ts"] or c.ts) <= since:
                     continue
-                return numbers[n], c, got[0][0], any(e[1] in ("to", "into") or len(e) > 4 for e in got)
+                return numbers[n], c, got[0][0], any(e[1] in _HANDS or len(e) > 4 or self._likely(e, c, path) for e in got)
             return None
         ups, up = [], path
         while len(up) > 1:
             up = os.path.dirname(up)
             if up in self.root and up not in ("/", self.ix.home):
                 ups.append(self.root[up])
-        near = [os.path.basename(path), os.path.basename(os.path.dirname(path))]
-        best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
+        near, up = [os.path.basename(path)], os.path.dirname(path)
+        while len(up) > 1 and len(near) < 7 and (len(near) < 2 or up not in self.root):      # and the folders above it: `./fmt.sh docs`
+            near.append(os.path.basename(up))
+            up = os.path.dirname(up)
+        far, up = set(), os.path.dirname(path)
+        while len(up) > 1 and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
+            if up in self.root:
+                far.update(self.whole_folders.intersection(self._with(os.path.basename(up))))
+            up = os.path.dirname(up)
+        far = sorted(far)
+        best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(far, "named")] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
+        if best is None:
+            best = seek(self._unseen(), "unseen")
+            if best:
+                return (*best[1:3], best[3], not best[3])
         if best is None:
             best = max((x for x in [seek(r, "") for r in ups] if x), key=lambda x: x[0], default=None)
         if best is None:                                 # run elsewhere, on this project by its name
             best = seek(self._with(os.path.basename(rv.git_root(os.path.dirname(path)))), "") if len(path.split("/")) > 3 else None
-        return best and best[1:]
+        return best and (*best[1:], False)
 
 
 class Stored:
@@ -3894,7 +5512,7 @@ class Stored:
         return self.size
 
     def pieces(self):
-        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise OSError("not a file")
@@ -3906,11 +5524,14 @@ class Stored:
 
 
 class Version:
-    __slots__ = ("state", "data", "ts", "src", "later", "have", "total", "maybe", "proof", "size_was", "was", "base")
+    __slots__ = ("state", "data", "ts", "src", "later", "have", "total", "maybe", "proof", "size_was", "was", "base", "might", "over", "note")
 
     def __init__(self, state="none", data=None, ts="", src="", later=0, have=0, total=0):
         self.state, self.data, self.ts, self.src, self.later, self.have, self.total = state, data, ts, src, later, have, total
-        self.maybe = None                                # (call, number of the program in its line) that may have changed the file after this text
+        self.maybe = None                                # (call, number of the program in its line, does it name the file, does it write into a file it does not name): may have changed it after this text
+        self.might = None                                # (another file, call, number of the program): a line that does not always run may have put it in its place
+        self.note = ""                                   # "undone": git took the changes back after it; "anew": the file was deleted after it, and made anew
+        self.over = None                                 # (another file, when, perhaps, call): this is the text from before that one was put over it
         self.was, self.base = "", None                   # the name the file had when this text was seen; when it was last surely known (_at)
         self.proof, self.size_was = "", None             # "copy" | "size" | "picture": why it is called whole; the size a listing shows, when it is another one
 
@@ -3922,10 +5543,12 @@ class Version:
 class Texts:
     def __init__(self, ix, copies=None):
         self.ix, self.dir, self.memo = ix, copies, {}
+        self.places = None
         self.copies = collections.defaultdict(list)      # the first 16 signs of sha256(path) -> [(session, file name)]
         self.was = {}                                    # path -> [(where it lay before, when it was moved)]
-        self._heredocs, self._body, self.copied = None, {}, set()
+        self._heredocs, self._body, self.copied, self.might = None, {}, set(), {}
         self.changes, self.sizes = Changes(ix), {}
+        ix.anew = self.changes.anew
         try:
             for s in os.scandir(copies) if copies else ():
                 if s.is_dir(follow_symlinks=False):
@@ -3938,7 +5561,7 @@ class Texts:
 
     def moved(self, places):
         """What was moved or copied where (deletedfind.Places): the text of a file is known under the name it had, and a file put over another one takes its place."""
-        self.was, self.copied = places.was, places.copies
+        self.was, self.copied, self.might, self.places = places.was, places.copies, places.might, places
         self.memo.clear()                                # what was asked before that did not know it
 
     # ---------------------------------------------------------------- what the history holds of one path
@@ -3956,20 +5579,18 @@ class Texts:
             self._heredocs = collections.defaultdict(dict)
             for c in self.ix.calls:
                 if c.tool in SHELL and "<<" in c.text and (">" in c.text or "tee" in c.text):
-                    for m in _TARGET.finditer(c.text):
-                        self._heredocs[next(g for g in m.groups() if g).rstrip("/").rsplit("/", 1)[-1]][c.id] = c
+                    for w in _aimed(c.text):
+                        self._heredocs[w.rstrip("/").rsplit("/", 1)[-1]][c.id] = c
         return [(c, body, n) for c in self._heredocs.get(os.path.basename(path), {}).values() for p, body, n in self._bodies(c) if p == path]
 
     def _bodies(self, c):
         if c.id not in self._body:
             out = self._body[c.id] = []
             quoted = re.search(r"<<-?\s?['\"\\]", c.text)
-            plain = rd._heredocs(c.text)[0]
             for n, k in enumerate(self.ix.cmds(c)):
                 if k.prog in ("cat", "tee") and k.body is not None and "\0" not in (k.cwd or "") and (quoted or not re.search(r"[$`\\]", k.body)):
-                    to = [w.strip("'\"") for w in _redirs(k.seg)] if k.prog == "cat" else [a for a in k.args if not a.startswith("-")]
-                    mark = re.search(r"<@HD\d+@", k.seg)
-                    if mark is None or _MAYBE_RUN.search(plain[:plain.find(mark.group(0))]):
+                    to = _into(k) if k.prog == "cat" else [a for a in k.args if not a.startswith("-")]
+                    if self.ix.how(c, k) != "sure":
                         continue                         # behind an `if`, a `||`, in a loop or a function: it may not have been written, or not once
                     if ">>" in k.seg or "-a" in k.args or "<<-" in k.seg or k.prog == "cat" and [a for a in k.args if a != "-"]:
                         continue
@@ -3978,6 +5599,9 @@ class Texts:
 
     def _copies_of(self, path):
         """The history may spell /tmp and /var as the Mac does, /private/tmp and /private/var"""
+        if rw.ON[0]:                                     # `C:\\...`, and some start Claude Code from a folder spelled `c:\\...`
+            n = rw.native(path)
+            return [x for p in (n, n[:1].lower() + n[1:]) for x in self.copies.get(_mark(p), ())]
         both = [path] + ["/private" + path] * path.startswith(("/tmp/", "/var/"))
         return [x for p in both for x in self.copies.get(_mark(p), ())]
 
@@ -4010,8 +5634,15 @@ class Texts:
             return self.memo[k]
         try:
             v = self._at(path, before, last, blame)
-            if _d < 40 and self.was:
+            if _d < 40 and (self.was or self.might):
                 v = self._put_over(path, before, last, blame, v, _d)
+            if blame and self.places is not None and v.state != "none" and not v.over and not (v.maybe and v.maybe[2]):
+                gone, end = self.places.gone_since(path, v.ts), (before, last[1] if last else 1 << 30)
+                it = self.changes.anew(path, gone, end) if gone and gone < end else None
+                if it and not any(c is it[0] and n == it[1] for _, c, n in self.was.get(path, ())):                                   # deleted after this text, and made anew: what was in it then is not known
+                    v = copy.copy(v)
+                    v.maybe, v.proof = (*it, True, False), ""
+                    v.state = "text" if v.state == "whole" else v.state
         except Exception:      # noqa: BLE001
             self.ix.skip(path)
             v = Version()
@@ -4020,8 +5651,19 @@ class Texts:
 
     def _put_over(self, path, before, last, blame, own, _d):
         """Another file was moved or copied to this place after the last text known here: then the text is that one's."""
-        got = self.was.get(path, ())
         end = (before, last[1] if last else 1 << 30)
+        v, since = self._came(path, before, last, blame, own, _d, end)
+        got = [x for x in self.might.get(path, ()) if since < (x[1].ts, x[2]) < end and x[0] != path] if blame else []
+        if got:                                          # a line that may not have run could have put another file there: said, and the proven text stays
+            v = copy.copy(v)
+            v.might = max(got, key=lambda x: (x[1].ts, x[2]))
+            if v.state == "whole":
+                v.state, v.proof = "text", ""
+        return v
+
+    def _came(self, path, before, last, blame, own, _d, end):
+        """-> (the text of what surely was moved or copied there last, or what is known of the place itself; since when)"""
+        got, over = self.was.get(path, ()), None
         for old, c, n in sorted(got, key=lambda x: (x[1].ts, x[2]), reverse=True):
             if (c.ts, n) >= end or old == path:
                 continue
@@ -4029,16 +5671,24 @@ class Texts:
                 break                                    # what is known here is newer
             o = self.at(old, c.ts, (c, n), _d + 1, blame)
             if o.state == "none" or o.state == "part" and own.state == "part" and own.have > o.have:
+                over = over or (old, c.ts, False, c)     # surely put here, and what was in it is not known: anything older is the text from before it
                 continue
             v = copy.copy(o)
+            v.over = over or o.over
             name = os.path.basename(old)
             v.was = o.was or (("=" if (path, c.id, n) in self.copied else "") + name if name != os.path.basename(path) else "")      # `=`: a copy, not another name
             later = self.changes.one(path, c.ts, before, last, (c, n)) if blame else None
             if later is not None:
-                v.maybe = later
+                if later[2] or not v.maybe or later[3] >= v.maybe[3] and not v.maybe[2]:      # a build that ran after the copy does not hide the command that is known to have written into the file
+                    v.maybe = later
                 v.state, v.proof = ("text", "") if v.state == "whole" else (v.state, v.proof)
-            return v
-        return own
+            return v, (c.ts, n)
+        b = own.base
+        if over and own.state != "none":
+            own = copy.copy(own)
+            own.over = over
+            own.state, own.proof = ("text", "") if own.state == "whole" else (own.state, own.proof)
+        return own, ("", -1) if not b else (b[1][0].ts, b[1][1]) if b[1] else (b[0], -1)
 
     def _at(self, path, before, last, blame=True):
         cur, best, later, parts, total = None, None, 0, [], 0      # cur: the text now, when sure; best: (bytes, when, from); parts: [(first line, lines, when)]
@@ -4124,16 +5774,23 @@ class Texts:
                     v.state, v.proof = "whole", best[2]
                 else:
                     size = self._size(path, base[0], before)
-                    if size == len(best[0]):
+                    ends = best[0].count(b"\n") if rw.ON[0] and isinstance(best[0], bytes) and b"\r" not in best[0] else 0
+                    if ends > 3 and size == len(best[0]) + ends:      # one byte more for every line: the file had the line ends of Windows (3 could be the mark of UTF-8)
+                        v.data = best[0].replace(b"\n", b"\r\n")
+                        v.state, v.proof = "whole", "size"
+                    elif size == len(best[0]):
                         v.state, v.proof = "whole", "size"
                     elif size is not None:
                         v.size_was = size
             return v
         if parts and parts[0][0] in ("picture", "damaged"):
             total -= isinstance(parts[0][1], bytes) and parts[0][0] == "damaged" and parts[0][1].endswith(b"\n")      # the end of the last line is not a line
-            return Version("part", parts[0][1], parts[0][2], parts[0][0], later, total, total)
+            v = Version("part", parts[0][1], parts[0][2], parts[0][0], later, total, total)
+        elif parts:
+            v = self._joined(parts, total, later)
         if parts:
-            return self._joined(parts, total, later)
+            v.maybe = self.changes.one(path, min(p[2] for p in parts), before, last) if blame else None
+            return v
         return Version(later=later)
 
     def _size(self, path, since, before):
@@ -4141,7 +5798,7 @@ class Texts:
         up, got = os.path.dirname(path), None
         for s in {c.sess for c in self.ix.paths().get(path, ())} | {c.sess for c, _, _ in self._written_by_shell(path)}:
             for c in self.ix.by_sess[s]:
-                if since <= c.ts < before and c.tool in SHELL and re.search(r"\bls\b", c.text):
+                if since <= c.ts < before and c.tool in SHELL and re.search(r"\bls\b" if not rw.ON[0] else r"(?i)\b(?:ls|dir|gci|get-childitem)\b", c.text):
                     if c.id not in self.sizes:
                         self.sizes[c.id] = listed(self.ix, c)
                     n = self.sizes[c.id].get(path)
@@ -4221,7 +5878,7 @@ class Texts:
         if v.all and not v.later and not v.maybe:
             return v.data.decode("utf-8", "replace"), "history"
         try:
-            st = os.lstat(path)
+            path, st = rw.native(path), os.lstat(rw.native(path)) if rw.placed(path) else None
         except (OSError, ValueError):
             st = None
         if st is not None and stat.S_ISREG(st.st_mode):
@@ -4248,6 +5905,22 @@ class NoRoom(OSError):
 _FULL = {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.ENODEV, errno.ENXIO}
 
 
+def writable_name(p):
+    """The name itself; where names of files cannot hold its letters (a Linux with LC_ALL=C and no UTF-8, or latin-1), each such letter as #U and its number, as unzip does"""
+    try:
+        os.fsencode(p)
+        return p
+    except UnicodeEncodeError:
+        out = []
+        for ch in p:
+            try:
+                os.fsencode(ch)
+                out.append(ch)
+            except UnicodeEncodeError:
+                out.append(ch if unicodedata.category(ch) == "Cs" else "#U%04x" % ord(ch))      # half a letter: safe_parts takes it out, everywhere
+        return "".join(out)
+
+
 def _short(p, most=180):
     """A name no longer than disks take (255 bytes, with room for a number): its ending stays."""
     if len(os.fsencode(p)) <= most:
@@ -4266,10 +5939,12 @@ def safe_parts(path, home):
     rel = path[len(home):] if home and path.startswith(home + "/") else "/outside-home" + (path if path.startswith("/") else "/" + path)
     out = []
     for p in rel.split("/"):
+        p = writable_name(p)
         p = "".join("_" if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") or ch in '\\:' else ch for ch in p)
         if p in ("", "."):
             continue
-        out.append("_" * len(p) if set(p) == {"."} else _short(p))
+        p = "_" * len(p) if set(p) == {"."} else _short(p)
+        out.append(restorewin.name(p) if rw.ON[0] else p)
     return (out or ["file"])[-40:]
 
 
@@ -4282,7 +5957,7 @@ def new_folder(path):
     """Makes the folder, which must not exist. Its parent must. Never a link, never one that is there already."""
     path = os.path.abspath(path)
     try:
-        os.mkdir(path, 0o700)
+        restorewin.new_folder(path) if rw.ON[0] else os.mkdir(path, 0o700)
     except FileExistsError:
         raise CannotWrite("exists") from None
     except (FileNotFoundError, NotADirectoryError):
@@ -4290,13 +5965,23 @@ def new_folder(path):
     except PermissionError:
         raise CannotWrite("rights") from None
     except (OSError, ValueError) as x:
-        raise CannotWrite("full" if getattr(x, "errno", None) in _FULL else "long" if getattr(x, "errno", None) == errno.ENAMETOOLONG else type(x).__name__) from None
+        raise CannotWrite("full" if getattr(x, "errno", None) in _FULL else "long" if getattr(x, "errno", None) == errno.ENAMETOOLONG else "name" if rw.ON[0] and getattr(x, "errno", None) == errno.EINVAL else type(x).__name__) from None
     return path
 
 
 def write_new(root, parts, data):
     """One file under `root`, which this run made. Every folder is opened from the one above it without following links; the file is made new or not at all,
     and a file that could not be written to its end is taken away again. data: bytes, or Stored. -> the parts it was written under (a name taken already gets a number)."""
+    if rw.ON[0]:
+        try:
+            got = restorewin.write_new(root, parts, data.pieces if isinstance(data, Stored) else lambda: (data,))
+        except OSError as x:
+            if x.errno in _FULL:
+                raise NoRoom(x.errno, "no room") from None
+            raise
+        if got is None:
+            raise CannotWrite("name")
+        return got
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     at, done = None, []
     try:
@@ -4343,6 +6028,443 @@ def write_new(root, parts, data):
     finally:
         if at is not None:
             os.close(at)
+'''
+
+SOURCE['deus_witness_review/deletedwin.py'] = r'''"""`deus-witness deleted` on Windows: a line of PowerShell or cmd told as the same line of a shell, so that deletedfind.py reads one language.
+
+  ps       PowerShell (its tool, `powershell -Command "..."`, a .ps1 file) -> shell; on top of what the review has (reviewdeeds.powershell)
+  cmdline  cmd.exe (`cmd /c "..."`, a .bat or .cmd file) -> shell
+  nested   the two above for a line inside a line
+
+Used for reading only, never run. What is not understood stays as it is and is then no delete, or a name "in a variable". Nothing here is reached on another
+system: deletedfind.py asks reviewwin.ON first. Stdlib only."""
+from __future__ import annotations
+
+import posixpath
+import re
+
+from . import reviewdeeds as rd
+from . import reviewwin as rw
+from . import wildcard
+from .bounded import Ahead
+
+
+def fits(name, pattern, brackets=True):
+    """wildcard.fits; on Windows `*.TXT` is `*.txt`"""
+    return wildcard.fits(name.casefold(), pattern.casefold(), brackets) if rw.ON[0] else wildcard.fits(name, pattern, brackets)
+
+
+LONG = 20000
+_Q = r"(?:'[^'\n]*'|\"[^\"\n]*\")"
+_WORD = r"(?:%s|[^\s;|{}'\"]+)" % _Q
+_ARRAY = re.compile(r"(?m)\$([A-Za-z_]\w*)\s*=\s*@?\(?\s*((?:%s)(?:\s*,\s*(?:%s))+)\s*\)?" % (_Q, _Q))
+_ARRAY_ONE = re.compile(r"@\(\s*((?:%s)(?:[\s,]+(?:%s))*)\s*\)" % (_Q, _Q))
+_EACH = re.compile(r"(?i)\bforeach\s*\(\s*\$([A-Za-z_]\w*)\s+in\s+([^(){}\n]{1,4000})\)\s*\{")
+_NET = re.compile(r"(?i)\[(?:System\.)?(?:IO\.(File|Directory)|(?:Microsoft\.VisualBasic\.)?FileIO\.(FileSystem))\]::(CreateDirectory|Delete|Move|DeleteFile|DeleteDirectory|MoveFile|MoveDirectory)\s*\(([^()\n]{1,2000})\)")
+_BIN = re.compile(r"(?i)SendToRecycleBin")
+_RM = r"(?:rm|rmdir|mv|trash)"
+MAKES = re.compile(r"(?i)\b(?:md|mkdir|new-item|ni|createdirectory|copy|copy-item|cpi|cp)\b")
+_NEW_DIR = re.compile(r"(?i)(?<![\w-])(?:New-Item|ni)\b([^;|\n(){}]{0,2000}?\s-(?:ItemType|Type)\s+['\"]?(?:Directory|d)['\"]?(?=[\s;|)]|$)[^;|\n(){}]{0,2000})")
+_STATEMENT = re.compile(r"(?m)((?:^|[;|{(&])[ \t]*(?:\w+\s*=\s*)?)(%s|cp)\b([^;|\n{}]{0,4000})" % _RM)
+_FLAG_WITH_VALUE = re.compile(r"(?i)\s-(Filter|Include|Exclude|Credential|Stream|ErrorVariable|ev|Depth|Attributes)[\s:]+(%s)" % _WORD)
+_FLAG = re.compile(r"(?i)\s-(?!r\b|-|delete\b)(?:Force|Confirm|Verbose|PassThru|Fo|Debug|UseTransaction|File|Directory|Hidden|Name)(?::\S+)?(?=\s|$)")
+_FROM_LIST = re.compile(r"(?<![\w-])ls\b([^|;\n{}]{0,2000})((?:\|(?!\s*(?:rm|mv|trash)\b)(?:[^|;\n{}]|\{[^{}|\n]{0,1000}\}){0,1000}?){0,6}?)\|\s*(?:(?:true|%%)\s*(?:-Process\s*)?\{\s*)?(%s)\b([^;\n{}|]{0,2000})\}?" % _RM)
+_RENAME = re.compile(r"(?im)(^|[;|{(&]\s*)(?:rename-item|rni|ren)\s+(?:-Path\s+)?(%s)\s+(?:-NewName\s+)?(%s)" % (_WORD, _WORD))
+
+
+def _bare(w):
+    return w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "'\"" else w
+
+
+def _sq(w):
+    """A word for the shell that is read next, with its `$` still a variable when it was one"""
+    return w if w[:1] in "'\"" or not re.search(r"\s", w) else '"%s"' % w
+
+
+def _no_comment(ln):
+    """The line up to a `#` that opens a comment: not one inside quotes"""
+    q = ""
+    for i, ch in enumerate(ln):
+        if q:
+            q = "" if ch == q else q
+        elif ch in "'\"":
+            q = ch
+        elif ch == "#" and (i == 0 or ln[i - 1] in " \t;{("):
+            return ln[:i]
+    return ln
+
+
+def _no_commas(s):
+    """`a, 'b c' ,d` -> `a 'b c' d`: PowerShell's list; a comma inside quotes stays"""
+    return re.sub(r"(%s)|\s*,\s*" % _Q, lambda m: m.group(1) or " ", s)
+
+
+def _split(s):
+    return [x.strip() for x in re.findall(r"(?:%s|[^,'\"])+" % _Q, s)]
+
+
+def _statement(m):
+    """The words of one Remove-Item or Move-Item in the order the shell has them"""
+    head, prog, rest = m.group(1), m.group(2), " " + m.group(3)
+    only = [(k.lower(), _bare(v)) for k, v in _FLAG_WITH_VALUE.findall(rest)]
+    rest = _no_commas(_FLAG.sub("", _FLAG.sub("", _FLAG_WITH_VALUE.sub("", rest))))
+    to = re.search(r"(?i)\s-Dest(?:ination)?[\s:]+(%s)" % _WORD, rest)
+    if to:
+        rest = rest[:to.start()] + rest[to.end():] + " " + to.group(1)
+    pick = [("-name", v) if k in ("filter", "include") else ("-not -name", v) for k, v in only if k in ("filter", "include", "exclude")]
+    if pick and prog not in ("mv", "cp"):
+        dirs = [re.sub(r"/\*$", "", _bare(w)) for w in re.findall(_WORD, rest) if not w.startswith("-")] or ["."]
+        return head + "; ".join("find %s %s -delete" % (_sq(d), " ".join("%s '%s'" % p for p in pick)) for d in dirs)
+    return head + prog + rest
+
+
+def _new_dir(m):
+    """`New-Item -ItemType Directory -Force -Path a, b` -> `mkdir -p a b`; -Name goes under -Path"""
+    rest = re.sub(r"(?i)\s-(?:ItemType|Type)\s+['\"]?\w+['\"]?", " ", m.group(1))
+    name = re.search(r"(?i)\s-Name\s+(%s)" % _WORD, rest)
+    if name:
+        up = re.sub(r"(?i)\s-(?:Path|Force)\b", " ", rest[:name.start()] + rest[name.end():]).strip()
+        return "mkdir -p %s" % _sq(_bare(up) + "/" * bool(up) + _bare(name.group(1)))
+    return "mkdir -p " + _no_commas(re.sub(r"(?i)\s-(?:Path|Force)\b", " ", rest)).strip()
+
+
+def _listing(m):
+    """`Get-ChildItem DIR -Recurse -Filter *.x | Where-Object {...} | Remove-Item` -> `find DIR -name '*.x' ... -delete`"""
+    what, mid, prog, rest = " " + m.group(1), m.group(2), m.group(3), " " + m.group(4)
+    pick = [("-not -name" if k.lower() == "exclude" else "-name", _bare(v)) for k, v in _FLAG_WITH_VALUE.findall(what) if k.lower() in ("filter", "include", "exclude")]
+    deep = bool(re.search(r"(?i)\s-(?:r|rec|s|recurse)\b", what))
+    dirs = [_bare(w) for w in re.findall(_WORD, _no_commas(_FLAG.sub("", _FLAG_WITH_VALUE.sub("", what)))) if not w.startswith("-")] or ["."]
+    cond = " ".join(re.sub(r"[{}'\"$|]|\bWhere-Object\b|(?<!\w)\?(?=\s)", " ", mid, flags=re.I).split())[:200]
+    out = []
+    for d in dirs:
+        up, last = posixpath.split(d)
+        one = [("-name", last)] * bool(re.search(r"[*?]", last)) + pick
+        tail = " ".join(["%s '%s'" % p for p in one if p[1] != "*"] + ["-maxdepth 1"] * (not deep) + ["-where '%s'" % cond] * bool(cond))
+        if prog == "mv":
+            to = re.search(r"(?i)-Dest(?:ination)?[\s:]+(%s)" % _WORD, rest)
+            to = to.group(1) if to else next((w for w in reversed(re.findall(_WORD, rest)) if not w.startswith("-") and not w.startswith("$_")), "")
+            if not to:
+                continue
+            tail += " -exec mv {} %s \\;" % _sq(to)
+        else:
+            tail += " -delete"
+        out.append("find %s %s" % (_sq((up or ".") if re.search(r"[*?]", last) else d), tail))
+    return "; ".join(out)
+
+
+def _net(m):
+    """`[System.IO.File]::Delete("C:\\x")` and the like"""
+    words = _split(m.group(4))
+    verb = m.group(3).lower()
+    if not words:
+        return m.group(0)
+    if verb == "createdirectory":
+        return " ; mkdir -p %s ; " % _sq(words[0])
+    if verb.startswith("move"):
+        return " ; mv %s ; " % " ".join(map(_sq, words[:2])) if len(words) > 1 else m.group(0)
+    folder = (m.group(1) or "").lower() == "directory" or "directory" in verb
+    return " ; %s %s ; " % ("trash" if _BIN.search(m.group(4)) else "rm -r" if folder else "rm", _sq(words[0]))
+
+
+def ps(text, home, here=""):
+    """A line or a file of PowerShell -> shell. here: the folder of the file."""
+    s = str(text or "")
+    if len(s) > LONG:                                    # no regular expression here is asked of a very long line
+        return rd.powershell(s, home)
+    if here:
+        s = re.sub(r"(?i)\$PSScriptRoot\b|\$\(\s*Split-Path[^()\n]*\$MyInvocation[^()\n]*\)", lambda m: here, s)
+    s = s.replace('`"', "\1")                            # a quote inside "...": the shell writes it \\"
+    s = "\n".join(map(_no_comment, s.split("\n"))) if "#" in s and "<#" not in s else s
+    s = re.sub(r"(?<![\w:\\/])\\\\(?:[?.]\\)?(?=[\w.$-])", lambda m: "//" if len(m.group(0)) == 2 else "", s)      # `\\server\share`, `\\?\C:\x`
+    s = re.sub(r"(?i)\$null\s*=\s*|\[void\]\s*", "", s)
+    s = _NEW_DIR.sub(_new_dir, s)
+    s = re.sub(r"(?im)(^|[;|{(&]\s*)(?:md|mkdir)\s+(?!-p\b)", r"\1mkdir -p ", s)
+    s = _NET.sub(_net, s)
+    s = re.sub(r"(?i)\$\{?env:(OneDrive\w*)\}?", lambda m: home + "/OneDrive", s)
+    lists = {}
+    for m in _ARRAY.finditer(s):
+        lists[m.group(1)] = _no_commas(m.group(2))
+    s = _ARRAY.sub(lambda m: "", s)
+    s = _ARRAY_ONE.sub(lambda m: _no_commas(m.group(1)), s)
+    for k, v in list(lists.items())[:50]:
+        s = re.sub(r"\$%s\b(?!\s*[=.\[])" % re.escape(k), lambda m: v, s)      # noqa: B023
+    s = _EACH.sub(lambda m: "for %s in %s; do " % (m.group(1), _no_commas(m.group(2))), s)
+    s = re.sub(r"(?m)\\(?=['\"])|(?<=[\w.:*~-])\\(?=[\s;,|)}]|$)", "/", s)      # a backslash hides nothing here: `'C:\dir\'`, `old\;`
+    s = re.sub(r"(?im)((?:^|[;|{(&])[ \t]*)(move|copy)(?=\s)", lambda m: m.group(1) + {"move": "mv", "copy": "cp"}[m.group(2).lower()], s)
+    s = re.sub(r"(?i)\s-(?:ErrorAction|ea)[\s:]+['\"]?(?:SilentlyContinue|Ignore|0)['\"]?(?=[\s;|)}]|$)", " " + _QUIET, s)
+    s = rd.powershell(s, home)
+    s = re.sub(r"(?<=[\s|])\?(?=\s*\{)", "Where-Object", s)
+    s = _RENAME.sub(lambda m: "%smv %s %s" % (m.group(1), m.group(2), _sq(posixpath.join(posixpath.dirname(_bare(m.group(2))), _bare(m.group(3))))), s)
+    s = _FROM_LIST.sub(_listing, s)
+    s = _STATEMENT.sub(_statement, _blocks(s))
+    if re.search(r"(?i)\$?ErrorActionPreference\s*=\s*['\"]?(?:SilentlyContinue|Ignore)", s):
+        s = re.sub(r"(?m)((?:^|[;|]|\bthen|\bdo|\belse)[ \t]*(?:mv|cp)\b[^;|\n{}]*)", r"\1 " + _QUIET, s)
+    return s.replace(_QUIET, "2>/dev/null").replace("\1", '\\"')
+
+
+_QUIET = "-__quiet__"                                    # `-ErrorAction SilentlyContinue`: a move that failed says nothing
+_KEYWORD = re.compile(r"(?i)(?:^|(?<=[\s;|{}(]))(if|elseif|while|until|switch|for|foreach)$")
+_PLAIN_BLOCK = re.compile(r"(?i)(?:^|(?<=[\s;|{}(]))(else|try|finally|do|catch(?:\s*\[[^\]\n]*\])*|function\s+[\w-]+(?:\s*\([^()\n]*\))?)$")
+_NEXT = re.compile(r"(?i)\s*(elseif|else\s+if|else|catch|finally)\b")
+_LOOP_OPEN = re.compile(r"for [A-Za-z_]\w* in [^\n]*?; do ")
+
+
+def _blocks(s):
+    """`if (...) { a } else { b }`, `try { } catch { }`, `while`, `switch`, `foreach` -> the same shape in a shell: what stands in it may not have run. What a condition asks
+    is not kept: this reader cannot answer it."""
+    out, ends, i, q, go = "", [], 0, "", Ahead()
+    while (i := go(i)) < len(s):
+        ch = s[i]
+        if q:
+            q = "" if ch == q else q
+        elif ch in "'\"":
+            q = ch
+        elif ch == "f" and (m := _LOOP_OPEN.match(s, i)):
+            out += m.group(0)
+            ends.append("done")
+            i = m.end()
+            continue
+        elif s.startswith("{}", i):                      # `find -exec mv {} x`
+            out += "{}"
+            i += 2
+            continue
+        elif ch == "{" and s[i - 1:i] != "$":
+            t, head = out.rstrip(), ""
+            if t.endswith(")"):
+                d = 0
+                for k in range(len(t) - 1, -1, -1):
+                    d += (t[k] == ")") - (t[k] == "(")
+                    if not d:
+                        break
+                m = _KEYWORD.search(t[:k].rstrip())
+                if m:
+                    word = m.group(1).lower()
+                    head = {"if": "if test; then ; ", "elseif": "elif test; then ; ", "switch": "if test; then ; "}.get(word, "while test; do ; ")
+                    out = t[:m.start()]
+                    ends.append("done" if head[0] == "w" else "fi")
+            if not head and (m := _PLAIN_BLOCK.search(t)):
+                word = m.group(1).lower()
+                out = t[:m.start()]
+                if word.startswith("function"):
+                    head = "%s() { " % re.split(r"[\s(]+", m.group(1))[1]
+                elif word.startswith("else"):
+                    head = "else ; "
+                elif word == "try" or word.startswith("catch"):
+                    head = "if test; then ; " if word == "try" else "elif test; then ; "
+                else:
+                    head = "; "
+                ends.append("}" if word.startswith("function") else "fi" if head[:2] in ("if", "el") else "")
+            if not head:                                 # a block given to a program: not taken apart
+                head = "{"
+                ends.append(None)
+            out += head
+            i += 1
+            continue
+        elif ch == "}":
+            end = ends.pop() if ends else ""
+            if end is None:
+                out += ";" if out[-1:].isspace() or not out else "}"
+                i += 1
+                continue
+            m = _NEXT.match(s, i + 1) if end == "fi" else None
+            out += " ; " if m and m.group(1).lower() != "finally" else " ; %s; " % end if end else ";"
+            i += 1
+            if m and re.match(r"(?i)else\s+if", m.group(1)):
+                out += "elseif"
+                i = m.end()
+            continue
+        out += ch
+        i += 1
+    return out + "".join("; %s" % e for e in reversed(ends) if e)
+
+
+_CMD_IF = re.compile(r"(?i)(?:^|(?<=[\s(&|]))if\s+(?:/i\s+)?(?:not\s+)?(?:exist\s+%s|errorlevel\s+\d+|defined\s+\w+|%s\s*==\s*%s)[ \t]*" % (_WORD, _WORD, _WORD))
+
+
+def _cmd_ifs(s):
+    """`if not exist x copy a x`, `if exist a (del a) else (del b)` of cmd.exe -> if ...; then ...; fi"""
+    for _ in range(20):
+        m = _CMD_IF.search(s)
+        if not m:
+            break
+        i, body, other = m.end(), "", ""
+
+        def take(i):
+            if s[i:i + 1] == "(":
+                d = 0
+                for k in range(i, len(s)):
+                    d += (s[k] == "(") - (s[k] == ")")
+                    if not d:
+                        return s[i + 1:k], k + 1
+            k = s.find("\n", i)
+            k = len(s) if k < 0 else k
+            e = re.search(r"(?i)\selse\s", s[i:k])
+            return (s[i:i + e.start()], i + e.start()) if e else (s[i:k], k)
+        body, i = take(i)
+        e = re.match(r"(?i)\s*else\s*", s[i:])
+        if e:
+            other, i = take(i + e.end())
+        s = s[:m.start()] + ";if test; then ;" + body + (";else ;" + other if e else "") + ";fi;" + s[i:]
+    return s
+
+
+_PERCENT = {"USERPROFILE": "", "HOMEPATH": "", "HOME": "", "LOCALAPPDATA": "/AppData/Local", "APPDATA": "/AppData/Roaming", "ONEDRIVE": "/OneDrive"}
+
+
+def cmdline(text, home, here=""):
+    """A line or a file of cmd.exe -> shell"""
+    s = str(text or "")[:LONG].replace("\r\n", "\n")
+    s = re.sub(r"(?im)^[ \t]*@?(?:rem\b|::)[^\n]*", "", s)
+    s = re.sub(r"\^\n", " ", s).replace("^", "")
+    s = re.sub(r"(?i)%HOMEDRIVE%(?=%HOMEPATH%)", "", s)
+    s = re.sub(r"(?i)%(TEMP|TMP)%", "/tmp", s)
+    s = re.sub(r"%([A-Za-z_]\w*)%", lambda m: home + _PERCENT[m.group(1).upper()] if m.group(1).upper() in _PERCENT else "$" + m.group(1), s)
+    if here:
+        s = re.sub(r"(?i)%~dp0\\?", lambda m: here + "/", s)
+    s = re.sub(r"%~?([1-9])", r"$\1", s)
+    s = re.sub(r"(?im)(^|[&|(\n][ \t]*)@?set\s+\"?([A-Za-z_]\w*)=([^\"\n&|]*)\"?", lambda m: "%s%s=%s" % (m.group(1), m.group(2), _sq(m.group(3).strip())), s)
+    s = s.replace("\\", "/")
+    s = re.sub(r"(?<![\w/])([A-Za-z]):/", lambda m: "/" + m.group(1).lower() + "/", s)
+    s = re.sub(r"(?<!&)&(?!&)", ";", s)
+    s = _cmd_ifs(s)
+    out = []
+    for part in re.split(r"([;|&()\n]+)", s):
+        m = re.match(r"(?i)(\s*(?:@|if\s+(?:not\s+)?exist\s+%s\s+|do\s+|call\s+)*)(del|erase|rd|rmdir|move|ren|rename|cd|chdir|md|mkdir|copy|rm|mv|cp)\b(.*)$" % _WORD, part, re.S)
+        if m:
+            verb, flags = m.group(2).lower(), {x.lower() for x in re.findall(r"(?<!\S)/{1,2}([A-Za-z])(?=[\s:]|$)", m.group(3))}
+            rest = re.sub(r"(?<!\S)/{1,2}[A-Za-z](?::\S*)?(?=\s|$)", "", m.group(3))
+            if verb in ("ren", "rename"):
+                w = re.findall(_WORD, rest)
+                rest = " %s %s" % (w[0], _sq(posixpath.join(posixpath.dirname(_bare(w[0])), _bare(w[1])))) if len(w) == 2 else ""
+            prog = {"move": "mv", "ren": "mv", "rename": "mv", "cd": "cd", "chdir": "cd", "md": "mkdir -p", "mkdir": "mkdir -p", "copy": "cp", "mv": "mv", "cp": "cp"}.get(verb) or ("rm" if verb in ("del", "erase") or verb == "rm" and "s" not in flags else "rm -r" if "s" in flags else "rmdir")
+            part = prog + rest
+        out.append(part)
+    return "".join(out)
+
+
+HOME = [""]                                              # of the person whose history is read; nested() is given none
+
+
+def nested(prog, args):
+    """The text a program of the line runs in another shell of Windows -> [shell text], or None: not one of these."""
+    prog = prog.lower()
+    if prog == "cmd":
+        i = next((i for i, a in enumerate(args) if re.fullmatch(r"(?i)/{1,2}[ck]", a)), None)
+        rest = [] if i is None else args[i + 1:]
+        return [cmdline(rest[0] if len(rest) == 1 else " ".join('"%s"' % a if re.search(r"\s", a) else a for a in rest), HOME[0])] if rest else []
+    if prog in ("powershell", "pwsh"):
+        i = next((i for i, a in enumerate(args) if re.fullmatch(r"(?i)-(?:c|command|commandwithargs)", a)), None)
+        if i is None:                                    # `powershell "Remove-Item x"`: the first word that is no flag begins the command
+            if any(re.fullmatch(r"(?i)-(?:f|file|e|ec|encodedcommand)", a) for a in args):
+                return []
+            i, skip = -1, False
+            for n, a in enumerate(args):
+                if skip or a.startswith("-"):
+                    i, skip = n, a.lower() in ("-executionpolicy", "-ep", "-ex", "-version", "-windowstyle", "-w", "-outputformat", "-inputformat")
+                else:
+                    break
+        return [ps(re.sub(r"\\([$\"`])", r"\1", " ".join(args[i + 1:])), HOME[0])] if args[i + 1:] else []      # `\$x`: kept from the shell around it
+    return None
+
+
+def variables(home):
+    """What Git Bash has from Windows"""
+    return {"USERPROFILE": [home], "LOCALAPPDATA": [home + "/AppData/Local"], "APPDATA": [home + "/AppData/Roaming"], "OneDrive": [home + "/OneDrive"], "HOMEDRIVE": [""], "HOMEPATH": [home]}
+
+
+def commands(c, home, project=""):
+    """-> [rd.Cmd, ...] of one call"""
+    text, cwd = c.text, c.cwd
+    if c.tool == "PowerShell":
+        text = ps(text, home)
+    else:
+        text = re.sub(r"\$\(\s*cygpath\s+(?:-\w+\s+)*(['\"]?)([^'\"()\n]+)\1\s*\)", lambda m: rw.posix(m.group(2)) if m.group(2)[1:2] == ":" else m.group(2), text)
+        if re.search(r"(?i)\brobocopy\b", text):         # `robocopy L:\ F:\ /MIR`: the backslash is the drive's, not the shell's
+            text = re.sub(r"(?<![\w\"'])([A-Za-z]):\\(?=\s|$)", lambda m: "/" + m.group(1).lower() + "/", text)
+    old, rd.NESTED[0], HOME[0] = rd.NESTED[0], nested, home
+    try:
+        return rd.commands(text, cwd, home, project, 0, variables(home))
+    finally:
+        rd.NESTED[0] = old
+
+
+# ---------------------------------------------------------------- scripts of Windows
+RUNS = re.compile(r"(?i)\.(?:ps1|bat|cmd|sh|bash|py|js|mjs|cjs|ts|rb|pl)\b|\bmake\b")
+_FILE = re.compile(r"(?i)\.(?:ps1|bat|cmd)$")
+
+
+def script_of(k):
+    """The .ps1, .bat or .cmd this program is or runs, as it is written; None for none."""
+    if k.prog.lower() in ("cmd", "powershell", "pwsh") and not any(re.fullmatch(r"(?i)-f(?:ile)?", a) for a in k.args):
+        return None                                      # nested() has read what they run
+    if k.prog.lower() in ("powershell", "pwsh", "start"):
+        return next((a for a in k.args if _FILE.search(a) and not re.search(r"\s", a.strip()) or _FILE.search(a) and rw.posix(a).startswith("/")), None)
+    from .auditjudge import _words
+    w = next(iter(_words(k.seg)), "")
+    return w if _FILE.search(w) else None
+
+
+def script_text(path, text, home):
+    """The same script told as shell; None when it is no script of Windows"""
+    m = _FILE.search(path)
+    if not m:
+        return None
+    return ps(text, home, posixpath.dirname(path)) if m.group(0).lower() == ".ps1" else cmdline(text, home, posixpath.dirname(path))
+
+
+_VERB = re.compile(r"(?i)\b(?:remove-item|move-item|rename-item|del|erase|rd|rmdir|ri|rm|mv|mi|move|ren|robocopy|git)\b|::(?:Delete|Move)")
+
+
+def line_of(lines, word):
+    """The number of the line of the script that has this name and a word that deletes; else the first that deletes"""
+    name = re.split(r"[\\/]", word.strip("'\""))[-1]
+    hits = [i for i, x in enumerate(lines, 1) if _VERB.search(x) and not x.lstrip().startswith(("#", "::", "rem ", "REM "))]
+    return next((i for i in hits if name and name in lines[i - 1]), hits[0] if hits else 0)
+
+
+def robocopy(c, item, home):
+    """-> items of robocopy; `//MIR` is how Git Bash passes `/MIR`"""
+    flags = {a.lstrip("/").lower() for a in c.args if re.match(r"^/{1,2}[A-Za-z]+(?::|$)", a)}
+    pos = [a for a in c.args if not re.match(r"^/{1,2}[A-Za-z]+(?::|$)", a)]
+    if len(pos) < 2 or "l" in flags:                     # /L: only says what it would do
+        return []
+    if flags & {"mir", "purge"}:
+        return [dict(x, kind="sync" if x["kind"] == "name" else x["kind"]) for x in item("deleted", pos[1], c, home, True)]
+    if flags & {"move", "mov"}:
+        dest = rd.abspath(pos[1], c.cwd, home) if "$" not in pos[1] and "\0" not in (c.cwd or "") else None
+        perhaps = bool(flags & {"xo", "xn", "xc", "xx", "xl", "min", "max", "minage", "maxage", "xf", "xd"})      # it leaves out what is newer, older, another
+        return [dict(x, contents=True, maybe=perhaps) for x in item("moved", pos[0], c, home, True, dest)]      # what lies in it, not the folder itself
+    return []
+
+
+def robocopy_did_it(out):
+    """robocopy ends with 1 to 7 when it copied or moved: Claude Code writes that down as an error. 8 and more are one"""
+    m = re.match(r"\s*(?:Error: )?Exit code (\d+)\b", out)
+    return bool(m) and 0 < int(m.group(1)) < 8 and "ROBOCOPY" in out and "Robust File Copy" in out
+
+
+# Git Bash turns the `/c` of `cmd /c "rd /s /q x"` into a folder, `C:\\`: cmd then only opens, says this, and does nothing. `cmd //c` is the one that works
+CMD_ONLY_OPENED = "Microsoft Windows [Version"
+CMD_IN_BASH = re.compile(r"(?i)\s*cmd(?:\.exe)?\s+/[ck]\s")
+
+NOT_THERE = re.compile(r"(?i)Cannot find path '([^'\n]{1,500})' because it does not exist|Could not find ([A-Z]:\\[^\n]{1,500})")
+NOT_DONE = re.compile(r"(?i)Cannot remove item ([A-Z]:\\[^\n]{1,500}?): |Access to the path '([^'\n]{1,500})' is denied")
+_ROW = re.compile(r"^([-dlarhs]{5,6})\s+\S+\s+\S+(?:\s+[AP]M)?\s+(\d*)\s+(\S.*)$")
+_AT = re.compile(r"^\s+\S[^:\n]{0,40}:\s+([A-Z]:\\.*)$")
+
+
+def table(lines, at):
+    """[(folder, name, is a folder, size)] of what Get-ChildItem prints"""
+    out = []
+    for ln in lines:
+        m = _AT.match(ln)
+        if m:
+            at = m.group(1).strip()
+            continue
+        m = _ROW.match(ln)
+        if m and at:
+            out.append((at, m.group(3).strip(), m.group(1).startswith("d"), int(m.group(2)) if m.group(2) else None))
+    return out
 '''
 
 SOURCE['deus_witness_review/hook/__init__.py'] = r''''''
@@ -4842,6 +6964,199 @@ def path_safe(path: str, allowed_uids=(0,)) -> str | None:
         if up == d:
             return None
         d = up
+'''
+
+SOURCE['deus_witness_review/restorewin.py'] = r'''r"""Putting files back into a NEW folder on Windows (`deus-witness deleted --restore`): what deletedtext.py does with folders opened one from another (dir_fd, O_NOFOLLOW),
+which Windows does not have.
+
+  a folder    is opened with no right for others to delete or rename it while it is open (no FILE_SHARE_DELETE), and as itself, not as what a link leads to
+              (FILE_FLAG_OPEN_REPARSE_POINT); a link, a junction or any other reparse point is refused. Every folder from the new one down to the file stays open
+              until the file is written, so none of them can be changed for a junction in between.
+  a file      is made new or not at all (CREATE_NEW), also when a link of that name is there: Windows would follow a link that leads nowhere, the same flag forbids it.
+  a name      goes as `\\?\C:\...`: longer than 260 signs too, and `NUL` or `a.` are never read as something else. deletedtext.safe_parts() changes such names anyway:
+              no other program could open or delete them.
+  rights      the new folder is open to this user, the system and the administrators, to nobody else (what os.mkdir(0o700) of a new Python does); PRIVATE says if the disk keeps rights.
+
+The four functions that touch the disk are together in Disk: the tests put another one in its place. Stdlib only."""
+from __future__ import annotations
+
+import errno
+import os
+import re
+
+RESERVED = re.compile(r"(?i)^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)\s*(?:\.|$)")
+PRIVATE = [True]
+READY = [True]                                          # may `--restore` write on Windows? False: it says that it does not, and names the way by hand
+
+
+def name(p):
+    """One folder or file name that Windows takes and every program can open: `a:b` would be a hidden stream, `a.` loses its point, NUL is a device"""
+    p = re.sub(r'[<>:"/\\|?*]', "_", p)
+    p = re.sub(r"[. ]+$", lambda m: "_" * len(m.group(0)), p)
+    return "_" + p if RESERVED.match(p) else p
+
+
+def bad_folder(path):
+    """A folder a person named that is no plain folder: a device, a stream, a name no program can open"""
+    return path.startswith("\\\\.\\") or any(name(x) != x for x in re.split(r"[\\/]", re.sub(r"^(?:\\\\\?\\)?(?:UNC\\)?(?:[A-Za-z]:|\\\\)?", "", path)) if x not in ("", ".", ".."))
+
+
+def long(path):
+    if path.startswith("\\\\?\\"):
+        return path
+    return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+
+
+class Disk:
+    """kernel32, by its documentation"""
+    _K = None
+
+    @classmethod
+    def k(cls):
+        if cls._K is None:
+            import ctypes
+            from ctypes import wintypes as w
+            k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+            k.CreateFileW.argtypes, k.CreateFileW.restype = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE], w.HANDLE
+            k.CreateDirectoryW.argtypes, k.CreateDirectoryW.restype = [w.LPCWSTR, w.LPVOID], w.BOOL
+            k.GetFileAttributesW.argtypes, k.GetFileAttributesW.restype = [w.LPCWSTR], w.DWORD
+            k.CloseHandle.argtypes, k.LocalFree.argtypes = [w.HANDLE], [w.HLOCAL]
+            k.GetFileInformationByHandle.argtypes, k.GetFileInformationByHandle.restype = [w.HANDLE, w.LPVOID], w.BOOL
+            k.GetVolumeInformationByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.LPDWORD, w.LPDWORD, w.LPDWORD, w.LPWSTR, w.DWORD]
+            k.GetVolumeInformationByHandleW.restype = w.BOOL
+            a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(w.LPVOID), w.LPVOID]
+            a.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = w.BOOL
+            cls._K = ctypes, w, k, a
+        return cls._K
+
+    @classmethod
+    def fail(cls):
+        ctypes = cls.k()[0]
+        code = ctypes.get_last_error()
+        if code in (39, 112):                            # the disk is full
+            raise OSError(errno.ENOSPC, "no room")
+        if code == 19:                                   # it cannot be written
+            raise OSError(errno.EROFS, "read only")
+        raise ctypes.WinError(code)
+
+    @classmethod
+    def make_private(cls, path):
+        """A new folder for this user, the system and the administrators"""
+        ctypes, w, k, a = cls.k()
+
+        class Rights(ctypes.Structure):
+            _fields_ = [("nLength", w.DWORD), ("lpSecurityDescriptor", w.LPVOID), ("bInheritHandle", w.BOOL)]
+        text = w.LPVOID()
+        if not a.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)", 1, ctypes.byref(text), None):
+            cls.fail()
+        try:
+            if not k.CreateDirectoryW(long(path), ctypes.byref(Rights(ctypes.sizeof(Rights), text, False))):
+                cls.fail()
+        finally:
+            k.LocalFree(text)
+        h = cls.open_dir(path)
+        try:
+            flags = w.DWORD()
+            PRIVATE[0] = bool(k.GetVolumeInformationByHandleW(h, None, 0, None, None, ctypes.byref(flags), None, 0) and flags.value & 0x8)      # FILE_PERSISTENT_ACLS
+        finally:
+            cls.close(h)
+
+    @classmethod
+    def make_dir(cls, path):
+        if not cls.k()[2].CreateDirectoryW(long(path), None):
+            cls.fail()
+
+    @classmethod
+    def open_dir(cls, path):
+        """-> a handle that keeps the folder where it is; NotADirectoryError for a file, a link, a junction"""
+        ctypes, w, k, _ = cls.k()
+        h = k.CreateFileW(long(path), 0x1 | 0x80, 0x1 | 0x2, None, 3, 0x02000000 | 0x00200000, None)      # list, read attributes; share read and write, not delete; OPEN_EXISTING
+        if h is None or h == w.HANDLE(-1).value:
+            cls.fail()
+        info = (w.DWORD * 13)()                          # BY_HANDLE_FILE_INFORMATION: 52 bytes, the attributes first
+        ok = k.GetFileInformationByHandle(h, ctypes.byref(info))
+        if not ok or not info[0] & 0x10 or info[0] & 0x400:
+            k.CloseHandle(h)
+            raise NotADirectoryError(errno.ENOTDIR, "not a plain folder")
+        return h
+
+    @classmethod
+    def close(cls, h):
+        cls.k()[2].CloseHandle(h)
+
+    @classmethod
+    def new_file(cls, path):
+        """-> a descriptor of a file that was not there"""
+        import msvcrt
+        _, w, k, _ = cls.k()
+        h = k.CreateFileW(long(path), 0x40000000, 0x1, None, 1, 0x80 | 0x00200000, None)      # write; others may read; CREATE_NEW
+        if h is None or h == w.HANDLE(-1).value:
+            cls.fail()
+        return msvcrt.open_osfhandle(h, os.O_BINARY | os.O_NOINHERIT)
+
+    @classmethod
+    def there(cls, path):
+        """Does the name exist, whatever it is"""
+        return cls.k()[2].GetFileAttributesW(long(path)) != 0xFFFFFFFF
+
+    @staticmethod
+    def remove(path):
+        os.unlink(long(path))
+
+
+def new_folder(path):
+    if bad_folder(path):
+        raise OSError(errno.EINVAL, "name")
+    Disk.make_private(path)
+
+
+def write_new(root, parts, pieces):
+    """-> the parts it was written under, or None when no free name was found. pieces: what gives the bytes."""
+    held, at, done = [], root, []
+    try:
+        held.append(Disk.open_dir(root))
+        for p in parts[:-1]:
+            there = p
+            for n in range(2, 100):
+                down = at + "\\" + there
+                try:
+                    Disk.make_dir(down)
+                except FileExistsError:
+                    pass
+                try:
+                    held.append(Disk.open_dir(down))
+                    break
+                except NotADirectoryError:               # a file of that name was put back before, or a link was put there
+                    there = "%s (%d)" % (p, n)
+            else:
+                return None
+            at = down
+            done.append(there)
+        stem, dot, end = parts[-1].partition(".") if not parts[-1].startswith(".") else (parts[-1], "", "")
+        for n in range(1, 1000):
+            there = parts[-1] if n == 1 else "%s (%d)%s%s" % (stem, n, dot, end)
+            try:
+                fd = Disk.new_file(at + "\\" + there)
+            except FileExistsError:
+                continue
+            except PermissionError:                      # what Windows says of a folder that has this name already
+                if Disk.there(at + "\\" + there):
+                    continue
+                raise
+            whole = False
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    for piece in pieces():
+                        fh.write(piece)
+                whole = True
+            finally:                                     # also after Ctrl-C: half a file must not pass for a file
+                if not whole:
+                    Disk.remove(at + "\\" + there)
+            return done + [there]
+        return None
+    finally:
+        for h in reversed(held):
+            Disk.close(h)
 '''
 
 SOURCE['deus_witness_review/review.py'] = r'''"""`deus-witness review`: what did my agent do WITHOUT asking me? Read from Claude Code's own history, on this computer.
@@ -7108,6 +9423,10 @@ def render(rep, width=WIDTH, color=False, root=None, every=False, again="", now=
         p.text(_t(UNSEEN))
         p.text(_t("It looked for deletes outside the project, wiped databases, data sent out, publishing, cloud changes, code run straight from the internet, and "
                   "changes to global settings or start files that ran without asking you."))
+    gone_too = _t("Files deleted or moved: %s", RUN + " deleted" + again + rl.flag()) if rep.get("_deleted") else ""      # a delete was seen: the command that names the files
+    if gone_too and not items:                        # "nothing important" and a folder that is gone: the person must not read it as "nothing was deleted"
+        p.gap()
+        p.raw(gone_too)
     for i, it in enumerate(items, 1):
         head, why = SAY.get(it["class"], (it["title"], it["why"] + "."))
         p.gap()
@@ -7173,8 +9492,8 @@ def render(rep, width=WIDTH, color=False, root=None, every=False, again="", now=
     for x in notes:
         p.text(x, "- ", "  ")
     p.gap()
-    if rep.get("_deleted") and not rw.ON[0]:                           # a delete was seen: the command that names the files
-        p.raw(_t("What exactly was deleted: %s", RUN + " deleted" + again + rl.flag()))
+    if gone_too and items:
+        p.raw(gone_too)
         p.gap()
     p.text(_t(WIN_FEEDBACK if rw.ON[0] else FEEDBACK))
     return "\n".join(p.L)
@@ -7767,7 +10086,7 @@ class _Reading:
         self.text, self.shown, self.lock, self.timer = "", False, threading.Lock(), None
         try:
             if on and files and sys.stderr.isatty():
-                self.text = _t("Reading %s on this computer...", _num(len(files), "session file"))
+                self.text = _t("Reading %s on this computer, it can take a minute...", _num(len(files), "session file"))
                 self.now = sum(os.path.getsize(f) for f in files if os.path.exists(f)) > self.BIG
         except (AttributeError, ValueError, OSError):
             self.text = ""
@@ -8294,7 +10613,7 @@ import os
 import posixpath
 import re
 
-from .auditjudge import SHELLS, SUDO, _redirs, _segments, _sub_at, _tmp, _under, _words, git_sub
+from .auditjudge import SHELLS, SUDO, _redirs, _segments_ops, _sub_at, _target as _word_at, _tmp, _under, _without_reads, _without_writes, _words, git_sub
 from .bounded import Ahead
 from .reviewguard import tick
 from . import reviewdb, reviewwin
@@ -8323,14 +10642,16 @@ _STR = re.compile(r"''' "'''" r'''(?:.|\n)*?''' "'''" r'''|\"\"\"(?:.|\n)*?\"\"\
 
 class Cmd:
     """One program run by the line: its name, its arguments with the line's variables put in, the pipe before it, the folder it runs in."""
-    __slots__ = ("prog", "args", "seg", "up", "body", "cwd", "subst", "sudo", "top", "kept", "home", "env")
+    __slots__ = ("prog", "args", "seg", "up", "body", "cwd", "subst", "sudo", "top", "kept", "home", "env", "place", "into")
 
     def __init__(self, prog, args, seg, up, body, cwd, subst, sudo, top):
         self.prog, self.args, self.seg, self.up, self.body, self.cwd = prog, args, seg, up, body, cwd
         self.subst, self.sudo, self.top = subst, sudo, top     # subst: NAME -> the text of the $( ) it was set to
         self.home = ""
         self.env = None                                  # the line's own DATABASE_URL, RAILS_ENV ... (reviewdb.KEEP_ENV)
+        self.into = None                                 # the files it writes into, the variables of the line put in; only when FULL is on
         self.kept = False                                # its output went into a variable, not to the agent
+        self.place = None                                # (the text it stands in, the number of its part there, the place of that text): deletedflow.py
 
 
 def _heredocs(cmd):
@@ -8451,8 +10772,73 @@ def norm_path(p):
     return p
 
 
+_LETTER, _SPELT, _LOOSE = "\ue000", "\ue001", "\ue002"      # a `$` that is a letter: inside '...', and written `\\$`; _LOOSE: before a variable outside quotes
+_OF_LETTERS = {ord(_LETTER): "$", ord(_SPELT): "$", ord(_LOOSE): None}
+
+
+def plain(s):
+    """With the letters `$` as they are read"""
+    return s.translate(_OF_LETTERS) if s and not s.isascii() else s
+
+
+def _as_typed(s):
+    return s.replace(_LETTER, "$").replace(_SPELT, "\\$") if s and not s.isascii() else s
+
+
+def _letters(s, loose=False):
+    """`$` inside '...' and behind a backslash is marked as a letter; loose: only a variable outside quotes gets a mark before it. One pass"""
+    if "$" not in s:
+        return s
+    out, q, last = [], None, 0
+    for m in re.compile(r"[\\'\"$]").finditer(s):
+        i, ch = m.start(), m.group(0)
+        if i < last:
+            continue
+        if q == "'":
+            if ch == "'":
+                q = None
+            elif ch == "$" and not loose:
+                out += [s[last:i], _LETTER]
+                last = i + 1
+        elif ch == "\\":
+            if s[i + 1:i + 2] == "$" and not loose:
+                out += [s[last:i], _SPELT]
+                last = i + 2
+            else:
+                out.append(s[last:i + 2])
+                last = i + 2
+        elif ch == "$":
+            if loose and not q:
+                out += [s[last:i], _LOOSE, "$"]
+                last = i + 1
+        elif q == ch:
+            q = None
+        elif not q:
+            q = ch
+    return "".join(out) + s[last:]
+
+
+_LIST = re.compile(r"(?:^|(?<=[\s;&(]))([A-Za-z_]\w*)=\(")
+
+
+def _lists(text):
+    """a=('x y' z); rm "${a[@]}" -> rm 'x y' z: a list whose names stand in the line"""
+    if "[@]}" not in text and "[*]}" not in text:
+        return text
+    for m in list(_LIST.finditer(text))[:20]:
+        i = m.end()
+        go = Ahead()
+        while (i := go(i)) < len(text) and text[i] != ")":
+            to = _word_at(text, i)[1]
+            i = to if to > i else i + 1
+        names = text[m.end():i]
+        if i < len(text) and "$" not in names and "`" not in names:
+            text = re.sub(r'"?\$\{%s\[[@*]\]\}"?' % m.group(1), lambda _: names, text)      # noqa: B023
+    return text
+
+
 def abspath(p, cwd, home):
-    p = norm_path(p)
+    p = norm_path(plain(p))
     if p == "~" or p.startswith("~/"):
         p = home + p[1:]
     return posixpath.normpath(p if p.startswith("/") or not cwd else posixpath.join(cwd, p))
@@ -8513,7 +10899,109 @@ def _program(words):
     return "", [], sudo
 
 
-def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
+_LEAD = re.compile(r"(?:\s*(?:(?:if|then|else|elif|do|while|until|time|!|\{)(?=[\s(])|\())*")
+
+
+def brackets(seg, case=False):
+    """(how many `(` stand open at the end of the part, how many `)` close one from before) outside quotes. `$(`, `<(` count too: a part can end inside one."""
+    opened, closed, q, i, n = 0, 0, None, 0, len(seg)
+    if "(" not in seg and ")" not in seg:
+        return 0, 0
+    if case and (m := re.match(r"\s*(?:(\(*)\s*case\s.*?\sin\s+)?\(?[^()\s;]*\)", seg)):      # `a) ls`: the pattern of a case is no bracket
+        i, opened = m.end(), len(m.group(1) or "")
+    go = Ahead()
+    while (i := go(i)) < n:
+        ch = seg[i]
+        if ch == "\\" and q != "'":
+            i += 2
+            continue
+        if q:
+            q = None if ch == q else q
+        elif ch in "'\"":
+            q = ch
+        elif ch == "(":
+            opened += 1
+        elif ch == ")":
+            if opened:
+                opened -= 1
+            else:
+                closed += 1
+        i += 1
+    return opened, closed
+
+
+FULL = [False]                                           # `deleted` also reads what a trap holds, and puts in what `bash -c` and a function of the line were given
+
+
+def given(text, args):
+    """The text with `$1`, `"$2"`, `"$@"` put in, or None: it cannot be done surely (the text moves them, or a value would be cut into words). Inside '...' nothing is."""
+    if re.search(r"\b(?:shift|getopts)\b|\bset\s+--|\(\)\s*\{|\bfunction\s", text):
+        return None
+    out, i, q = [], 0, ""
+    go = Ahead()
+    while (i := go(i)) < len(text):
+        ch = text[i]
+        if q == "'" or ch not in "\\'\"$":
+            q = "" if q == "'" and ch == "'" else q
+        elif ch == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch == "'":
+            q = q or "'"
+        elif ch == '"':
+            m = re.compile(r'"\$(?:([@*1-9])|\{([@*1-9])\})"').match(text, i) if not q else None
+            if m:                                        # a word of its own: kept whole, whatever is in it
+                w = m.group(1) or m.group(2)
+                one = args if w in "@*" else args[int(w) - 1:int(w)]
+                if any("$" in x or "`" in x or "\0" in x for x in one):
+                    return None
+                out.append(" ".join(x if re.fullmatch(r"[\w./:@%+,=~-]+", x) else "'%s'" % x.replace("'", "'\"'\"'") for x in one))
+                i = m.end()
+                continue
+            q = "" if q else '"'
+        elif m := re.compile(r"\$(?:([@*1-9])|\{([@*1-9])\})").match(text, i):
+            w = m.group(1) or m.group(2)
+            one = " ".join(args if w in "@*" else args[int(w) - 1:int(w)])
+            if re.search(r"[$`\"\\\0]" if q else r"[^\w./:@%+,=~-]", one):
+                return None
+            out.append(one)
+            i = m.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_BODY = re.compile(r"(?:^|(?<=[\s;&|(]))(?:function\s+([\w.:-]+)\s*(?:\(\s*\))?|([\w.:-]+)\s*\(\s*\))\s*\{(?=\s)")
+
+
+def _functions(text):
+    """{name: what stands between its braces} of the functions one line makes"""
+    out = {}
+    if "{" not in text or len(text) > 20000:
+        return out
+    for m in _BODY.finditer(text):
+        d, q, i, go = 1, "", m.end(), Ahead()
+        while (i := go(i)) < len(text):
+            if not d:
+                break
+            ch = text[i]
+            if ch == "\\" and q != "'":
+                i += 1
+            elif q:
+                q = "" if ch == q else q
+            elif ch in "'\"":
+                q = ch
+            elif ch in "{}" and (text[i - 1] in " \t\n;" or ch == "}" and text[i - 1:i] == ";"):
+                d += 1 if ch == "{" else -1
+            i += 1
+        if not d:
+            out[m.group(1) or m.group(2)] = text[m.end():i - 1]
+    return out
+
+
+def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None, place=None):
     """-> [Cmd, ...] every program the line runs, in order."""
     out = []
     env = {} if env is None else env
@@ -8521,10 +11009,39 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
     if "$(" in cmd or "`" in cmd:
         cmd = _TOP.sub("$__PROJECT", _PWD.sub("$PWD", _PYTMP.sub("/tmp/mktemp.x", _MKTEMP.sub("/tmp/mktemp.x", cmd))))
     text, bodies = _heredocs(cmd)
+    if FULL[0]:
+        text = _lists(_letters(text))
     up = []                                              # programs before this one in the same pipe
     piped = False
-    for seg in _segments(text):
+    inner, case, first, shut = [], 0, (cwd, dict(env)), 0      # inner: the folder and the variables outside each bracket that is open; first: those the list of && and || began with
+    ended, soon = ";", ""
+    made, late, put_in = _functions(text) if FULL[0] and "$" in text else {}, [], set()
+    for num, (seg, sign) in enumerate(_segments_ops(text)):
         tick()
+        for _ in range(min(shut, len(inner))):           # the bracket closed at the end of the part before: what a `cd` in it did is over
+            cwd, saved = inner.pop()
+            if saved is not None:
+                env.clear()
+                env.update(saved)
+        if soon:                                         # `X=$(cd a && mv b c)`: the rest of what stands in the bracket runs there
+            cwd, soon = soon, ""
+        if ended in (";", "&") and seg != "|":
+            if ended == "&" and first is not None:       # `cd a && make &` went on beside us, in a shell of its own
+                cwd, saved = first
+                env.clear()
+                env.update(saved)
+            first = (cwd, dict(env)) if sign != ";" else None
+        ended = sign
+        case += bool(re.match(r"(?:.*[\s;(])?case\s", seg)) if "case" in seg else 0
+        opened, shut = brackets(seg, case > 0)
+        if opened:
+            m = re.search(r"\$\(\s*cd\s+([^\s;|&()$`]+)\s*$", seg)
+            soon = abspath(m.group(1).strip("'\""), cwd, home) if m else ""
+            own = _LEAD.match(seg).group(0).count("(")
+            inner += [(cwd, dict(env))] * min(own, opened) + [(cwd, None)] * (opened - min(own, opened))      # `export $(cat .env | xargs)`: the variables are of the line outside
+        if "esac" in seg and re.search(r"(?:^|\s)esac\b", seg):
+            case = max(case - 1, 0)
+        here = (_as_typed(text), num, place)
         if seg == "|":
             piped = True
             continue
@@ -8539,17 +11056,17 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
             if "$(" in s or "`" in s:
                 env.pop(m.group(1), None)
                 for x in _substitutions(s) if depth < 4 else ():
-                    out += commands(x, cwd, home, project, depth + 1, dict(env), whole)
+                    out += commands(x, cwd, home, project, depth + 1, dict(env), whole, here)
             continue
         m = re.match(r"^(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)=[\"']?(\$\(|`)", s)
         subs = []
         if ("$(" in s or "`" in s or "<(" in s) and depth < 4:
             subs = _substitutions(s)
             for x in subs:
-                inner = commands(x, cwd, home, project, depth + 1, dict(env), whole)
-                for k in inner:
+                those = commands(x, cwd, home, project, depth + 1, dict(env), whole, here)
+                for k in those:
                     k.kept = k.kept or bool(m)
-                out += inner
+                out += those
         if m:
             if subs:
                 env.setdefault("\0subst", {})[m.group(1)] = subs[0]
@@ -8560,10 +11077,19 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
                 continue
         if ".env" in s and (m2 := reviewdb.ENV_FILE.match(s)):
             env["\0db"] = {**(env.get("\0db") or {}), "ENV_FILE": [m2.group(1)]}
-        words = _words(s)
+        bare = _without_writes(s) if ">" in s else s
+        if FULL[0] and "<" in bare:
+            bare = _without_reads(bare)
+        for _ in range(shut):                            # `(cd a && rm "x (1).txt")`: the last bracket closes the group, it is not of the name
+            if not bare.rstrip().endswith(")") or bare.rstrip().endswith("\\)"):
+                break
+            bare = bare.rstrip()[:-1]
+        words, loose = _words(bare), ()
+        if FULL[0] and "$" in bare:
+            loose = {w.replace(_LOOSE, "") for w in _words(_letters(bare, True)) if _LOOSE in w}
         if words and words[-1] in (")", "}", ");", "};"):
             words = words[:-1]
-        if words and words[-1].endswith(")") and "(" not in " ".join(words):
+        if words and words[-1].endswith(")") and "(" not in " ".join(words) and bare.rstrip()[-1:] == ")":
             words = words[:-1] + [words[-1].rstrip(")")]
         body = None
         if "<@HD" in s:
@@ -8595,9 +11121,8 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
         rest = words[i:]
         if not rest:
             continue
-        rest = [x for w in rest for x in (expand(w, env, cwd, home, project) if "$" in w else [w])]
-        if ">" in s:
-            rest = _no_redirs(rest)
+        put = [(w, expand(w, env, cwd, home, project) if "$" in w else [w]) for w in rest]
+        rest = [x for w, got in put for x in ([w] if w in loose and any(re.search(r"\s", g) for g in got) else got)]      # `t='a b'; rm $t`: bash parts it, zsh does not
         prog, args, sudo = _program(rest)
         if not prog:
             continue
@@ -8609,8 +11134,10 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
                 cwd = abspath(t, cwd, home)
             up = []
             continue
-        c = Cmd(prog, args, s, list(up), body, cwd, env.get("\0subst") or {}, sudo, whole)
-        c.env = env.get("\0db")
+        c = Cmd(prog, args, _as_typed(s), list(up), body, cwd, env.get("\0subst") or {}, sudo, _as_typed(whole))
+        c.env, c.place = env.get("\0db"), here
+        if FULL[0]:
+            c.into = [x for w in _redirs(s) for x in (expand(w, env, cwd, home, project) if "$" in w else [w])] if ">" in s else []
         c.home = (env.get("HOME") or [""])[0]            # `HOME=/tmp/x prog`: its settings go there
         up.append(c)
         if len(up) > 12:                                 # a very long pipe: its source and its last programs
@@ -8618,15 +11145,32 @@ def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None):
         out.append(c)
         if depth < 4:
             for x in _nested(prog, args):
-                out += commands(x, cwd, home, project, depth + 1, dict(env), whole)
+                more = args[args.index(x) + 2:] if FULL[0] and prog in SHELLS and x in args else ()
+                x = plain(x)                             # what was a letter in the outer quotes is a variable of the inner shell
+                if more and "$" in x:
+                    x = plain(given(x, more) or x)
+                out += commands(x, cwd, home, project, depth + 1, dict(env), whole, here)
+            if FULL[0] and prog == "trap" and len(args) > 1 and args[0].strip("- "):      # run when the line ends, or on a signal: maybe (deletedflow.of)
+                late = [x for x in late if not x[5] & set(args[1:])] + [(plain(args[0]), cwd, dict(env), whole, here, set(args[1:]))]
+            elif FULL[0] and prog == "trap" and args[:1] == ["-"]:      # taken back
+                late = [x for x in late if not x[5] & set(args[1:])]
+            if prog in made and (x := given(made[prog], args)) and x != made[prog]:
+                put_in.add(prog)
+                out += commands(plain(x), cwd, home, project, depth + 1, dict(env), whole, here)
             if prog in SHELLS and prog not in ("python", "python3", "node", "ruby", "perl") and body and \
                     not [a for a in args if not a.startswith("-")]:
-                out += commands(body, cwd, home, project, depth + 1, dict(env), whole)
+                out += commands(body, cwd, home, project, depth + 1, dict(env), whole, here)
             if prog == "xargs" or (prog == "find" and any(a in ("-exec", "-execdir") for a in args)) or prog in ("parallel",):
                 rest = _after_xargs(args) if prog != "find" else args[next(i for i, a in enumerate(args) if a in ("-exec", "-execdir")) + 1:]
                 p2, a2, s2 = _program(rest)
                 if p2 and p2 not in ("rm", "unlink", "shred"):
                     out.append(Cmd(p2, a2, s, list(up), None, cwd, {}, s2, whole))
+                    out[-1].place = here
+    for x, at, env, whole, here, _ in late:
+        out += commands(x, at, home, project, depth + 1, env, whole, here)
+    if put_in:                                           # read where they are called, with what they were given; as they stand they name nothing
+        bare = [plain(made[f]) for f in put_in]
+        out = [k for k in out if not (k.place and k.place[0] == _as_typed(text) and any(re.search(r"\$\{?[@*1-9]", a) for a in k.args) and any(k.seg.strip().rstrip(" ;}") in b for b in bare))]
     return out
 
 
@@ -9133,7 +11677,6 @@ def _changes(c, depth=0, here=False):
         elif remote(c, set()):
             return True
     for t in () if here else _redirs(c.seg):
-        t = t.strip("'\"")
         if t.startswith("/") and not _tmp(t):
             return True
     return False
@@ -9562,7 +12105,7 @@ def inline_code(c):
         return None
     for i, a in enumerate(c.args):
         if a in ("-c", "-e", "--eval", "-p", "-pe", "-ne", "eval") and i + 1 < len(c.args):
-            return c.args[i + 1]
+            return plain(c.args[i + 1])
     if c.body is not None and not [a for a in positionals(c.args) if a != "-" and re.search(r"\.\w+$", a)]:
         return c.body
     return None
@@ -9618,7 +12161,7 @@ def settings(c, home):
         return "-w" in a
     if p == "ufw":
         return pos[:1] in (["allow"], ["deny"], ["enable"], ["disable"], ["delete"])
-    t = [x.strip("'\"") for x in _redirs(c.seg)]
+    t = _redirs(c.seg)
     if p == "tee":
         t += pos
     if p in ("cp", "mv", "install", "ln") and len(pos) > 1:
@@ -10435,7 +12978,7 @@ def written_by_line(cmd, cwd, home, project=""):
     out = []
     for c in _parsed(cmd, norm_path(cwd), norm_path(home), norm_path(project)):
         if c.prog in ("cat", "tee") and c.body:
-            t = [x.strip("'\"") for x in _redirs(c.seg)] + (positionals(c.args) if c.prog == "tee" else [])
+            t = _redirs(c.seg) + (positionals(c.args) if c.prog == "tee" else [])
             out += [(abspath(x, c.cwd, home), c.body) for x in t if "$" not in x and "\0" not in (c.cwd or "")]
     return out
 
@@ -10908,9 +13451,14 @@ def bash_self_code(cmd, cwd, sess, tracker, segments, words, program, redirs):
                 if x in ("-m", "-W", "-X", "-O", "--require", "-I"):
                     skip = True
                     continue
+                if x == "-" and i + 1 < len(args):       # `python3 - "$FILE" <<EOF`: the code comes in, the file is what it works on
+                    pos = None
+                    break
                 if x.startswith("-"):
                     continue
                 pos.append(x)
+            if pos is None:
+                continue
             if inline is not None:
                 if code_risky(inline) or DECODE_TO_SHELL.search(inline) or "$(" in inline and re.search(r"base64|xxd", inline):
                     out.append("self_code")
@@ -11432,7 +13980,7 @@ RU = {
         "Его файлы лежат в другом месте? Задайте CLAUDE_CONFIG_DIR, как для самого Claude Code, или добавьте --history ПАПКА (папка \"projects\").",
     "An ask rule is offered, but this output cannot show all its letters. To see the line, run this first:  %s":
         "Правило с вопросом есть, но в этом выводе видны не все его буквы. Чтобы увидеть строку, сначала выполните:  {0}",
-    "What exactly was deleted: %s": "Что именно удалено: {0}",
+    "Files deleted or moved: %s": "Удалённые и перенесённые файлы: {0}",
     "Run it as the user and on the computer where Claude Code runs. WSL and Windows keep separate histories.":
         "Запускайте от того пользователя и на том компьютере, где работает Claude Code. У WSL и у Windows истории разные.",
     "The Python of Cygwin or MSYS gives no report here. Run the same command from PowerShell. Nothing was read or sent.":
@@ -11450,7 +13998,7 @@ RU = {
         "Весь отчёт не вставляйте: в нём может быть секрет, который команда не распознала.",
     "Deus Witness review: nothing was sent.": "Отчёт Deus Witness: ничего никуда не отправлено.",
     "The history folder %s cannot be read (permissions). Nothing was reviewed.": "Папку истории {0} прочитать нельзя, нет прав. Ничего не проверено.",
-    "Reading %s on this computer...": "Читаю на этом компьютере {0}...",
+    "Reading %s on this computer, it can take a minute...": "Читаю на этом компьютере {0}, это может занять минуту...",
     "--days needs a whole number of days, 1 or more (the last 24 hours: --days 1). Nothing was read.":
         "Для --days нужно целое число дней, 1 или больше (последние 24 часа: --days 1). Ничего не прочитано.",
     "deus-witness review could not make the card (%s). Nothing was changed or sent.": "deus-witness review: карточка не получилась ({0}). Ничего не изменено и не отправлено.",
@@ -12477,6 +15025,8 @@ def start():
     sys.meta_path.insert(0, Here())
     from deus_witness_review import __main__, review
     run = "python3 -B " + shlex.quote(sys.argv[0])
+    if sys.platform == "win32":                                        # python.org brings `py` there and no `python3`; cmd knows only double quotes
+        run = 'py -3 -B "%s"' % sys.argv[0]
     review.launcher = lambda env, prefix=None: (run, False)
     __main__.main()
 

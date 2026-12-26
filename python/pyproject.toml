@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deus-witness"
-version = "0.2.129"
+version = "0.2.130"
 description = "See which files Claude Code deleted and what it did without asking: two commands that read its history on your computer and send nothing. A separate hook and MCP proxy ask you through our server."
 readme = "README.md"
 requires-python = ">=3.10"

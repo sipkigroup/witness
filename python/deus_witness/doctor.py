@@ -299,8 +299,11 @@ def render(r: dict) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall", "review", "deleted", "ask-next-time")
-USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plugin, account, sandbox, first question\n"
+SUBCOMMANDS = ("deleted", "review", "ask-next-time", "start", "doctor", "try", "run", "audit", "lock", "jail", "uninstall")
+USAGE = ("deus-witness deleted [NAME] [--restore]     <- files gone? what Claude Code deleted or moved; no account, nothing is sent\n"
+         "       deus-witness review                         <- what it did without asking; no account, nothing is sent\n"
+         "       deus-witness ask-next-time RULE [--project DIR]\n"
+         "       deus-witness start [--project DIR]          <- be asked on your phone, through our server: plugin, account, sandbox, first question\n"
          "       deus-witness audit [--json] [--project DIR]\n"
          "       deus-witness audit start | stop [--delete] | status | report [--days N] [--json] [--share FILE]\n"
          "       deus-witness try [--project DIR] [--no-browser] [--force]\n"
@@ -311,8 +314,14 @@ USAGE = ("deus-witness start [--project DIR]          <- new here? this one: plu
          "       deus-witness uninstall [--yes] [--forget-key] [--lang ru]\n"
          "       deus-witness --version\n"
          "       deus-witness [--url U] [--no-verify-aar] -- <upstream MCP server command...>")
-EPILOG_TEMPLATE = """commands:
-  start     NEW HERE? Start with this, in your project's folder: adds the Witness plugin to Claude Code, makes a trial account (two
+EPILOG_TEMPLATE = """on this computer only, no account:
+  deleted   which files Claude Code deleted or moved, and which text its history still holds; --restore writes that text into a new
+            folder, never over a file (see: deus-witness deleted --help)
+  review    up to three steps it took without asking that look most important (see: deus-witness review --help)
+  ask-next-time
+            make Claude Code itself ask before such a step from now on (see: deus-witness ask-next-time --help)
+questions on your phone and the rest:
+  start     to be asked on your phone, start with this, in your project's folder: adds the Witness plugin to Claude Code, makes a trial account (two
             passkey touches on the page it opens), turns on the sandbox you ticked there, starts Claude Code with one trial question
             (see: deus-witness start --help)
   audit     how open is your Claude Code to the agent: grade A-F, what it can do without asking, how to close each (read only, no
@@ -348,12 +357,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="deus-witness", formatter_class=argparse.RawDescriptionHelpFormatter, usage=USAGE, epilog=epilog(links.configured_url()))
     sub = ap.add_subparsers(dest="cmd", required=True)
     # the other subcommands are served by cli() before this parser runs; they are registered here only so that --help lists them all
-    for name, hlp in (("start", "NEW HERE? one command: plugin, trial account, sandbox, first question (start here)"),
+    for name, hlp in (("deleted", "what did Claude Code delete or move? deus-witness deleted NAME looks for one file"),
+                      ("review", "what did my agent do WITHOUT asking? reads Claude Code's history here, shows the 3 most important"),
+                      ("ask-next-time", "ask before this kind of call from now on: deus-witness ask-next-time 'Bash(npm publish:*)'"),
+                      ("start", "be asked on your phone: plugin, trial account, sandbox, first question (works through our server)"),
                       ("try", "make a trial account in one command (agent key saved locally, passkey touches in the browser)"),
                       ("run", "run Claude Code in CI / cron and fail when the Witness hook did not run in it"),
-                      ("review", "what did my agent do WITHOUT asking? reads Claude Code's history here, shows the 3 most important"),
-                      ("deleted", "what did Claude Code delete or move? deus-witness deleted NAME looks for one file"),
-                      ("ask-next-time", "ask before this kind of call from now on: deus-witness ask-next-time 'Bash(npm publish:*)'"),
                       ("audit", "how open is your Claude Code: grade A-F, no account, no network (also: audit start|stop|status|report)"),
                       ("lock", "pin the Witness hook with Claude Code managed settings (--print, --plan, --check)"),
                       ("jail", "run the agent under its own OS account (--plan, --check, run -- <agent>)"),

@@ -80,8 +80,8 @@ RU = {
     "Done: Claude Code runs as it did before Witness (start a new Claude Code session).": "Готово: Claude Code работает так же, как до Witness (начните новую сессию Claude Code).",
     "Your account and its journal stay on the server until you delete the account: %s/devices.html (Delete account).":
         "Ваш аккаунт и его журнал остаются на сервере, пока вы не удалите аккаунт: {0}/devices.html (Удалить аккаунт).",
-    "What uvx downloaded stays in uv's cache: `uv cache clean` removes it, with what other tools of uv keep there.":
-        "Скачанное командой uvx остаётся в кэше uv: `uv cache clean` уберёт его, вместе с тем, что там держат другие программы uv.",
+    "What uvx downloaded stays in uv's cache: `uv cache clean` removes it, with what other tools of uv keep there. A Python that uv downloaded: `uv python list --only-installed`, then `uv python uninstall VERSION`.":
+        "Скачанное командой uvx остаётся в кэше uv: `uv cache clean` уберёт его, вместе с тем, что там держат другие программы uv. Скачанный Python: `uv python list --only-installed`, затем `uv python uninstall ВЕРСИЯ`.",
     "Questions or a problem? %s - answers right away.": "Вопрос или что-то не так? {0} - отвечаем сразу.",
 }
 
@@ -201,7 +201,7 @@ def _only_local(e, o, out, tty, ask, rules) -> int:
 
 
 def _cache():
-    return _t("What uvx downloaded stays in uv's cache: `uv cache clean` removes it, with what other tools of uv keep there.")
+    return _t("What uvx downloaded stays in uv's cache: `uv cache clean` removes it, with what other tools of uv keep there. A Python that uv downloaded: `uv python list --only-installed`, then `uv python uninstall VERSION`.")
 
 
 def _help():

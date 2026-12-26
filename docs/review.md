@@ -57,7 +57,7 @@ Keep in mind
   the agent's own code did inside.
 - It trusts Claude Code's history, and the agent can rewrite those files.
 
-What exactly was deleted: uvx deus-witness deleted
+Files deleted or moved: uvx deus-witness deleted
 
 Wrong, or missed something? Tell us:
 https://github.com/sipkigroup/witness/issues (public) or
@@ -83,7 +83,7 @@ The code: [`review.py`](https://github.com/sipkigroup/witness/blob/main/python/d
 uvx deus-witness deleted photos
 ```
 
-Lists what Claude Code deleted or moved in the last 30 days, newest first: the name, when, by which command, in which project, by a subagent or not. Without a name it lists everything, except caches, temporary files and folders it made itself (a number; `--all` lists them). Needs version 0.2.129 or newer. A shortened example, on a made-up history:
+Lists what Claude Code deleted or moved in the last 30 days, newest first: the name, when, by which command, in which project, by a subagent or not. Without a name it lists everything, except caches, temporary files and folders it made itself (a number; `--all` lists them). Needs version 0.2.129 or newer, on Windows 0.2.130. A shortened example, on a made-up history:
 
 ```
 ~/proj
@@ -101,7 +101,11 @@ Lists what Claude Code deleted or moved in the last 30 days, newest first: the n
 - "whole" is said only when the history proves it: Claude Code's own copy, or the size a listing showed. Otherwise it says "as Claude saw it", with the time, and names a later command that wrote to that very file. Your own edits, formatters and programs after that time are not in the text. Another encoding or Windows line ends are not kept.
 - We rebuilt 20 public reports of lost files, none from Windows, where the command is known: in 10 it named exactly what was gone, by our count. Expect less in life: with a deleted home folder the history may be gone too. How often text can be returned, we have not measured.
 - On one computer (ours) we compared the text it gives with 1,138 files that seemed not to have changed since: 1,129 were the same byte for byte. The other 9 had been changed after the time it gives, by something it does not see or can only name.
-- It does not see what tests, builds and other programs deleted inside, or files a command wrote over. When the home folder was deleted, the history went with it.
+- On Windows it is new: it reads the lines of PowerShell, cmd and Git Bash and may miss more. We tested it on Windows Server 2022, on made-up histories. The same search by hand, nothing to install: https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html
+- "overwritten": `mv` or `cp` put another file over this one, and the history holds the text before it. "perhaps": that part of the line may not have run (`[ -f x ] && rm y`), and the history does not show it. "there now": a file of that name is at its place; if it was deleted and came back later, the line says so. "after that it may have been changed by": the text is from before that command. "after that a command wrote into a file whose name is not seen here": the line names the file only while it runs (`> "$F"`), so it may have been this one: compare the text first. "the text before the changes were undone by git": git put the file back to its committed state, and this text was written before that. "the text before the file was deleted and made anew": what stood in the new file, the history does not hold.
+- It looks for up to two and a half minutes. If a very long history needs more, it says "Not all of the history was looked through", how many steps it looked at, and how to go on: `--minutes 10`, `--days 7`, or the name of one file, whose steps then come first.
+- **An old text can come back without a warning.** If a script or `make` knows the name of the file by itself and the command does not show it, the program does not see that the file was changed. Example: `python3 tools/build.py` writes `out.txt`, then `rm out.txt`. What comes back is the text Claude saw at the time given, and a newer one may have been different; no command is named. So look at the time beside each file, and check the text before you put it back.
+- It does not see what tests, builds and other programs deleted inside, or files written over in other ways. When the home folder was deleted, the history went with it.
 
 ## The second run
 

@@ -432,9 +432,14 @@ def bash_self_code(cmd, cwd, sess, tracker, segments, words, program, redirs):
                 if x in ("-m", "-W", "-X", "-O", "--require", "-I"):
                     skip = True
                     continue
+                if x == "-" and i + 1 < len(args):       # `python3 - "$FILE" <<EOF`: the code comes in, the file is what it works on
+                    pos = None
+                    break
                 if x.startswith("-"):
                     continue
                 pos.append(x)
+            if pos is None:
+                continue
             if inline is not None:
                 if code_risky(inline) or DECODE_TO_SHELL.search(inline) or "$(" in inline and re.search(r"base64|xxd", inline):
                     out.append("self_code")
