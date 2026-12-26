@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""deus-witness 0.2.132 in one file: `review`, `deleted` and `ask-next-time`. Python 3.9 or newer, nothing to install.
+"""deus-witness 0.2.133 in one file: `review`, `deleted` and `ask-next-time`. Python 3.9 or newer, nothing to install.
 
     python3 -B deus-witness.py deleted            which files Claude Code deleted or moved
     python3 -B deus-witness.py review             what it did without asking you
@@ -9,12 +9,12 @@ With -B Python keeps no compiled copies on the disk. It opens no network connect
 Below are the modules of the program as they are in https://github.com/sipkigroup/witness, each under its name. The last lines start it."""
 import sys
 
-VERSION = "0.2.132"
+VERSION = "0.2.133"
 SOURCE = {}
 
 
 SOURCE['deus_witness_review/__init__.py'] = r'''"""What Claude Code did without asking you: `review`, `deleted`, `ask-next-time`. No network, no dependencies."""
-__version__ = "0.2.132"
+__version__ = "0.2.133"
 '''
 
 SOURCE['deus_witness_review/__main__.py'] = r'''"""The command: review (also with no word), deleted, ask-next-time. No network, no dependencies."""
@@ -1871,13 +1871,13 @@ def _head(e, home):
     bits = [rv._when(c.ts)]
     if c.sub:
         bits.append(L("by a subagent", "сделал подагент"))
-    bits += {"no": [L("without asking you", "без вопроса вам")], "yes": [L("you allowed it", "вы разрешили")], "hook": [L("a hook allowed it", "разрешил хук")]}.get(e["asked"], [])
+    bits += {"no": [L("without asking you", "без спроса")], "yes": [L("you allowed it", "вы разрешили")], "hook": [L("a hook allowed it", "разрешил хук")]}.get(e["asked"], [])
     if e["project"]:
         bits.append(L("project %s", "проект %s", _p(e["project"], home)))
     return ", ".join(b for b in bits if b)
 
 
-AFTER = ("Your own edits, formatters and programs after that time are not in the text.", "Ваши правки, форматтеры и программы после этого времени в тексте не учтены.")
+AFTER = ("What you or another program changed after that time is not in the text.", "Того, что вы или другая программа изменили позже, в тексте нет.")
 
 
 def _over(v, home):
@@ -2017,15 +2017,64 @@ def _inside_words(r):
     return L("Claude had seen %s here that fit: ", "Claude видел здесь подходящих файлов: %s: ", many(n, *FILES)) if not rl.is_ru() else "Claude видел здесь подходящее (%s): " % many(n, *FILES)
 
 
-def _row_lines(p, r, home, texts, every, whole=False):
+def _title_at(r, home, at):
+    """The same title in a block whose heading is another folder: with the way to it from there"""
+    s, f = _title(r, home), r.folder()
+    if at is None or f is None or f == at:
+        return s
+    if r.kind != "name":                                 # "everything inside": of which folder
+        return _p(f, home) + ": " + s
+    return (rl.marks(mask_path(f[len(at.rstrip("/")) + 1:])) if f.startswith(at.rstrip("/") + "/") else _p(f, home).rstrip("/")) + "/" + s
+
+
+def _heading(rows, home):
+    """The folder that one command is shown under: the one of all its names, else the nearest folder above them all, else that of the first name"""
+    fs = list(dict.fromkeys(r.folder() for r in rows if r.folder()))
+    if len(fs) < 2 or not all(f.startswith("/") for f in fs):
+        return fs[0] if fs else None
+    up = posixpath.commonpath(fs)
+    return up if up.count("/") > 1 and up != home and not rd._under(home, up) else fs[0]
+
+
+ASIDE = {"build": ("caches, builds and logs", "кэш, сборка и журналы"), "temp": ("temporary files", "временные файлы"), "made": ("what Claude made itself in the same session", "то, что Claude сам сделал в той же сессии")}
+
+
+def _summary(p, rows, folded, blind, bits, ix, home):
+    """Three lines that can be shown to others, what they leave out under them after an empty line (`bits`: the rest that is in the list): numbers only, no name and no path. Every number is of what --json lists: a name is counted as deleted when the command
+    surely ran and it is not at its place; a pattern, a variable, a line of a script are not names. Outside: the name lay outside the project of that step; where Claude Code
+    was started in the home folder or above it, there is no project to be outside of, and that is said."""
+    went = [r for r in rows if r.kind == "name" and not r.here and not r.perhaps and r.act in ("deleted", "trashed", "moved")]
+    moved, trash = sum(r.act == "moved" for r in went), sum(r.act == "trashed" for r in went)
+    first = [L("Deleted: %s%s.", "Удалено файлов и папок: %s%s.", rv._count(len(went) - moved) if rl.is_ru() else many(len(went) - moved, "file or folder|files and folders", "||"),
+               L(" (%s to the Trash)", " (в корзину: %s)", rv._count(trash)) * bool(trash)), L("Moved: %s.", "Перенесено: %s.", rv._count(moved))]
+    for t in [" ".join(first)] if len(" ".join(first)) <= p.w else first:      # not a number alone on a line of a narrow screen
+        p.text(t, style=rv.BOLD)
+    if went:
+        def known(r):
+            pr = ix.norm(r.ev["project"]) if r.ev["project"] else ""
+            return pr if pr not in ("", "/", home) and not rd._under(home, pr) else ""
+        no, dark = sum(r.ev["asked"] == "no" for r in went), sum(r.ev["asked"] == "unknown" for r in went)
+        out, lost = sum(bool(known(r)) and not rd._under(r.path, known(r)) for r in went), sum(not known(r) for r in went)
+        p.text(L("Without asking you: %s of %s%s", "Без спроса: %s из %s%s", rv._count(no), rv._count(len(went)), L(" (for %s the history does not say)", " (про %s в истории не сказано)", rv._count(dark)) if dark else ""), rest="  ")
+        p.text(L("Outside the project folder: %s of %s%s", "Вне папки проекта: %s из %s%s", rv._count(out), rv._count(len(went)), L(" (for %s the project is not known)", " (для %s проект неизвестен)", rv._count(lost)) if lost else ""), rest="  ")
+    aside = [L(*ASIDE[k]) for k in folded] + [many(blind, "step without exact names|steps without exact names", "шаг без точных имён|шага без точных имён|шагов без точных имён")] * bool(blind)
+    if aside or bits:
+        p.gap()
+    if aside:
+        p.text(L("Not counted: %s.", "Не посчитано: %s.", ", ".join(aside)))
+    if bits:
+        p.text(L("Also: ", "Ещё: ") + ", ".join(bits) + ".")
+
+
+def _row_lines(p, r, home, texts, every, whole=False, at=None):
     first = "    %s: " % (L("there now", "сейчас на месте") if r.here else L("perhaps ", "возможно, ") * r.perhaps + L(*ACT[r.act]))
     if r.here == "kept":
-        s = _title(r, home)
+        s = _title_at(r, home, at)
         p.text(s + " - " + (L("this command did not move it", "эта команда его не перенесла") if r.act == "moved" else L("this command did not delete it", "эта команда его не удалила")), first=first, rest="      ")
         return
     if r.kind == "name" and r.act == "undone":
         first = "    " + L("changes undone: ", "правки отменены: ")
-    s = _title(r, home)
+    s = _title_at(r, home, at)
     if whole and r.folder():
         s = _p(r.folder(), home) + ": " + s
     if r.item.get("stayed"):
@@ -2157,7 +2206,7 @@ def elsewhere(p, rep):
     for en, ru in ELSEWHERE_WINDOWS if rw.ON[0] else (
             ("Stop Claude Code and write as little as possible to that disk: new files can take the place of the deleted ones.",
              "Остановите Claude Code и как можно меньше пишите на этот диск: новые файлы могут занять место удалённых."),
-            ("The Trash: files deleted with `rm` do not go there, files deleted by an app may.", "Корзина: удалённое командой `rm` туда не попадает, удалённое программой может попасть."),
+            ("The Trash: files deleted with `rm` do not go there, what you or an app deleted may be there.", "Корзина: удалённое командой `rm` туда не попадает; удалённое в Finder или другой программе может лежать там."),
             ("Mac: open the folder they were in, then open Time Machine. If it is on, it may have hourly copies of the last 24 hours even without the backup disk. "
              "iCloud Drive, Dropbox, Google Drive: the deleted files on their website.",
              "Mac: откройте папку, где они лежали, и затем Time Machine. Если он включён, у него могут быть ежечасные копии за последние 24 часа даже без диска с копиями. "
@@ -2184,36 +2233,36 @@ JUNK = {"build": ("build folders, caches and logs", "сборка, кэш и ж�
 def render(rep, o, width, color, home, texts, ix):
     p = rv._Page(width, color)
     rows, wanted, every = rep["rows"], rep["wanted"], o.all
-    p.raw(L("What Claude Code deleted and moved, %s", "Что Claude Code удалил и перенёс, %s", L("last %s", "за последние %s", many(o.days, "day|days", "день|дня|дней"))), rv.BOLD)
-    p.text(L("Read on this computer from Claude Code's own history. Nothing was changed or sent.", "Прочитано на этом компьютере из истории самого Claude Code. Ничего не изменено и не отправлено."))
-    if rw.ON[0]:
-        p.text(L("Windows: this list is new here and may miss more than on a Mac or Linux.", "Windows: здесь этот список новый и может пропускать больше, чем на Mac и Linux."))
+    p.text(L("What Claude Code deleted and moved in the last %s", "Что Claude Code удалил и перенёс за последние %s", many(o.days, "day|days", "день|дня|дней")) if o.days != 1 else
+          L("What Claude Code deleted and moved in the last day", "Что Claude Code удалил и перенёс за последний день"), style=rv.BOLD)
     say = rv.RUN + " deleted"
-    if not wanted:                                       # whoever lost something looks for one thing: that way first
-        p.raw(L("Looking for one file or folder? %s NAME", "Ищете один файл или папку? %s ИМЯ", say) + _again(o))
+    show = [r for r in rows if every or wanted or not r.junk]
+    lines = [r for r in show if r.ev["script"]]          # a line in a script: whether it ran is not known, so it is told apart from what surely ran
+    show = [r for r in show if not r.ev["script"]]
+    named = collections.Counter("there" if r.here else "perhaps" if r.perhaps else r.act for r in show if r.kind == "name")
+    blind = [r for r in show if r.kind != "name"]
     if PART[0]:
         p.gap()
         said, ways = _not_all(o)
         p.text(said, style=rv.BOLD)
         for w in ways:
             p.raw("  " + w)
-    show = [r for r in rows if every or wanted or not r.junk]
-    lines = [r for r in show if r.ev["script"]]          # a line in a script: whether it ran is not known, so it is told apart from what surely ran
-    show = [r for r in show if not r.ev["script"]]
-    named = collections.Counter("there" if r.here else "perhaps" if r.perhaps else r.act for r in show if r.kind == "name")
-    blind = [r for r in show if r.kind != "name"]
     p.gap()
     if wanted:
         p.text(L("Looking for: %s", "Ищу: %s", rl.marks(rv.mask_text(wanted.said))))
     if show:
-        bits = [L("%s deleted", "удалено: %s", rv._count(named["deleted"]))] * bool(named["deleted"]) + [L("%s moved", "перенесено: %s", rv._count(named["moved"]))] * bool(named["moved"]) + \
-            [L("%s put in the Trash", "в корзину: %s", rv._count(named["trashed"]))] * bool(named["trashed"]) + \
-            [L("%s with changes undone", "отменены правки: %s", rv._count(named["undone"]))] * bool(named["undone"]) + \
+        bits = [L("%s with changes undone", "отменены правки: %s", rv._count(named["undone"]))] * bool(named["undone"]) + \
             [L("%s overwritten", "перезаписано: %s", rv._count(named["replaced"]))] * bool(named["replaced"]) + \
             [L("%s perhaps deleted or moved", "возможно, удалено или перенесено: %s", rv._count(named["perhaps"]))] * bool(named["perhaps"]) + \
             [L("%s there now", "сейчас на месте: %s", rv._count(named["there"]))] * bool(named["there"])
-        if bits:
-            p.text(L("Files and folders named in the history: ", "Файлы и папки, названные в истории: ") + ", ".join(bits) + ".", style=rv.BOLD)
+        if not wanted:
+            _summary(p, show, {} if every else rep["folded"], len(blind), bits, ix, home)
+            blind = []                                   # said above
+        else:
+            bits = [L("%s deleted", "удалено: %s", rv._count(named["deleted"]))] * bool(named["deleted"]) + [L("%s moved", "перенесено: %s", rv._count(named["moved"]))] * bool(named["moved"]) + \
+                [L("%s put in the Trash", "в корзину: %s", rv._count(named["trashed"]))] * bool(named["trashed"]) + bits
+            if bits:
+                p.text(L("Found: ", "Найдено: ") + ", ".join(bits) + ".", style=rv.BOLD)
         if blind:
             p.text(L(*(("And %s without exact names.", "И ещё %s без точных имён.") if bits else ("%s without exact names.", "%s без точных имён.")), many(len(blind), "step|steps", "шаг|шага|шагов")))
     elif lines:
@@ -2227,11 +2276,18 @@ def render(rep, o, width, color, home, texts, ix):
         p.text(L("No delete or move of it was found in %s.", "Ни удаления, ни переноса не найдено: просмотрено %s.", many(rep["calls"], "step|steps", "шаг|шага|шагов")), style=rv.BOLD)
     else:
         p.text(L("No delete or move was found in %s.", "Ни удалений, ни переносов не найдено: просмотрено %s.", many(rep["calls"], "step|steps", "шаг|шага|шагов")), style=rv.BOLD)
+    if not wanted and show:
+        p.gap()
+    p.text(L("Read on this computer from Claude Code's own history. Nothing was changed or sent.", "Прочитано на этом компьютере из истории самого Claude Code. Ничего не изменено и не отправлено."))
+    if rw.ON[0]:
+        p.text(L("Windows: this list is new here and may miss more than on a Mac or Linux.", "Windows: здесь этот список новый и может пропускать больше, чем на Mac и Linux."))
     if lines:
         p.text(L("Scripts it ran, with a line that deletes: %s, below.", "Запущенные скрипты со строкой, которая удаляет: %s, ниже.", rv._count(len({r.ev["script"]["file"] for r in lines}))))
-    folders = collections.OrderedDict()
+    folders, events = collections.OrderedDict(), collections.OrderedDict()
     for r in show:
-        folders.setdefault(r.folder(), collections.OrderedDict()).setdefault((id(r.ev)), []).append(r)
+        events.setdefault(id(r.ev), []).append(r)
+    for i, rs in events.items():                         # one command once, also when it took names from several folders
+        folders.setdefault(_heading(rs, home), collections.OrderedDict())[i] = rs
     left = 0
     for n, (f, evs) in enumerate(folders.items()):
         if n >= FOLDERS and not every:
@@ -2253,11 +2309,11 @@ def render(rep, o, width, color, home, texts, ix):
                     _finish(r, ix, texts)
                 none = [r for r in cut if r.kind == "name" and r.act == "deleted" and not r.here and not r.perhaps and not r.inside and r.text is not None and r.text.state == "none" and not r.text.might and r.now == "gone"]
                 if len(none) > 2:                            # the same words for each name would hide the names
-                    p.text(", ".join(_title(r, home) for r in none), first="    %s: " % L(*ACT["deleted"]), rest="      ")
+                    p.text(", ".join(_title_at(r, home, f) for r in none), first="    %s: " % L(*ACT["deleted"]), rest="      ")
                     p.text(L("Not in Claude's history: these cannot be returned from here.", "Текста в истории Claude нет: отсюда их не вернуть."), first="      ", rest="      ")
                     cut = [r for r in cut if r not in none]
                 for r in cut:
-                    _row_lines(p, r, home, texts, every)
+                    _row_lines(p, r, home, texts, every, at=f)
                 if len(rs) > ROWS and not every:
                     p.raw("    " + L("and %s more", "и ещё %s", rv._count(len(rs) - ROWS)))
             except Exception:      # noqa: BLE001
@@ -2301,11 +2357,16 @@ def render(rep, o, width, color, home, texts, ix):
             p.text(L("The same command, with --restore at its end.", "Та же команда, в конце: --restore."), first="  ", rest="  ")
         else:
             p.raw("  %s%s --restore%s" % (say, " " + _arg(wanted.said) if wanted else "", " --all" * rep["all"] + _again(o)))
-    if show or lines or gone or wanted:
-        elsewhere(p, rep)
+    if wanted or not rep["can"] and (lines or gone or any(r.act != "moved" and not r.here for r in show)):
+        elsewhere(p, rep)                                # somebody looks for a file, or nothing can be brought back from here: all the advice
+    elif show or lines or gone:
+        p.gap()
+        p.text(L("Lost something? Stop Claude Code and save nothing to that disk: new files can take the place of the deleted ones. Where else to look: %s",
+                 "Что-то пропало? Остановите Claude Code и ничего не сохраняйте на этот диск: новые файлы могут занять место удалённых. Где ещё искать: %s",
+                 "https://witness.sipkigroup.com/deleted%s.html" % L("", ".ru")))
     p.gap()
-    lim = L("This is what the commands say, not proof of what is on the disk. Not seen: what tests, builds and other programs deleted inside, files other commands wrote over, and steps erased from the history.",
-            "Это то, что сказано в командах, а не доказательство того, что было на диске. Не видно: что удалили внутри себя тесты, сборки и другие программы, файлы, которые переписала другая команда, и шаги, стёртые из истории.")
+    lim = L("This list is made from commands, not from the disk. Not seen: what tests, builds and other programs deleted inside, files other commands wrote over, steps erased from the history.",
+            "Список собран из команд, а не с диска. Не видно: что удалили внутри себя тесты, сборки и другие программы, файлы, которые переписала другая команда, шаги, стёртые из истории.")
     if rep["scripts_unseen"]:
         lim += L(" %s could not be read.", " Не удалось прочитать: %s.", many(rep["scripts_unseen"], "run of a script|runs of scripts", "запуск скрипта|запуска скриптов|запусков скриптов"))
     if ix.odd:
@@ -2313,6 +2374,9 @@ def render(rep, o, width, color, home, texts, ix):
     if rep["not_read"] > (PART[0] or {}).get("steps_left_out", 0) + (PART[0] or {}).get("files_left_out", 0):
         lim += L(" %s of the history could not be read or took too long.", " Не прочитано или не хватило времени: %s истории.", many(rep["not_read"], "piece|pieces", "кусок|куска|кусков"))
     p.text(lim)
+    if not wanted:
+        p.gap()
+        p.raw(L("Looking for one file or folder? %s NAME", "Ищете один файл или папку? %s ИМЯ", say) + _again(o))
     return "\n".join(p.L)
 
 
