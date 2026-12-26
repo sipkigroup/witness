@@ -4,13 +4,13 @@
 <!-- review-top -->
 See what Claude Code deleted on your computer in the last 30 days.
 
-**Files or photos gone right now?** Stop Claude Code, run nothing yet: the 70–150 MB download can take their place. [Read this first](https://witness.sipkigroup.com/deleted.html).
+Lost files? [Read this](https://witness.sipkigroup.com/deleted.html) before you run it.
 
 ```
 uvx deus-witness deleted
 ```
 
-It lists what was deleted or moved, from Claude Code's own history on this computer: 30 days by default, or less. It can miss some; it changes no files, sends nothing. Free, no account. macOS, Linux, Windows (PowerShell; new there). Can also return text Claude read or wrote. [No `uvx`? One small file](https://witness.sipkigroup.com/deleted.html#light). On a made-up history:
+It lists what was deleted or moved, from Claude Code's history on this computer: 30 days by default, or less. It can miss some; it changes no files, sends nothing. Free, no account. macOS, Linux, Windows (PowerShell; new there). Can also return text Claude read or wrote. [No `uvx`? One small file](https://witness.sipkigroup.com/deleted.html#light). On a made-up history:
 
 ```
   24 December 2026 at 10:02, without asking you, project ~/proj
@@ -23,11 +23,11 @@ It lists what was deleted or moved, from Claude Code's own history on this compu
 Bring back what the history holds
 1 file as Claude saw or wrote it. The files go into a new folder; nothing is
 written over.
-Your own edits, formatters and programs after that time are not in the text.
+What you or another program changed after that time is not in the text.
   uvx deus-witness deleted --restore
 ```
 
-**Photos, videos, archives gone?** Our program won't bring them back, except a picture Claude opened (maybe smaller). Save nothing to that disk. Look in iCloud, Dropbox, Time Machine; on Windows, in the Recycle Bin and OneDrive. Not there? A recovery program, installed on another disk.<br>**Text or code gone?** The command above, better as [one small file on another disk](https://witness.sipkigroup.com/deleted.html#light), or [by hand in PowerShell](https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html).
+**Files or photos gone?** Stop Claude Code, run nothing: the 70–150 MB download can take their place. [Read this first](https://witness.sipkigroup.com/deleted.html).<br>**Photos, videos, archives:** our program won't bring them back, except a picture Claude opened (maybe smaller). Save nothing to that disk. Look in iCloud, Dropbox, Time Machine; on Windows, in the Recycle Bin and OneDrive. Not there? A recovery program, installed on another disk.<br>**Text or code:** the command above, better [one small file on another disk](https://witness.sipkigroup.com/deleted.html#light), or [by hand in PowerShell](https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html).
 
 ## See what it did without asking
 
