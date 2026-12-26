@@ -2,11 +2,11 @@
 [![PyPI](https://img.shields.io/pypi/v/deus-witness)](https://pypi.org/project/deus-witness/) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/sipkigroup/witness/blob/main/LICENSE) [![Releases](https://img.shields.io/github/v/release/sipkigroup/witness)](https://github.com/sipkigroup/witness/releases)
 
 <!-- review-top -->
-Two commands for Claude Code on macOS and Linux. They read the history Claude Code already keeps on your computer, and send nothing. Free, no account. On Windows `deleted` does not run yet; `review` does, it is new there and misses more: 6 of the 17 important kinds in our test. In WSL, run them inside it (we have not tested that).
+Two commands for Claude Code on macOS, Linux and Windows. They read the history Claude Code already keeps on your computer, and send nothing. Free, no account. On Windows both are new and may miss more: `review` missed 6 of the 17 important kinds in our test; `deleted` was tested on Windows Server 2022, on made-up histories. In WSL, run them inside it (we have not tested that).
 
 ## Files gone?
 
-Stop Claude Code first.<br>**Photos, videos, archives?** Our command won't bring them back, and its 70–150 MB can take their place. Write nothing to that disk: a backup or a recovery program first.<br>**Text or code?** On Windows, [by hand in PowerShell](https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html). On macOS and Linux, in a terminal:
+Stop Claude Code first.<br>**Photos, videos, archives?** Our command won't bring them back, and its 70–150 MB can take their place. Save nothing to that disk. Look in iCloud, Dropbox, Time Machine; on Windows, in the Recycle Bin and OneDrive. Not there? A recovery program, installed on another disk (for Windows: Windows File Recovery).<br>**Text or code?** In a terminal; on Windows, in PowerShell, or [by hand in PowerShell](https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html) with nothing to install:
 
 ```
 uvx deus-witness deleted
@@ -49,7 +49,7 @@ At most three steps, those that look most important to it: files deleted outside
 
 ## Check that nothing is sent
 
-Neither command opens a network connection, and neither uses your Claude login or token. `uvx` goes to the network before they start: the first time it downloads the package and what it needs from PyPI, about 70–150 MB on your disk (uv itself, if you have none, is about 50 more); `uv cache clean` takes it away, with what other tools of uv keep there. The code: [`review.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/review.py), [`deleted.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/deleted.py). `review` keeps one small file for its next run, `~/.config/deus-witness/review-last-check.json`; `--no-save` keeps none. Then run it with the network forbidden (macOS); it finds the same:
+Neither command opens a network connection, and neither uses your Claude login or token. `uvx` goes to the network before they start: the first time it downloads the package and what it needs from PyPI, about 70–150 MB on your disk (on Windows 143 in our run, more if it has to fetch Python; uv itself, if you have none, is 30 to 50 more); `uv cache clean` takes it away, with what other tools of uv keep there; a Python that uv downloaded: `uv python uninstall VERSION`. The code: [`review.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/review.py), [`deleted.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/deleted.py). `review` keeps one small file for its next run, `~/.config/deus-witness/review-last-check.json`; `--no-save` keeps none. Then run it with the network forbidden (macOS); it finds the same:
 
 ```
 sandbox-exec -p '(version 1)(allow default)(deny network*)' uvx --offline deus-witness review
@@ -65,5 +65,5 @@ The same package holds a Claude Code hook and plugin and an MCP proxy: the agent
 
 ## It was wrong, or you are stuck
 
-[Open an issue](https://github.com/sipkigroup/witness/issues) (public), ask the [Telegram bot](https://t.me/DeusWitnessBot?start=help-review) or write to support@sipkigroup.com; [a security hole](https://github.com/sipkigroup/witness/blob/main/SECURITY.md). Unknown command `deleted`? It needs 0.2.129: `uvx deus-witness@latest deleted`. No `uvx`? [One small file](https://witness.sipkigroup.com/deleted.html#light), nothing to install (Python 3.9+), or [uv](https://docs.astral.sh/uv/). Early (0.x), no outside audit. Apache-2.0, Sipki LLC, New York; not affiliated with Anthropic.
+[Open an issue](https://github.com/sipkigroup/witness/issues) (public), ask the [Telegram bot](https://t.me/DeusWitnessBot?start=help-review) or write to support@sipkigroup.com; [a security hole](https://github.com/sipkigroup/witness/blob/main/SECURITY.md). Unknown command `deleted`? It needs 0.2.129, on Windows 0.2.130: `uvx deus-witness@latest deleted`. No `uvx`? [One small file](https://witness.sipkigroup.com/deleted.html#light), nothing to install (Python 3.9+), or [uv](https://docs.astral.sh/uv/). Early (0.x), no outside audit. Apache-2.0, Sipki LLC, New York; not affiliated with Anthropic.
 <!-- /review-top -->
