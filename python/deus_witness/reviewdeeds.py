@@ -412,14 +412,19 @@ def _functions(text):
     return out
 
 
+def _plainer(cmd):
+    """The line as it is read for its commands: joined where `\\` ends a line, `$(mktemp)` and `$(pwd)` as a folder. Never the text of a file"""
+    cmd = cmd.replace("\\\n", " ")
+    if "$(" in cmd or "`" in cmd:
+        cmd = _TOP.sub("$__PROJECT", _PWD.sub("$PWD", _PYTMP.sub("/tmp/mktemp.x", _MKTEMP.sub("/tmp/mktemp.x", cmd))))
+    return cmd
+
+
 def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None, place=None):
     """-> [Cmd, ...] every program the line runs, in order."""
     out = []
     env = {} if env is None else env
-    cmd = (cmd or "").replace("\\\n", " ")
-    if "$(" in cmd or "`" in cmd:
-        cmd = _TOP.sub("$__PROJECT", _PWD.sub("$PWD", _PYTMP.sub("/tmp/mktemp.x", _MKTEMP.sub("/tmp/mktemp.x", cmd))))
-    text, bodies = _heredocs(cmd)
+    text, bodies = _heredocs(_plainer(cmd or ""))
     if FULL[0]:
         text = _lists(_letters(text))
     up = []                                              # programs before this one in the same pipe

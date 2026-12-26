@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""deus-witness 0.2.131 in one file: `review`, `deleted` and `ask-next-time`. Python 3.9 or newer, nothing to install.
+"""deus-witness 0.2.132 in one file: `review`, `deleted` and `ask-next-time`. Python 3.9 or newer, nothing to install.
 
     python3 -B deus-witness.py deleted            which files Claude Code deleted or moved
     python3 -B deus-witness.py review             what it did without asking you
@@ -9,12 +9,12 @@ With -B Python keeps no compiled copies on the disk. It opens no network connect
 Below are the modules of the program as they are in https://github.com/sipkigroup/witness, each under its name. The last lines start it."""
 import sys
 
-VERSION = "0.2.131"
+VERSION = "0.2.132"
 SOURCE = {}
 
 
 SOURCE['deus_witness_review/__init__.py'] = r'''"""What Claude Code did without asking you: `review`, `deleted`, `ask-next-time`. No network, no dependencies."""
-__version__ = "0.2.131"
+__version__ = "0.2.132"
 '''
 
 SOURCE['deus_witness_review/__main__.py'] = r'''"""The command: review (also with no word), deleted, ask-next-time. No network, no dependencies."""
@@ -1680,7 +1680,7 @@ def _once(rows, ix):
     def after(p, ts, strict=True):
         """p was deleted, itself or with its folder, after that moment"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             if any((t > ts or not strict and t == ts) and (q == p or tree) for t, tree in gone.get(q, ())):
                 return True
             q = posixpath.dirname(q)
@@ -1787,7 +1787,7 @@ def _gone_one(ix, p, calls, since, wanted, places, known, there, out):
     if c.ts < since or wanted is not None and not wanted.fits(p) or places is not None and not places._lies(p, (c.ts, -1)):
         return
     up, hit = p, False
-    while len(up) > 1:
+    while len(up) > 1 and up != "//":
         if up in known:
             hit = True
             break
@@ -1797,7 +1797,7 @@ def _gone_one(ix, p, calls, since, wanted, places, known, there, out):
     if not any(ix.answer(k)["status"] == "ran" for k in calls[-3:]):
         return                                     # it was asked for and was not there then either
     top, up = p, posixpath.dirname(p)
-    while len(up) > 1:
+    while len(up) > 1 and up != "//":
         if up not in there:
             there[up] = _look(up)
         if there[up]:
@@ -3249,7 +3249,7 @@ class Index:
         if self._fold is None:
             self._fold = {}
             for q in self.paths():
-                while len(q) > 1:
+                while len(q) > 1 and q != "//":
                     self._fold.setdefault(q.casefold(), q)
                     if q in self._fold:
                         break
@@ -3743,7 +3743,7 @@ def _git_said(items, out):
             continue
         said, up = _GIT_RM.findall(out[:400000])[:5000], p
         got = []
-        while said and not got and up not in ("", "/"):   # git prints from the top of the repository
+        while said and not got and up not in ("", "/", "//"):   # git prints from the top of the repository
             up = posixpath.dirname(up)
             got = [q for q in (posixpath.join(up, s) for s in said) if q.startswith(p + "/")]
         res += [dict(x, word=q, path=q, tree=False) for q in got] or [dict(x, maybe=True)]
@@ -3939,7 +3939,7 @@ class Places:
                         for w in _after_flags(k.args, {"-m"}):
                             for p in _braces(w) if "$" not in w else ():
                                 p = ix.norm(p, k.cwd)
-                                while len(p) > 1:
+                                while len(p) > 1 and p != "//":
                                     self.made.setdefault(p, []).append((c.ts, n))
                                     p = posixpath.dirname(p) if any(re.match(r"-[a-z]*p|--parents", x) for x in k.args) else ""
                     elif k.prog == "cp" and (ran or not re.search(r"(?m)(?:^|[\s/:])cp: ", ix.answer(c)["out"])):
@@ -3969,7 +3969,7 @@ class Places:
     def _lies(self, p, since, only_left=False):
         """Seen there at that moment, and not gone from there since"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             t = self.left.get(q)
             if t and t[0] > since and (q == p or t[1]):
                 return False
@@ -4007,7 +4007,7 @@ class Places:
     def _by_another(self, p, at, since):
         """Another command can have taken it from its place after it was seen there"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             if any(t != at and t > since and (q == p or tree) for t, tree in self.later.get(q, ())):
                 return True
             q = posixpath.dirname(q)
@@ -4016,7 +4016,7 @@ class Places:
     def swept(self, p, at):
         """After that moment a command took everything there, or what fits a pattern: this one too, if it was there"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             if any(t > at and (q == p or tree) for t, tree in self.later.get(q, ())):
                 return True
             q = posixpath.dirname(q)
@@ -4055,7 +4055,7 @@ class Places:
     def gone_since(self, p, ts, n=-1):
         """The first moment after this one when it surely left its place, itself or with its folder; None: it did not"""
         q, best = p, None
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             for at, tree in self.left.all.get(q, ()):
                 if at > (ts, n) and (q == p or tree) and (best is None or at < best):
                     best = at
@@ -5379,6 +5379,22 @@ def _flat(s):
     return s.translate(_SIGNS)
 
 
+def _raw_bodies(text):
+    """[(the text of a heredoc, does the shell leave it as it is, what is written into the file)] in the order of the line, as reviewdeeds._heredocs counts them"""
+    lines, out, i = text.split("\n"), [], 0
+    have = {ln.strip() for ln in lines}
+    while i < len(lines):
+        tags = [m for m in rd._HD.finditer(lines[i]) if m.group(2) in have] if "<<" in lines[i] else []
+        i += 1
+        for m in tags:
+            end = next((x for x in range(i, len(lines)) if lines[x] == m.group(2) or m.group(0)[2:3] == "-" and lines[x].lstrip("\t") == m.group(2)), None)      # the shell takes no other line for the end
+            j = end if end is not None else next((x for x in range(i, len(lines)) if lines[x].strip() == m.group(2)), len(lines))
+            quoted = bool(m.group(1)) or m.group(0)[2:].lstrip("- ")[:1] == "\\"
+            out.append(("\n".join(lines[i:j]), quoted, "".join((x.lstrip("\t") if m.group(0)[2:3] == "-" else x) + "\n" for x in lines[i:j])))      # `<<-`: without the tabs a line begins with
+            i = j + 1
+    return out
+
+
 class Changes:
     """Which command, after a text was known and before the file went, could have changed it? A program that is known only to look is not blamed; one that writes to what its
     line names is judged by those names; any other program (a build, a formatter, a script, a test) may have written anywhere in its project."""
@@ -5747,21 +5763,25 @@ class Changes:
                 return numbers[n], c, got[0][0], any(e[1] in _HANDS or len(e) > 4 or self._likely(e, c, path) for e in got)
             return None
         ups, up = [], path
-        while len(up) > 1:
+        while len(up) > 1 and up != "//":
             up = os.path.dirname(up)
             if up in self.root and up not in ("/", self.ix.home):
                 ups.append(self.root[up])
         near, up = [os.path.basename(path)], os.path.dirname(path)
-        while len(up) > 1 and len(near) < 7 and (len(near) < 2 or up not in self.root):      # and the folders above it: `./fmt.sh docs`
+        while len(up) > 1 and up != "//" and len(near) < 7 and (len(near) < 2 or up not in self.root):      # and the folders above it: `./fmt.sh docs`
             near.append(os.path.basename(up))
             up = os.path.dirname(up)
         far, up = set(), os.path.dirname(path)
-        while len(up) > 1 and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
+        while len(up) > 1 and up != "//" and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
             if up in self.root:
                 far.update(self._folders_with(os.path.basename(up)))
             up = os.path.dirname(up)
         far = sorted(far)
         best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(far, "named")] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
+        if first is not None and self.numbers[first[0].id] < lo:      # the line that wrote the text, when its answer came in a later minute: did it write there once more itself
+            n = next((e[0] for e in self._effects(first[0]) if e[0] > first[1] and (last is None or first[0] is not last[0] or e[0] < last[1]) and e[1] in ("to", "into") and self._hits(e, path, self.ix.home)), None)
+            if n is not None and (best is None or best[0] < self.numbers[first[0].id]):
+                best = self.numbers[first[0].id], first[0], n, True
         if best is None:
             best = seek(self._unseen(), "unseen")
             if best:
@@ -5862,15 +5882,21 @@ class Texts:
     def _bodies(self, c):
         if c.id not in self._body:
             out = self._body[c.id] = []
-            quoted = re.search(r"<<-?\s?['\"\\]", c.text)
+            raw = _raw_bodies(c.text) if "<<" in c.text else []
             for n, k in enumerate(self.ix.cmds(c)):
-                if k.prog in ("cat", "tee") and k.body is not None and "\0" not in (k.cwd or "") and (quoted or not re.search(r"[$`\\]", k.body)):
+                if k.prog in ("cat", "tee") and k.body is not None and "\0" not in (k.cwd or ""):
+                    at = re.findall(r"<@HD(\d+)@", " ".join([u.seg for u in k.up] + [k.seg]))[-1:]      # its own one (of two in one command the last is read), or that of the pipe before it; never one that only looks the same
+                    body, quoted, wrote = raw[int(at[0])] if at and int(at[0]) < len(raw) else (None, False, None)
+                    if body is not None and rd._plainer(body).replace(">|", ">") != k.body.replace(">|", ">"):
+                        continue                         # read in another way than the shell reads it
+                    if body is None or not quoted and re.search(r"[$`\\]", body):      # the shell put its values in: what was written is not known
+                        continue
                     to = _into(k) if k.prog == "cat" else [a for a in k.args if not a.startswith("-")]
                     if self.ix.how(c, k) != "sure":
                         continue                         # behind an `if`, a `||`, in a loop or a function: it may not have been written, or not once
-                    if ">>" in k.seg or "-a" in k.args or "<<-" in k.seg or k.prog == "cat" and [a for a in k.args if a != "-"]:
+                    if ">>" in k.seg or "-a" in k.args or k.prog == "cat" and [a for a in k.args if a != "-"]:
                         continue
-                    out += [(self.ix.norm(w, k.cwd), k.body + "\n", n) for w in to if w and "$" not in w and not w.startswith("&")]
+                    out += [(self.ix.norm(w, k.cwd), wrote, n) for w in to if w and "$" not in w and not w.startswith("&")]
         return self._body[c.id]
 
     def _copies_of(self, path):
@@ -11287,14 +11313,19 @@ def _functions(text):
     return out
 
 
+def _plainer(cmd):
+    """The line as it is read for its commands: joined where `\\` ends a line, `$(mktemp)` and `$(pwd)` as a folder. Never the text of a file"""
+    cmd = cmd.replace("\\\n", " ")
+    if "$(" in cmd or "`" in cmd:
+        cmd = _TOP.sub("$__PROJECT", _PWD.sub("$PWD", _PYTMP.sub("/tmp/mktemp.x", _MKTEMP.sub("/tmp/mktemp.x", cmd))))
+    return cmd
+
+
 def commands(cmd, cwd="", home="", project="", depth=0, env=None, top=None, place=None):
     """-> [Cmd, ...] every program the line runs, in order."""
     out = []
     env = {} if env is None else env
-    cmd = (cmd or "").replace("\\\n", " ")
-    if "$(" in cmd or "`" in cmd:
-        cmd = _TOP.sub("$__PROJECT", _PWD.sub("$PWD", _PYTMP.sub("/tmp/mktemp.x", _MKTEMP.sub("/tmp/mktemp.x", cmd))))
-    text, bodies = _heredocs(cmd)
+    text, bodies = _heredocs(_plainer(cmd or ""))
     if FULL[0]:
         text = _lists(_letters(text))
     up = []                                              # programs before this one in the same pipe

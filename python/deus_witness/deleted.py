@@ -338,7 +338,7 @@ def _once(rows, ix):
     def after(p, ts, strict=True):
         """p was deleted, itself or with its folder, after that moment"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             if any((t > ts or not strict and t == ts) and (q == p or tree) for t, tree in gone.get(q, ())):
                 return True
             q = posixpath.dirname(q)
@@ -445,7 +445,7 @@ def _gone_one(ix, p, calls, since, wanted, places, known, there, out):
     if c.ts < since or wanted is not None and not wanted.fits(p) or places is not None and not places._lies(p, (c.ts, -1)):
         return
     up, hit = p, False
-    while len(up) > 1:
+    while len(up) > 1 and up != "//":
         if up in known:
             hit = True
             break
@@ -455,7 +455,7 @@ def _gone_one(ix, p, calls, since, wanted, places, known, there, out):
     if not any(ix.answer(k)["status"] == "ran" for k in calls[-3:]):
         return                                     # it was asked for and was not there then either
     top, up = p, posixpath.dirname(p)
-    while len(up) > 1:
+    while len(up) > 1 and up != "//":
         if up not in there:
             there[up] = _look(up)
         if there[up]:

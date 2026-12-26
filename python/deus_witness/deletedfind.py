@@ -456,7 +456,7 @@ class Index:
         if self._fold is None:
             self._fold = {}
             for q in self.paths():
-                while len(q) > 1:
+                while len(q) > 1 and q != "//":
                     self._fold.setdefault(q.casefold(), q)
                     if q in self._fold:
                         break
@@ -950,7 +950,7 @@ def _git_said(items, out):
             continue
         said, up = _GIT_RM.findall(out[:400000])[:5000], p
         got = []
-        while said and not got and up not in ("", "/"):   # git prints from the top of the repository
+        while said and not got and up not in ("", "/", "//"):   # git prints from the top of the repository
             up = posixpath.dirname(up)
             got = [q for q in (posixpath.join(up, s) for s in said) if q.startswith(p + "/")]
         res += [dict(x, word=q, path=q, tree=False) for q in got] or [dict(x, maybe=True)]
@@ -1146,7 +1146,7 @@ class Places:
                         for w in _after_flags(k.args, {"-m"}):
                             for p in _braces(w) if "$" not in w else ():
                                 p = ix.norm(p, k.cwd)
-                                while len(p) > 1:
+                                while len(p) > 1 and p != "//":
                                     self.made.setdefault(p, []).append((c.ts, n))
                                     p = posixpath.dirname(p) if any(re.match(r"-[a-z]*p|--parents", x) for x in k.args) else ""
                     elif k.prog == "cp" and (ran or not re.search(r"(?m)(?:^|[\s/:])cp: ", ix.answer(c)["out"])):
@@ -1176,7 +1176,7 @@ class Places:
     def _lies(self, p, since, only_left=False):
         """Seen there at that moment, and not gone from there since"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             t = self.left.get(q)
             if t and t[0] > since and (q == p or t[1]):
                 return False
@@ -1214,7 +1214,7 @@ class Places:
     def _by_another(self, p, at, since):
         """Another command can have taken it from its place after it was seen there"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             if any(t != at and t > since and (q == p or tree) for t, tree in self.later.get(q, ())):
                 return True
             q = posixpath.dirname(q)
@@ -1223,7 +1223,7 @@ class Places:
     def swept(self, p, at):
         """After that moment a command took everything there, or what fits a pattern: this one too, if it was there"""
         q = p
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             if any(t > at and (q == p or tree) for t, tree in self.later.get(q, ())):
                 return True
             q = posixpath.dirname(q)
@@ -1262,7 +1262,7 @@ class Places:
     def gone_since(self, p, ts, n=-1):
         """The first moment after this one when it surely left its place, itself or with its folder; None: it did not"""
         q, best = p, None
-        while len(q) > 1:
+        while len(q) > 1 and q != "//":
             for at, tree in self.left.all.get(q, ()):
                 if at > (ts, n) and (q == p or tree) and (best is None or at < best):
                     best = at

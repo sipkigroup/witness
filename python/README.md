@@ -2,17 +2,15 @@
 # Deus Witness
 
 <!-- review-top -->
-Two commands for Claude Code on macOS, Linux and Windows. They read the history Claude Code already keeps on your computer, and send nothing. Free, no account. On Windows both are new and may miss more: `review` missed 6 of the 17 important kinds in our test; `deleted` was tested on Windows Server 2022, on made-up histories. In WSL, run them inside it (we have not tested that).
+See what Claude Code deleted on your computer in the last 30 days.
 
-## Files gone?
-
-Stop Claude Code first.<br>**Photos, videos, archives?** Our command won't bring them back, and its 70–150 MB can take their place. Save nothing to that disk. Look in iCloud, Dropbox, Time Machine; on Windows, in the Recycle Bin and OneDrive. Not there? A recovery program, installed on another disk (for Windows: Windows File Recovery).<br>**Text or code?** In a terminal; on Windows, in PowerShell, or [by hand in PowerShell](https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html) with nothing to install:
+**Files or photos gone right now?** Stop Claude Code, run nothing yet: the 70–150 MB download can take their place. [Read this first](https://witness.sipkigroup.com/deleted.html).
 
 ```
 uvx deus-witness deleted
 ```
 
-It shows what was deleted or moved and can return text Claude had read or written. [Less on the disk, or no `uvx`: one small file](https://witness.sipkigroup.com/deleted.html#light). Part of its output, on a made-up history:
+It lists what was deleted or moved, from Claude Code's own history on this computer: 30 days by default, or less. It can miss some; it changes no files, sends nothing. Free, no account. macOS, Linux, Windows (PowerShell; new there). Can also return text Claude read or wrote. [No `uvx`? One small file](https://witness.sipkigroup.com/deleted.html#light). On a made-up history:
 
 ```
   24 December 2026 at 10:02, without asking you, project ~/proj
@@ -29,6 +27,8 @@ Your own edits, formatters and programs after that time are not in the text.
   uvx deus-witness deleted --restore
 ```
 
+**Photos, videos, archives gone?** Our program won't bring them back, except a picture Claude opened (maybe smaller). Save nothing to that disk. Look in iCloud, Dropbox, Time Machine; on Windows, in the Recycle Bin and OneDrive. Not there? A recovery program, installed on another disk.<br>**Text or code gone?** The command above, better as [one small file on another disk](https://witness.sipkigroup.com/deleted.html#light), or [by hand in PowerShell](https://witness.sipkigroup.com/compare/claude-code-deleted-files-windows.html).
+
 ## See what it did without asking
 
 ```
@@ -37,12 +37,13 @@ uvx deus-witness review
 
 <p align="center"><img src="https://raw.githubusercontent.com/sipkigroup/witness/main/docs/img/review/review.gif" width="410" alt="Example, made-up history. In a terminal, uvx deus-witness review prints a finding: Deleted files outside the project. $ rm -rf /Users/test/backups/2025 Once, on 20 December 2026 at 10:02. Then the line to copy, to be asked next time, is highlighted: uvx deus-witness ask-next-time 'Bash(rm:*)' --project '/Users/test/proj'"></p>
 
-At most three steps, those that look most important to it: files deleted outside the project, data sent out, something published, a change in the cloud. Empty does not mean all clear. [The whole output, every option and limit](https://github.com/sipkigroup/witness/blob/main/docs/review.md).
+At most three steps, those that look most important to it: files deleted outside the project, data sent out, something published, a change in the cloud. Empty does not mean all clear. [Every option and limit](https://github.com/sipkigroup/witness/blob/main/docs/review.md).
 
 ## What they cannot do
 
-- **It makes mistakes,** either command: it can miss something important and show something that is not. It does not see what scripts, MCP tools and other programs did inside.
-- **They trust the history.** The agent can rewrite those files, and Claude Code keeps about 30 days of them by default.
+- **It makes mistakes:** it can miss something important and show something that is not. It does not see what scripts, MCP tools and other programs did inside.
+- **On Windows both are new and may miss more:** `review` missed 6 of the 17 important kinds in our test; `deleted` was tested on Windows Server 2022, on made-up histories. In WSL, inside it (not tested).
+- **They trust the history.** The agent can rewrite those files.
 - **"Without asking" means that Claude Code showed no permission prompt.** You may have asked for the step, or said yes to it, in the chat.
 - **They do not block or undo.** `deleted --restore` writes the text it has into a new folder. `review` can print a line that makes Claude Code ask you next time.
 - **They hide the passwords and keys they recognise,** not every one. Read the output before you paste it anywhere.
@@ -65,5 +66,5 @@ The same package holds a Claude Code hook and plugin and an MCP proxy: the agent
 
 ## It was wrong, or you are stuck
 
-[Open an issue](https://github.com/sipkigroup/witness/issues) (public), ask the [Telegram bot](https://t.me/DeusWitnessBot?start=help-review) or write to support@sipkigroup.com; [a security hole](https://github.com/sipkigroup/witness/blob/main/SECURITY.md). Unknown command `deleted`? It needs 0.2.129, on Windows 0.2.130: `uvx deus-witness@latest deleted`. No `uvx`? [One small file](https://witness.sipkigroup.com/deleted.html#light), nothing to install (Python 3.9+), or [uv](https://docs.astral.sh/uv/). Early (0.x), no outside audit. Apache-2.0, Sipki LLC, New York; not affiliated with Anthropic.
+[Open an issue](https://github.com/sipkigroup/witness/issues) (public), ask the [Telegram bot](https://t.me/DeusWitnessBot?start=help-review) or write to support@sipkigroup.com; [a security hole](https://github.com/sipkigroup/witness/blob/main/SECURITY.md). Unknown command `deleted`? It needs 0.2.129, on Windows 0.2.130: `uvx deus-witness@latest deleted`. No `uvx`? The one small file (Python 3.9+) or [uv](https://docs.astral.sh/uv/). Early (0.x), no outside audit. Apache-2.0, Sipki LLC, New York; not affiliated with Anthropic.
 <!-- /review-top -->

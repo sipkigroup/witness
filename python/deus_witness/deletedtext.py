@@ -158,6 +158,22 @@ def _flat(s):
     return s.translate(_SIGNS)
 
 
+def _raw_bodies(text):
+    """[(the text of a heredoc, does the shell leave it as it is, what is written into the file)] in the order of the line, as reviewdeeds._heredocs counts them"""
+    lines, out, i = text.split("\n"), [], 0
+    have = {ln.strip() for ln in lines}
+    while i < len(lines):
+        tags = [m for m in rd._HD.finditer(lines[i]) if m.group(2) in have] if "<<" in lines[i] else []
+        i += 1
+        for m in tags:
+            end = next((x for x in range(i, len(lines)) if lines[x] == m.group(2) or m.group(0)[2:3] == "-" and lines[x].lstrip("\t") == m.group(2)), None)      # the shell takes no other line for the end
+            j = end if end is not None else next((x for x in range(i, len(lines)) if lines[x].strip() == m.group(2)), len(lines))
+            quoted = bool(m.group(1)) or m.group(0)[2:].lstrip("- ")[:1] == "\\"
+            out.append(("\n".join(lines[i:j]), quoted, "".join((x.lstrip("\t") if m.group(0)[2:3] == "-" else x) + "\n" for x in lines[i:j])))      # `<<-`: without the tabs a line begins with
+            i = j + 1
+    return out
+
+
 class Changes:
     """Which command, after a text was known and before the file went, could have changed it? A program that is known only to look is not blamed; one that writes to what its
     line names is judged by those names; any other program (a build, a formatter, a script, a test) may have written anywhere in its project."""
@@ -526,21 +542,25 @@ class Changes:
                 return numbers[n], c, got[0][0], any(e[1] in _HANDS or len(e) > 4 or self._likely(e, c, path) for e in got)
             return None
         ups, up = [], path
-        while len(up) > 1:
+        while len(up) > 1 and up != "//":
             up = os.path.dirname(up)
             if up in self.root and up not in ("/", self.ix.home):
                 ups.append(self.root[up])
         near, up = [os.path.basename(path)], os.path.dirname(path)
-        while len(up) > 1 and len(near) < 7 and (len(near) < 2 or up not in self.root):      # and the folders above it: `./fmt.sh docs`
+        while len(up) > 1 and up != "//" and len(near) < 7 and (len(near) < 2 or up not in self.root):      # and the folders above it: `./fmt.sh docs`
             near.append(os.path.basename(up))
             up = os.path.dirname(up)
         far, up = set(), os.path.dirname(path)
-        while len(up) > 1 and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
+        while len(up) > 1 and up != "//" and up != self.ix.home:        # `cd ~/app; git checkout -- .` from another project
             if up in self.root:
                 far.update(self._folders_with(os.path.basename(up)))
             up = os.path.dirname(up)
         far = sorted(far)
         best = max((x for x in [seek(self._with(n), "named") for n in near if n] + [seek(far, "named")] + [seek(r, "wild") for r in ups] + [seek(self.whole, "named")] if x), key=lambda x: x[0], default=None)
+        if first is not None and self.numbers[first[0].id] < lo:      # the line that wrote the text, when its answer came in a later minute: did it write there once more itself
+            n = next((e[0] for e in self._effects(first[0]) if e[0] > first[1] and (last is None or first[0] is not last[0] or e[0] < last[1]) and e[1] in ("to", "into") and self._hits(e, path, self.ix.home)), None)
+            if n is not None and (best is None or best[0] < self.numbers[first[0].id]):
+                best = self.numbers[first[0].id], first[0], n, True
         if best is None:
             best = seek(self._unseen(), "unseen")
             if best:
@@ -641,15 +661,21 @@ class Texts:
     def _bodies(self, c):
         if c.id not in self._body:
             out = self._body[c.id] = []
-            quoted = re.search(r"<<-?\s?['\"\\]", c.text)
+            raw = _raw_bodies(c.text) if "<<" in c.text else []
             for n, k in enumerate(self.ix.cmds(c)):
-                if k.prog in ("cat", "tee") and k.body is not None and "\0" not in (k.cwd or "") and (quoted or not re.search(r"[$`\\]", k.body)):
+                if k.prog in ("cat", "tee") and k.body is not None and "\0" not in (k.cwd or ""):
+                    at = re.findall(r"<@HD(\d+)@", " ".join([u.seg for u in k.up] + [k.seg]))[-1:]      # its own one (of two in one command the last is read), or that of the pipe before it; never one that only looks the same
+                    body, quoted, wrote = raw[int(at[0])] if at and int(at[0]) < len(raw) else (None, False, None)
+                    if body is not None and rd._plainer(body).replace(">|", ">") != k.body.replace(">|", ">"):
+                        continue                         # read in another way than the shell reads it
+                    if body is None or not quoted and re.search(r"[$`\\]", body):      # the shell put its values in: what was written is not known
+                        continue
                     to = _into(k) if k.prog == "cat" else [a for a in k.args if not a.startswith("-")]
                     if self.ix.how(c, k) != "sure":
                         continue                         # behind an `if`, a `||`, in a loop or a function: it may not have been written, or not once
-                    if ">>" in k.seg or "-a" in k.args or "<<-" in k.seg or k.prog == "cat" and [a for a in k.args if a != "-"]:
+                    if ">>" in k.seg or "-a" in k.args or k.prog == "cat" and [a for a in k.args if a != "-"]:
                         continue
-                    out += [(self.ix.norm(w, k.cwd), k.body + "\n", n) for w in to if w and "$" not in w and not w.startswith("&")]
+                    out += [(self.ix.norm(w, k.cwd), wrote, n) for w in to if w and "$" not in w and not w.startswith("&")]
         return self._body[c.id]
 
     def _copies_of(self, path):
