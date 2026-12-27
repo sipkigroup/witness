@@ -10,7 +10,7 @@ Lost files? [Read this](https://witness.sipkigroup.com/deleted.html) before you 
 uvx deus-witness deleted
 ```
 
-It lists what was deleted or moved, from Claude Code's history on this computer: 30 days by default, or less. It can miss some; it changes no files, sends nothing. Free, no account. macOS, Linux, Windows (PowerShell; new there). Can also return text Claude read or wrote. [No `uvx`? One small file](https://witness.sipkigroup.com/deleted.html#light). On a made-up history:
+It lists what was deleted or moved, from Claude Code's history on this computer: 30 days by default, or less. It can miss some; it changes no files, sends nothing. Free, no account. macOS, Linux, Windows (PowerShell; new there, misses deletions in loops). Can also return text Claude read or wrote. [No `uvx`? One small file](https://witness.sipkigroup.com/#run). On a made-up history:
 
 ```
   24 December 2026 at 10:02, without asking you, project ~/proj
@@ -42,7 +42,7 @@ At most three steps, those that look most important to it: files deleted outside
 ## What they cannot do
 
 - **It makes mistakes:** it can miss something important and show something that is not. It does not see what scripts, MCP tools and other programs did inside.
-- **On Windows both are new and may miss more:** `review` missed 6 of the 17 important kinds in our test; `deleted` was tested on Windows Server 2022, on made-up histories. In WSL, inside it (not tested).
+- **On Windows both are new and may miss more:** `review` missed 6 of the 17 important kinds in our test; `deleted` was tested on Windows Server 2022, on made-up histories, not on Windows 10 or 11; it does not see files deleted in PowerShell or cmd loops, and does not say so. In WSL, inside it (not tested).
 - **They trust the history.** The agent can rewrite those files.
 - **"Without asking" means that Claude Code showed no permission prompt.** You may have asked for the step, or said yes to it, in the chat.
 - **They do not block or undo.** `deleted --restore` writes the text it has into a new folder. `review` can print a line that makes Claude Code ask you next time.
@@ -50,7 +50,7 @@ At most three steps, those that look most important to it: files deleted outside
 
 ## Check that nothing is sent
 
-Neither command opens a network connection, and neither uses your Claude login or token. `uvx` goes to the network before they start: the first time it downloads the package and what it needs from PyPI, about 70–150 MB on your disk (on Windows 143 in our run, more if it has to fetch Python; uv itself, if you have none, is 30 to 50 more); `uv cache clean` takes it away, with what other tools of uv keep there; a Python that uv downloaded: `uv python uninstall VERSION`. The code: [`review.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/review.py), [`deleted.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/deleted.py). `review` keeps one small file for its next run, `~/.config/deus-witness/review-last-check.json`; `--no-save` keeps none. Then run it with the network forbidden (macOS); it finds the same:
+Neither command opens a network connection, and neither uses your Claude login or token. `uvx` goes to the network before they start: the first time it downloads the package and what it needs from PyPI, about 70–150 MB on your disk (on Windows 143 in our run, more if it has to fetch Python; uv itself, if you have none, is 30 to 50 more). The code: [`review.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/review.py), [`deleted.py`](https://github.com/sipkigroup/witness/blob/main/python/deus_witness/deleted.py). `review` keeps one small file for its next run, `~/.config/deus-witness/review-last-check.json`; `--no-save` keeps none.<br>**Remove it:** `uv cache clean` (it empties the cache of your other uv tools too; they download again), or delete `deus-witness.py`. What may stay: that file of `review`, a folder `deus-witness-restored-…` if you brought files back, a Python that uv downloaded (`uv python uninstall VERSION`).<br>**Check it yourself:** run it with the network forbidden (macOS; [with the one small file, and on Linux](https://witness.sipkigroup.com/review.html#local)); it finds the same:
 
 ```
 sandbox-exec -p '(version 1)(allow default)(deny network*)' uvx --offline deus-witness review
