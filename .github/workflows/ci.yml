@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: ['**.md']   # a change of words does not wait for runners; release.yml still runs every job
   workflow_call:        # also run as the first gate of release.yml
     inputs:
       mac:                # 'no': without the macOS jobs. Only for the MCP Registry entry, whose client is on PyPI already
